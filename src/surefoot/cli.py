@@ -157,6 +157,7 @@ def _runs(args: argparse.Namespace) -> None:
 
 
 def _show(args: argparse.Namespace) -> int:
+    from .engine import amounts
     from .record import get_run
 
     run = get_run(args.id)
@@ -173,6 +174,9 @@ def _show(args: argparse.Namespace) -> int:
             elif item["kind"] not in ("tool_start", "step_start"):
                 d = item["data"]
                 text = d.get("result") or d.get("text") or d.get("output") or d.get("error") or d.get("answer") or ""
+                if item["kind"] == "use":
+                    cost = "cost unknown" if d["cost"] is None else f"${d['cost']:.4f}"
+                    text = f"{amounts({d['unit']: d['quantity']})}, {cost}"
                 if not text and d.get("calls"):
                     text = "calls " + ", ".join(c["name"] for c in d["calls"])
                 text = " ".join(str(text).split())[:90]

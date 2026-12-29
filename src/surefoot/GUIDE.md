@@ -37,11 +37,33 @@ print(result.trace())
 - `@tool(ask=False)`: changes something but never asks. Only if the user wants that.
 - `timeout=10`: seconds. Tools may be `async def`.
 - Raise an exception for a failure. The model gets the message and can react.
+- A tool that pays for something other than tokens says so with `used(what, quantity, unit, price)`, see below.
 - An agent with `name` and `description` can be put into `tools=[...]` of another agent.
 
 Who answers the question: `approve="ask"` (terminal, or a button in `surefoot dev`), `approve="auto"` (always yes), or a
 function `def approve(ask): ...` that gets `ask.tool` and `ask.arguments` and returns `True`, `False`, `"always"`, or
 a text with the reason for no. A server or a script without a terminal needs `"auto"` or a function.
+
+### Costs that are not tokens
+
+Images, sound, speech and searches are paid by the image, second, character or call. Count them inside the tool:
+
+```python
+from surefoot import tool, used
+
+
+@tool(effect="read")
+def transcribe(file: str) -> str:
+    """Write down what is said in a recording."""
+    text, seconds = speech_to_text(file)
+    used("my-speech-model", seconds, "second", price=0.006 / 60)  # dollars for one unit
+    return text
+```
+
+- The amount is part of `result.cost`, `max_cost` and the record. Totals are in `result.usage.units`, here `{"second": 90}`.
+- Leave out `price` to take it from `surefoot.toml`: `[prices."my-speech-model"]` with `minute = 0.006`.
+- Minutes and hours are counted in seconds. Every other unit is free text: `image`, `megapixel`, `character`, `search`.
+- With no price at all, the cost of the run is unknown, and a run with `max_cost` stops. Use `price=0` for free things.
 
 ## Ways to run
 
@@ -109,6 +131,7 @@ For structured answers, script a dict: `Scripted({"ok": True, "reason": "x"})`.
 
 `surefoot.toml` has `[default]` and one section per environment, chosen with `SUREFOOT_ENV`. Keys: `model`, `max_steps`,
 `max_cost`, `context_limit`, `record` (`full`, `metadata`, `off`), `path`. Prices in dollars per million tokens go under
-`[prices."model-name"]` with `input`, `output`, and optionally `cached`, `cache_write`, `cache_write_long`. API keys stay in environment variables.
+`[prices."model-name"]` with `input`, `output`, and optionally `cached`, `cache_write`, `cache_write_long`. Prices of
+other units go there too, in dollars for one unit. API keys stay in environment variables.
 
 Every run is stored in `.surefoot/runs.db`. `surefoot dev` shows it, `surefoot runs` and `surefoot show <id>` print it.
