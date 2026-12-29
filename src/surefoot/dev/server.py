@@ -24,13 +24,17 @@ from typing import Any, cast
 from urllib.parse import parse_qs, urlsplit
 
 from .. import engine, questions, record
+from ..actions import get_action, undo_action
 from ..agent import Agent, Runnable, Stream
-from ..engine import Ask, Event
+from ..approvals import Approval
+from ..engine import Answer, Ask, Event
 from ..errors import SurefootError
 from ..files import File, handed, pack, sniff
 from ..flow import Flow
 from ..load import load
-from ..questions import Answer, Question
+from ..loop import submit
+from ..questions import Answer as Reply
+from ..questions import Question
 from ..schema import plain
 
 _BODY_LIMIT = 2_000_000
@@ -60,12 +64,12 @@ class Studio:
             except Exception:
                 self.problem = traceback.format_exc(limit=-3)
 
-    async def ask(self, ask: Ask) -> bool | str:
+    async def ask(self, ask: Ask) -> Answer:
         """Wait for a click in the browser."""
         answer = await self._wait(ask.id)
-        return answer if isinstance(answer, str) else bool(answer)
+        return answer if isinstance(answer, str | dict) else bool(answer)
 
-    async def question(self, question: Question) -> Answer:
+    async def question(self, question: Question) -> Reply:
         """Wait for a form in the browser."""
         answer = await self._wait(question.id)
         return answer if isinstance(answer, dict) or answer is False else None
@@ -108,10 +112,21 @@ def _describe(name: str, app: Runnable) -> dict[str, Any]:
     return {"name": name, "kind": "flow", "steps": steps, "rules": rules}
 
 
+def _agents(app: Runnable) -> list[Agent]:
+    found = [s.work for s in app.steps.values()] if isinstance(app, Flow) else [app]
+    return [a for a in found if isinstance(a, Agent)]
+
+
+def _approvals(app: Runnable) -> list[Approval]:
+    return [a.approve for a in _agents(app) if isinstance(a.approve, Approval)]
+
+
 def _rules(agent: Agent) -> bool:
-    """Whether it has to know the user: for its memory, or for documents that not everybody may see."""
-    return bool(agent.memory and not agent.memory.shared) or any(
-        t.knowledge.access for t in agent.tools.values() if hasattr(t, "knowledge")
+    """Whether it has to know the user: for its memory, for approvals, or for documents not everybody may see."""
+    return (
+        isinstance(agent.approve, Approval)
+        or bool(agent.memory and not agent.memory.shared)
+        or any(t.knowledge.access for t in agent.tools.values() if hasattr(t, "knowledge"))
     )
 
 
@@ -126,10 +141,11 @@ def _event(event: Event) -> dict[str, Any]:
                                                              for n, s in data.fields.items()}}  # fmt: skip
     if event.type == "tool_end":
         got = handed(data["value"])
-        data = {"ok": data["ok"], "seconds": data["seconds"], "files": [packed(f) for f in got.files] if got else []}
+        data = {"ok": data["ok"], "seconds": data["seconds"], "files": [packed(f) for f in got.files] if got else [],
+                "undo": data["action"] if data["action"] and get_action(data["action"]).can_undo else ""}  # fmt: skip
     if event.type == "done":
         data = {"seconds": data.seconds, "cost": data.cost, "stopped": data.stopped, "in": data.usage.input,
-                "out": data.usage.output}  # fmt: skip
+                "out": data.usage.output, "sources": [str(s) for s in data.sources]}  # fmt: skip
     return {"type": event.type, "text": event.text, "name": event.name, "run": event.run, "data": data}
 
 
@@ -215,6 +231,10 @@ class _Handler(BaseHTTPRequestHandler):
             if not waiting.done():
                 waiting.set_result(body.get("answer", False))
             self._send(200, {"ok": True})
+        elif self.path == "/api/undo":
+            self._undo(body)
+        elif self.path == "/api/decide":
+            self._decide(body)
         elif self.path in ("/api/stop", "/api/say"):
             stream = self.studio.live.get(str(body.get("chat")))
             if stream and self.path == "/api/stop":
@@ -224,6 +244,38 @@ class _Handler(BaseHTTPRequestHandler):
             self._send(200, {"ok": bool(stream)})
         else:
             self._send(404, {"error": "not found"})
+
+    def _undo(self, body: dict[str, Any]) -> None:
+        app = self.studio.apps.get(str(body.get("app")))
+        tools = {n: t for a in _agents(app) for n, t in a.tools.items()} if app else {}
+        try:
+            submit(undo_action(str(body.get("id")), tools, "surefoot dev")).result()
+            self._send(200, {"ok": True})
+        except Exception as error:  # also from the tool
+            self._send(400, {"error": str(error)})
+
+    def _decide(self, body: dict[str, Any]) -> None:
+        """Somebody agrees or not. On this page you can play every person; it is for your own computer."""
+        app = self.studio.apps.get(str(body.get("app")))
+        found = _approvals(app) if app else []
+        id, by, change = str(body.get("id")), str(body.get("by")), body.get("arguments")
+        try:
+            for approval in found:
+                with contextlib.suppress(SurefootError):
+                    approval.get(id)
+                    break
+            else:
+                raise SurefootError("This request is not known here.")
+            if approval.identity:
+                by = approval.identity.verify(str(body.get("proof") or ""))
+            case = (
+                approval.approve(id, by=by, arguments=change if isinstance(change, dict) else None)
+                if body.get("yes")
+                else approval.refuse(id, by=by, reason=str(body.get("reason") or ""))
+            )
+            self._send(200, {"status": case.status})
+        except SurefootError as error:
+            self._send(400, {"error": str(error)})
 
     def _page(self) -> None:
         nonce = secrets.token_urlsafe(16)
@@ -254,6 +306,8 @@ class _Handler(BaseHTTPRequestHandler):
                 raise SurefootError(studio.problem)
             app = studio.apps[body["app"]]
             text, user = str(body["text"]), body.get("user") or None
+            if user and (proven := [a.identity for a in _approvals(app) if a.identity]):
+                user = proven[0].verify(str(user))
             if isinstance(app, Agent):
                 files = [File(base64.b64decode(f["data"]), str(f["name"])) for f in body.get("files", ())]
                 changes = {k: body[k] for k in ("instructions", "model") if body.get(k)}

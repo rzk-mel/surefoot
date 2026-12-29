@@ -21,3 +21,8 @@ First version.
 - `image_tool()` makes and changes pictures with Gemini, OpenAI, FLUX or your own function, with a limit for each run.
 - `Agent(memory=True)` remembers facts about each user, `surefoot memory` shows and deletes them.
 - `Auto("cheap", "strong")` begins with a cheap model and changes to a strong one when it is needed.
+- `Approval()`: rules about who has to agree, in steps, with deadlines, and nobody decides for themselves. `surefoot approvals` answers from another terminal.
+- Whoever decides can change the arguments, and sees what would happen with `@tool(preview=...)`.
+- `Keys()` and `CompanyLogin()` prove who asks and who approves. `surefoot key` makes personal keys.
+- `@tool(undo=...)`, `result.undo()` and `surefoot undo` take back what an agent did.
+- `Agent(require_sources=True)` only gives answers that name real sources, and can let a model compare them.

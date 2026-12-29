@@ -20,7 +20,7 @@ result.text, result.output, result.cost, result.saved, result.usage, result.seco
 print(result.trace())
 ```
 
-`Agent(instructions, *, model, tools, output, memory, name, description, approve, max_steps, max_cost, context_limit, options)`
+`Agent(instructions, *, model, tools, output, memory, require_sources, name, description, approve, max_steps, max_cost, context_limit, options)`
 
 - `model`: `claude-...`, `gpt-...`, `gemini-...`, `ollama/<name>`, `mistral/<name>` (also deepseek, xai, moonshot,
   zai, groq, cerebras, together, fireworks, huggingface, openrouter), a list to fall back on, or
@@ -44,9 +44,86 @@ print(result.trace())
 - A tool that pays for something other than tokens says so with `used(what, quantity, unit, price)`, see below.
 - An agent with `name` and `description` can be put into `tools=[...]` of another agent.
 
+`@tool(preview=function)`: a function with the same parameters that says what would happen. Whoever decides reads it.
+
 Who answers the question: `approve="ask"` (terminal, or a button in `surefoot dev`), `approve="auto"` (always yes), or a
-function `def approve(ask): ...` that gets `ask.tool` and `ask.arguments` and returns `True`, `False`, `"always"`, or
-a text with the reason for no. A server or a script without a terminal needs `"auto"` or a function.
+function `def approve(ask): ...` that gets `ask.tool`, `ask.arguments`, `ask.user` and `ask.preview` and returns `True`,
+`False`, `"always"`, a text with the reason for no, or a dict with other arguments. A server or a script without a terminal
+needs `"auto"`, a function, or `Approval`.
+
+### Approval by the right people
+
+```python
+from surefoot import Agent, Approval
+
+
+def rule(ask):
+    amount = ask.arguments.get("amount", 0)
+    if amount > 5000:
+        return "Never more than 5000."  # a text that is no role: the reason for no
+    return True if amount < 50 else "manager" if amount < 1000 else ["manager", "director"]
+
+
+approval = Approval(
+    rule,
+    people={"manager": ["budi", "sari"], "director": ["rina"]},
+    deadline="4h",
+    escalate={"manager": "director"},
+    notify=lambda case, people: send_mail(people, str(case)),
+)
+agent = Agent("You help customers.", tools=[refund], approve=approval)
+agent.run("Refund A12", user="ani")  # waits until somebody has decided
+approval.waiting(by="budi")  # in another program, with the same Approval
+approval.approve(id, by="budi")  # also with arguments={...}; or refuse(id, by="budi", reason="...")
+```
+
+- The rule is asked for every tool that asks. Return `True` for those that need nobody.
+- Nobody can agree to their own request, and one person gives only one yes. So `user=` is required.
+- Without `identity=`, surefoot trusts the names that your code passes. With it, only proven people count, see below.
+- Who changes the arguments agrees to them, and the rule is asked again. Then `ask.user` is the name of the user.
+- `surefoot approvals app.py --as budi` shows what waits; `--yes ID`, `--no ID --reason "..."`, `--yes ID --change '{...}'`.
+- The run has to stay alive while it waits. When it is gone, its requests cannot be answered any more.
+
+### Prove who somebody is
+
+```python
+from surefoot import Approval, CompanyLogin, Keys
+
+keys = Keys()  # personal keys: surefoot key add budi
+company = CompanyLogin("https://accounts.google.com", audience="your-client-id.apps.googleusercontent.com")
+approval = Approval(rule, people={"manager": ["budi@example.com"]}, identity=company)
+agent.run("Refund A12", user=company.verify(token_of_the_user))
+approval.approve(id, by=company.verify(token_of_budi))
+```
+
+- `verify` returns the name, which works like a text, or raises `NotProven`. In async code: `await identity.averify(proof)`.
+- `CompanyLogin` checks the ID token that your app gets from the login (OIDC): signature, issuer, audience and time. For
+  Microsoft: `CompanyLogin("https://login.microsoftonline.com/<tenant id>/v2.0", audience=..., claim="oid")`.
+- `surefoot key add budi --days 90` shows a key once. `surefoot key list`, `surefoot key revoke budi`. People set theirs as
+  `SUREFOOT_KEY` for `surefoot approvals`.
+- Whoever can write to the folder `.surefoot` can change everything in it. Keep it on a server that only you control.
+
+### Take things back
+
+```python
+def cancel_refund(order, result):  # gets the arguments that it names, and the result
+    bank.cancel(result["id"])
+
+
+@tool(effect="write", undo=cancel_refund, undo_within="1h")
+def refund(order: str, amount: int) -> dict:
+    """Pay money back."""
+    return bank.refund(order, amount)
+
+
+result = agent.run("Refund A12")
+result.actions  # what was changed, newest first
+result.undo()  # everything that can be taken back, also of agents inside
+```
+
+- Later or in another program: `agent.undo(run_id, by="budi")`, or `surefoot undo app.py` to list and `surefoot undo app.py ID`.
+- If an undo fails, the others go on, and it can be tried again. Look at `status` of the returned actions.
+- Arguments and results of tools with `undo=` are kept in `.surefoot/actions.db`, also with `record = "metadata"`.
 
 ### Tools from outside
 
@@ -127,6 +204,22 @@ print(found.table())  # the order before and after the reranker
 - Two of them in one agent need different names: `name="search_contracts"`, and a `description=` that says what is inside.
 - In tests: `embed=` with a function, or words only. Both need no key.
 
+### Answers that name their sources
+
+```python
+agent = Agent("Answer questions about work.", tools=[docs], require_sources=True)
+result = agent.run("How much leave do I get?")
+result.text  # "You get 14 days [1]."
+result.sources[0].title, result.sources[0].text
+```
+
+- Every passage and every tool result gets a number. An answer without a number, or with one that does not exist, goes back
+  to the model. After three tries the run fails with `NoSources`.
+- If nothing was found, the model has to say so, and `result.sources` is empty.
+- This shows that a source exists, not that it says the same. `require_sources="gemini-3.5-flash-lite"` lets that model
+  compare every statement with its source, too. That costs one more request for each answer.
+- The text comes in one piece at the end, because it is checked before anybody sees it.
+
 ### Pictures
 
 ```python
@@ -204,7 +297,7 @@ agent.bulk("in.csv", prompt="Classify: {review}", save="out.jsonl", max_cost=5) 
 In async code: `await agent.arun(text)`, `agent.astream(text)` with `async for`, `await stream.result()`.
 Never call `run()` inside `async def`.
 
-Event types: `text`, `tool_start`, `tool_end`, `ask`, `question`, `say`, `shrink`, `retry`, `switch`, `step_start`, `step_end`, `done`.
+Event types: `text`, `tool_start`, `tool_end`, `ask`, `approval`, `question`, `say`, `shrink`, `retry`, `switch`, `step_start`, `step_end`, `done`.
 
 ## Flow
 

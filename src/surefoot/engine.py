@@ -7,6 +7,7 @@ import contextvars
 import inspect
 import json
 import random
+import sqlite3
 import sys
 import threading
 import time
@@ -16,14 +17,17 @@ from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
+from .actions import Action, list_actions, undo_run, write_down
 from .auto import hand_over_tool
 from .context import Gauge, shrink, size
 from .errors import BadValue, LimitReached, ModelError, NeedsApproval, SurefootError
 from .files import PDF, File, Handed, handed, light, pack, smaller, unpack
+from .loop import check_outside, submit
 from .models import Message, Model, Reply, Request, Usage, bill
 from .record import Recorder, new_id, recorder, run_row
 from .schema import convert, schema_of, to_text
 from .settings import settings
+from .sources import RULES, NoSources, Source, SourceList, clean, judge, packed
 from .tools import Tool
 
 if TYPE_CHECKING:
@@ -41,7 +45,7 @@ current: contextvars.ContextVar[Run | None] = contextvars.ContextVar("surefoot_r
 class Event:
     """Something that happened during a run.
 
-    ``type`` is ``text``, ``tool_start``, ``tool_end``, ``ask``, ``question``,
+    ``type`` is ``text``, ``tool_start``, ``tool_end``, ``ask``, ``approval``, ``question``,
     ``say``, ``shrink``, ``retry``, ``switch``, ``step_start``, ``step_end`` or ``done``.
     """
 
@@ -62,6 +66,12 @@ class Ask:
     run: str
     declared: bool  # False if the tool never said whether it changes something
     id: str = field(default_factory=new_id)
+    user: Any = None  # who the agent works for
+    preview: str = ""  # what would happen, from @tool(preview=...)
+    requester: str = ""  # the name of the user, for Approval
+
+
+Answer = bool | str | dict[str, Any]  # yes or no, "always", the reason for no, or yes with these arguments
 
 
 @dataclass
@@ -79,9 +89,25 @@ class Result:
     stopped: bool = False
     log: list[str] = field(repr=False, default_factory=list)
     files: list[File] = field(default_factory=list)  # what tools made or returned
+    sources: list[Source] = field(default_factory=list)  # what the numbers in the text stand for
+    tools: Callable[[str], Tool | None] | None = field(repr=False, default=None)  # used ones that can be undone
 
     def __str__(self) -> str:
         return self.text
+
+    @property
+    def actions(self) -> list[Action]:
+        """What this run changed, newest first."""
+        return list_actions(self.id, 100_000)
+
+    def undo(self, *, by: str = "") -> list[Action]:
+        """Take back everything that can be taken back. Look at the status of each action afterwards."""
+        check_outside()
+        return submit(self.aundo(by=by)).result()
+
+    async def aundo(self, *, by: str = "") -> list[Action]:
+        """undo() for async code."""
+        return await undo_run(self.id, self.tools or {}, by)
 
     def trace(self) -> str:
         """The steps of this run as text."""
@@ -104,6 +130,9 @@ class Run:
         # A nested run reports to whoever watches the outer one.
         self.emit: Callable[[Event], None] | None = emit or (parent.emit if parent else None)
         self.input, self.shown_output = given, None
+        self.root: str = parent.root if parent else self.id
+        self.known: dict[str, Tool] = {}  # tools with undo= that were used
+        self.sources: SourceList | None = None  # set if every answer has to name its sources
         self.started = time.time()
         self.ended: float | None = None
         self.status, self.error = "running", ""
@@ -117,6 +146,7 @@ class Run:
         self.loop: asyncio.AbstractEventLoop | None = None
         self.log: list[str] = []
         self.files: list[File] = []
+        self.show: Callable[[dict[str, Any]], Awaitable[str]] | None = None  # preview of the tool that asks now
         self.messages: list[Message] = []  # the conversation so far
         self.recorder: Recorder | None = recorder()
         self.full = settings().record == "full"
@@ -175,6 +205,7 @@ class Run:
             self.above.charge(self.cost, self.saved)
             self.above.inside.remove(self)
             self.above.files += self.files
+            self.above.known |= self.known
         if self.recorder:
             self.recorder.queue.put(run_row(self))
 
@@ -253,6 +284,7 @@ async def run_agent(agent: Agent, given: Message, history: list[Message], run: R
     finally:
         current.reset(token)
     result.usage, result.cost, result.saved, result.files = run.usage, run.cost, run.saved, run.files
+    result.tools = run.known.get
     result.seconds = time.perf_counter() - started
     result.log = [f"{agent.name or 'agent'} ({result.seconds:.2f}s, {_money(run)})", *run.log]
     run.tell("done", result.text, data=result)
@@ -303,6 +335,10 @@ class _Loop:
             if hard:
                 self.step_up(why)
         self.sent = len(history)
+        if agent.require_sources:
+            run.sources = SourceList(history)
+            self.instructions += RULES
+            self.fixed += len(RULES)
         mistakes = 0
         for _ in range(agent.max_steps):
             self._hear(messages)
@@ -332,13 +368,24 @@ class _Loop:
                 continue
             if run.inbox:
                 continue
-            if self.schema is None:
+            if self.schema is None and run.sources is None:
                 return Result(reply.text, reply.text, run.id, messages)
             try:
-                return Result(self._parse(reply), reply.text, run.id, messages)
+                if run.sources is None:
+                    return Result(self._parse(reply), reply.text, run.id, messages)
+                cited = run.sources.cited(reply.text)
+                if isinstance(agent.require_sources, Model):
+                    await judge(agent.require_sources, reply.text, cited)
+                    self._within_budget()
+                text = clean(reply.text)
+                run.note("sources", data={"cited": packed(cited)}, line=f"  {len(cited)} sources named")
+                run.tell("text", text)
+                return Result(text, text, run.id, messages, sources=cited)
             except BadValue as error:
                 mistakes += 1
                 self.step_up("the answer had the wrong form")
+                if mistakes > 2 and run.sources is not None:
+                    raise NoSources(f"The model gave no answer with good sources after 3 tries: {error}") from None
                 if mistakes > 2:
                     raise SurefootError(f"The model did not give a valid answer after 3 tries: {error}") from None
                 run.note("retry", data={"error": str(error)}, line=f"  answer rejected: {error}")
@@ -454,7 +501,8 @@ class _Loop:
             if not first:
                 first.append(time.perf_counter() - started)
             pieces.append(item)
-            if self.run.emit:
+            # An answer that has to name its sources is only shown after it was checked.
+            if self.run.emit and self.run.sources is None:
                 self.run.emit(Event("text", item, run=self.run.id))
         raise ModelError(f"{model.name} gave no complete answer.", retry=True)
 
@@ -465,7 +513,7 @@ class _Loop:
         self.gauge.learn(size(messages) + self.fixed, reply.usage.input)
         data = {
             "model": model.name,
-            "new": [{k: v for k, v in light(m).items() if k != "raw"} for m in messages[self.sent :]],
+            "new": [{k: v for k, v in light(m).items() if k not in ("raw", "sources")} for m in messages[self.sent :]],
             "text": reply.text,
             "calls": reply.calls,
             "tokens_in": reply.usage.input,
@@ -522,6 +570,8 @@ class _Loop:
         started = time.perf_counter()
         ok, value, text = False, None, ""
         got: Handed | None = None
+        changed = action = ""
+        named: list[Source] = []
         run.tell("tool_start", name=name, data=args)
         run.note("tool_start", name, {"id": call["id"], "args": args})
         try:
@@ -533,11 +583,20 @@ class _Loop:
             if "__broken__" in args:
                 raise BadValue("the arguments are not a JSON object")
             if tool.ask and name not in self.always:
-                await self._permission(tool, args)
+                allowed = await self._permission(tool, args)
                 started = time.perf_counter()  # waiting for a person is not the tool's time
+                if allowed != args:
+                    changed = f"The user changed the arguments to {json.dumps(allowed, ensure_ascii=False)}.\n"
+                    args = allowed
             value = await tool.call(args)
             got = handed(value)
-            text, ok = got.text if got else to_text(value), True
+            text, ok = changed + (got.text if got else to_text(value)), True
+            if tool.effect != "read" and tool is not self.help and not tool.quiet:
+                if tool.undo:
+                    run.known[name] = tool
+                action = await self._write_down(tool, args, value)
+            if run.sources is not None and tool is not self.help:
+                text, named = _numbered(run.sources, name, args, value, text)
         except (NeedsApproval, LimitReached, asyncio.CancelledError):
             raise
         except _Refused as error:
@@ -559,33 +618,62 @@ class _Loop:
         run.keep(files)
         kept = {"files": [{"name": f.name, "type": f.type, "key": f.key} for f in files]} if files else {}
         run.note("tool_end", name, {"id": call["id"], "result": text, "ok": ok, **kept}, seconds, line)
-        run.tell("tool_end", text, name, {"ok": ok, "value": value, "seconds": seconds})
+        run.tell("tool_end", text, name, {"ok": ok, "value": value, "seconds": seconds, "action": action})
         message = {"role": "tool", "id": call["id"], "name": name, "text": text, "error": not ok}
         if got and got.look and (shown := [pack(smaller(f)) for f in files if f.is_image or f.type == PDF]):
             message["files"] = shown
+        if named:
+            message["sources"] = packed(named)
         return message
 
-    async def _permission(self, tool: Tool, args: dict[str, Any]) -> None:
+    async def _write_down(self, tool: Tool, args: dict[str, Any], value: Any) -> str:
+        """Remember the change. It has happened already, so a full disk must not make it look like a failure."""
+        run = self.run
+        try:
+            return await asyncio.to_thread(write_down, run.root, run.id, self.agent.name, tool, args, value, run.user)
+        except (OSError, sqlite3.Error) as error:
+            run.note("error", tool.name, {"error": f"the action could not be written down: {error}"})
+            return ""
+
+    async def _permission(self, tool: Tool, args: dict[str, Any]) -> dict[str, Any]:
+        """Ask whether the tool may run. Returns the arguments, which a person may have changed."""
         run, how = self.run, self.agent.approve
         if how == "auto":
-            return
-        ask = Ask(tool.name, args, self.agent.name, run.id, tool.effect is not None)
-        run.tell("ask", name=tool.name, data=ask)
+            return args
+        tool.valid(args)  # nobody should have to look at a call that cannot work
+        ask = Ask(tool.name, args, self.agent.name, run.id, tool.effect is not None, user=run.user)
+        ask.preview, run.show = await tool.show(args), tool.show
+        answer: Any
         if callable(how):
             answer = how(ask)
             answer = await answer if inspect.isawaitable(answer) else answer
         else:
+            run.tell("ask", name=tool.name, data=ask)
             answer = await asker(ask)
+        if isinstance(answer, dict):
+            run.note("answer", tool.name, {"answer": "changed", "before": args, "arguments": answer})
+            return answer
         if answer == "always":
             self.always.add(tool.name)
         said = answer if isinstance(answer, str) and answer != "always" else ""
         run.note("answer", tool.name, {"answer": "yes" if answer and not said else "no", "reason": said})
         if said or not answer:
             raise _Refused(f"The user did not allow this.{f' Reason: {said}' if said else ''}")
+        return args
 
 
 class _Refused(Exception):
     pass
+
+
+def _numbered(sources: SourceList, tool: str, args: dict[str, Any], value: Any, text: str) -> tuple[str, list[Source]]:
+    """A result with a number for every passage, or one number for all of it."""
+    passages = getattr(value, "passages", None)
+    if isinstance(passages, list):
+        named = [sources.add(p.title or tool, p.text) for p in passages]
+        return "\n\n".join(f"{s}\n{s.text}" for s in named) or text, named
+    one = sources.add(f"{tool}({_short(args)})", text)
+    return f"{one}\n{text}", [one]
 
 
 def _short(args: dict[str, Any]) -> str:
@@ -595,7 +683,7 @@ def _short(args: dict[str, Any]) -> str:
 _terminal = asyncio.Lock()
 
 
-async def _ask_in_terminal(ask: Ask) -> bool | str:
+async def _ask_in_terminal(ask: Ask) -> Answer:
     if not (sys.stdin and sys.stdin.isatty()):
         fix = f'If it only looks things up, write @tool(effect="read") above {ask.tool}. Otherwise pass approve='
         raise NeedsApproval(
@@ -604,11 +692,26 @@ async def _ask_in_terminal(ask: Ask) -> bool | str:
         )
     hint = "" if ask.declared else '\n  (To stop this question for a tool that only reads: @tool(effect="read"))'
     what = f"{ask.agent or 'The agent'} wants to run {ask.tool}({_short(ask.arguments)})"
-    question = f"\n{what}{hint}\n  Allow? [y]es, [a]lways in this run, [n]o: "
+    more = "".join(f"\n  {line}" for line in ask.preview.splitlines())
+    question = f"\n{what}{more}{hint}\n  Allow? [y]es, [a]lways in this run, [e]dit, [n]o: "
     async with _terminal:
         answer = (await asyncio.to_thread(input, question)).strip().lower()
+        while answer in ("e", "edit"):
+            now = json.dumps(ask.arguments, ensure_ascii=False)
+            text = await asyncio.to_thread(input, f"  Now: {now}\n  Other arguments as JSON, or empty to go back: ")
+            if not text.strip():
+                answer = (await asyncio.to_thread(input, question)).strip().lower()
+                continue
+            try:
+                changed = json.loads(text)
+            except ValueError as error:
+                print(f"  This is not JSON: {error}")
+                continue
+            if isinstance(changed, dict):
+                return changed
+            print("  The arguments have to look like the ones above.")
     return "always" if answer in ("a", "always") else answer in ("y", "yes")
 
 
 # Who answers when approve="ask". The dev server puts itself here.
-asker: Callable[[Ask], Awaitable[bool | str]] = _ask_in_terminal
+asker: Callable[[Ask], Awaitable[Answer]] = _ask_in_terminal

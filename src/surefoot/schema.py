@@ -276,6 +276,8 @@ def _argument_notes(doc: str) -> dict[str, str]:
 
 def to_text(value: Any) -> str:
     """What a model gets to read for a tool result."""
+    if hasattr(value, "for_model"):
+        return str(value.for_model())
     return value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, default=plain)
 
 

@@ -205,7 +205,7 @@ class Flow(Runnable):
         log = [f"{self.name or 'flow'} ({seconds:.2f}s, {_money(run)})", *run.log]
         text = "" if output is None else to_text(output)
         result = FlowResult(output, text, run.id, [], run.usage, run.cost, run.saved, seconds, stopped, log,
-                            run.files, state)  # fmt: skip
+                            run.files, [], run.known.get, state)  # fmt: skip
         run.tell("done", text, data=result)
         return result
 

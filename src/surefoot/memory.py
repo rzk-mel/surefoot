@@ -227,6 +227,8 @@ class Memory:
 
 
 class _MemoryTool(Tool):
+    quiet = True
+
     def __init__(self, memory: Memory, function: Callable[..., Any], description: str) -> None:
         super().__init__(function, description=description, effect="write", ask=False)
         self.memory = memory

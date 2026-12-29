@@ -10,6 +10,7 @@ __version__ = "0.1.0"
 if TYPE_CHECKING:
     from .agent import Agent as Agent
     from .agent import Chat as Chat
+    from .approvals import Approval as Approval
     from .auto import Auto as Auto
     from .engine import Ask as Ask
     from .engine import Event as Event
@@ -19,6 +20,8 @@ if TYPE_CHECKING:
     from .files import File as File
     from .flow import END as END
     from .flow import Flow as Flow
+    from .identity import CompanyLogin as CompanyLogin
+    from .identity import Keys as Keys
     from .images import image_tool as image_tool
     from .knowledge import Knowledge as Knowledge
     from .knowledge import Passage as Passage
@@ -27,15 +30,18 @@ if TYPE_CHECKING:
     from .memory import Memory as Memory
     from .models import OpenAICompatible as OpenAICompatible
     from .openapi import from_openapi as from_openapi
+    from .sources import NoSources as NoSources
     from .tools import tool as tool
     from .units import used as used
 
 # Loaded on first use, so that `import surefoot` stays fast.
 _HOME = {
     "Agent": "agent",
+    "Approval": "approvals",
     "Chat": "agent",
     "Ask": "engine",
     "Auto": "auto",
+    "CompanyLogin": "identity",
     "Event": "engine",
     "Result": "engine",
     "ModelError": "errors",
@@ -43,9 +49,11 @@ _HOME = {
     "END": "flow",
     "File": "files",
     "Flow": "flow",
+    "Keys": "identity",
     "Knowledge": "knowledge",
     "MCP": "mcp",
     "Memory": "memory",
+    "NoSources": "sources",
     "OpenAICompatible": "models",
     "Passage": "knowledge",
     "from_langchain": "langchain",

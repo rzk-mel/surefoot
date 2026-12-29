@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import contextvars
 import functools
 import inspect
@@ -11,16 +12,30 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Literal, overload
 
 from .errors import SurefootError
-from .schema import fill, parameters
+from .schema import fill, parameters, to_text
 
 Effect = Literal["read", "write"]
 # Large, because tools mostly wait. Threads are only started when needed.
 _threads = ThreadPoolExecutor(max_workers=256, thread_name_prefix="surefoot-tool")
 
 
+def seconds_of(given: float | str, name: str) -> float:
+    """Seconds from a number or a text such as "4h"."""
+    if isinstance(given, str):
+        with contextlib.suppress(ValueError, KeyError, IndexError):
+            given = float(given[:-1]) * {"s": 1, "m": 60, "h": 3600, "d": 86_400}[given[-1]]
+    if isinstance(given, bool) or not isinstance(given, int | float) or not 0 < given < 10**9:
+        raise SurefootError(f'{name} takes seconds or a text such as "30m", "4h" or "2d", not {given!r}.')
+    return float(given)
+
+
 class Tool:
     """A function that a model may call. It still works as a normal function."""
 
+    preview: Callable[..., Any] | None = None
+    undo: Callable[..., Any] | None = None
+    undo_within: float | None = None
+    quiet = False  # True for changes that nobody has to hear about, such as notes in the memory
     source = ""  # where it comes from, if it is not a function in this program
 
     def __init__(
@@ -32,6 +47,9 @@ class Tool:
         effect: Effect | None = None,
         ask: bool | None = None,
         timeout: float | None = None,
+        preview: Callable[..., Any] | None = None,
+        undo: Callable[..., Any] | None = None,
+        undo_within: float | str | None = None,
     ) -> None:
         if effect not in (None, "read", "write"):
             raise SurefootError(f"effect must be 'read' or 'write', not {effect!r}.")
@@ -39,7 +57,10 @@ class Tool:
         self.function = function
         self.name = name or function.__name__
         self.description = description or (inspect.getdoc(function) or "").split("\nArgs:")[0].strip()
-        self.effect, self.timeout = effect, timeout
+        self.effect, self.timeout, self.preview, self.undo = effect, timeout, preview, undo
+        self.undo_within = None if undo_within is None else seconds_of(undo_within, "undo_within")
+        if undo and effect == "read":
+            raise SurefootError(f"{self.name} only reads, so there is nothing to undo.")
         self.ask = effect != "read" if ask is None else ask
         self.fields, self.schema = parameters(function)
         self.is_async = inspect.iscoroutinefunction(function)
@@ -49,6 +70,20 @@ class Tool:
 
     def check(self, user: Any) -> None:
         """Raise before a run starts if this tool cannot work, for example without a key."""
+
+    def valid(self, arguments: dict[str, Any]) -> None:
+        """Raise if these arguments do not fit."""
+        fill(arguments, self.fields)
+
+    async def show(self, arguments: dict[str, Any]) -> str:
+        """What would happen, in words. Empty if the tool has no preview."""
+        if self.preview is None:
+            return ""
+        ready = fill(arguments, self.fields)
+        if inspect.iscoroutinefunction(self.preview):
+            return to_text(await self.preview(**ready))
+        run = functools.partial(contextvars.copy_context().run, self.preview, **ready)
+        return to_text(await asyncio.get_running_loop().run_in_executor(_threads, run))
 
     async def call(self, arguments: dict[str, Any]) -> Any:
         """Check the arguments and run the function."""
@@ -76,13 +111,19 @@ def tool(
     name: str = ...,
     description: str = ...,
     timeout: float | None = ...,
+    preview: Callable[..., Any] | None = ...,
+    undo: Callable[..., Any] | None = ...,
+    undo_within: float | str | None = ...,
 ) -> Callable[[Callable[..., Any]], Tool]: ...
 def tool(function: Callable[..., Any] | None = None, /, **options: Any) -> Any:
     """Make a function available to agents.
 
     ``effect="read"`` says that it only looks things up. Without it, the
     agent asks before every call. ``ask=False`` allows a tool that changes
-    things to run without asking.
+    things to run without asking. ``preview`` is a function with the same
+    parameters that says what would happen, for the person who decides.
+    ``undo`` is a function that takes it back. It gets the arguments that it
+    names, and ``result``. ``undo_within="1h"`` says how long that works.
     """
     if function is not None:
         return Tool(function)
