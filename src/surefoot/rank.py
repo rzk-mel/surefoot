@@ -11,6 +11,7 @@ import random
 import time
 from array import array
 from collections.abc import Callable, Sequence
+from dataclasses import replace
 from functools import lru_cache
 from typing import Any
 
@@ -36,6 +37,8 @@ class Service(HttpModel):
         self.name, self.provider = name, provider
 
     async def ask(self, path: str, body: dict[str, Any]) -> dict[str, Any]:
+        if (run := engine.current.get()) and run.masking:
+            body = run.masking.each(body, run.masking.hide)
         for attempt in range(engine.RETRIES + 1):
             try:
                 return await self.post(path, {k: v for k, v in body.items() if v is not None})
@@ -316,6 +319,12 @@ class _ModelReranker(Reranker):
 
 async def ask_model(model: Model, request: Request, kind: str) -> str:
     """One question to a model beside the conversation. It counts for the run. A busy model is asked twice more."""
+    mask = run.masking if (run := engine.current.get()) else None
+    if mask:
+        if not mask.mask.files and any(m.get("files") for m in request.messages):
+            raise ModelError("Private data in pictures cannot be hidden. Mask(files=True) allows to send them.")
+        asked = [mask.hidden(m) for m in request.messages]
+        request = replace(request, instructions=mask.hide(request.instructions), messages=asked)
     for attempt in range(3):
         started = time.perf_counter()
         try:
@@ -323,7 +332,7 @@ async def ask_model(model: Model, request: Request, kind: str) -> str:
                 if isinstance(item, Reply):
                     if run := engine.current.get():
                         run.account(kind, model, item, time.perf_counter() - started)
-                    return item.text
+                    return mask.show(item.text) if mask else item.text
             raise ModelError(f"{model.name} gave no complete answer.")
         except ModelError as error:
             if not error.retry or attempt == 2 or error.wait > _PATIENCE:

@@ -215,6 +215,19 @@ def main(models: list[str], embed: str, rerank: str, look: str, make: str) -> No
         named = [s.title for s in result.sources]
         return "14" in result.text and any("leave.md" in n for n in named), f"{result.text.strip()} {named}"
 
+    def hiding() -> tuple[bool, str]:
+        given: list[str] = []
+
+        @tool(effect="read")
+        def orders_of(email: str) -> str:
+            """The orders of a customer."""
+            given.append(email)
+            return f"One order, sent to {email}"
+
+        result = agent.copy(tools=[orders_of], mask=True).run("Look up the orders of ani.wijaya@example.com, please.")
+        right = given[:1] == ["ani.wijaya@example.com"] and "EMAIL_" not in result.text
+        return right, f"the tool got {given}, the answer: {result.text.strip()}"
+
     check("streaming", streaming)
     check("tools, tokens and cost", tools)
     check("conversation after a tool", conversation)
@@ -226,6 +239,7 @@ def main(models: list[str], embed: str, rerank: str, look: str, make: str) -> No
     check("looking at a picture", picture)
     check("remembering", remembering)
     check("naming sources", naming_sources)
+    check("hiding private data", hiding)
     if make:
         check(f"making a picture with {make}", making)
     print()

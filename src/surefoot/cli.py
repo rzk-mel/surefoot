@@ -103,7 +103,27 @@ def main(argv: Sequence[str] | None = None) -> int:
     key.add_argument("what", choices=["add", "list", "revoke"])
     key.add_argument("name", nargs="?", default="", help="a person; for revoke also the id of one key")
     key.add_argument("--days", type=float, default=365, help="how long a new key is valid")
-    for p in (run, find, memory):
+    stop = sub.add_parser("stop", help="emergency stop: end all runs at once, and let no new ones begin")
+    stop.add_argument("--agent", default="", help="only this agent or flow")
+    stop.add_argument("--tool", default="", help="only this tool")
+    stop.add_argument("--reason", default="", help="why; whoever wants to run something reads it")
+    start = sub.add_parser("start", help="let everything run again after a stop")
+    for p in (stop, start):
+        p.add_argument("--by", default="", help="who does it, for the log")
+    log = sub.add_parser("audit", help="show who did what, and check that nobody has changed the log")
+    log.add_argument("--limit", type=int, default=20)
+    log.add_argument(
+        "--expect", default="", metavar="MARK", help="a mark you noted down; shows if later lines are gone"
+    )
+    secret = sub.add_parser(
+        "secret", help="make a secret for SUREFOOT_SECRET, so that nobody can forge the stored data"
+    )
+    secret.add_argument(
+        "--seal", action="store_true", help="trust what is in .surefoot now, with the secret that is set"
+    )
+    usage = sub.add_parser("usage", help="what was used of the limits")
+    usage.add_argument("file", nargs="?", default="app.py")
+    for p in (run, find, memory, usage):
         p.add_argument("--user", help="who asks, for a memory and for documents with rules about access")
     runs = sub.add_parser("runs", help="list recorded runs")
     runs.add_argument("--limit", type=int, default=20)
@@ -302,6 +322,58 @@ def _key(args: argparse.Namespace) -> None:
         print(f"This is the key of {args.name}. It is not shown again. They set it as SUREFOOT_KEY.", file=sys.stderr)
     else:
         print(f"Revoked {keys.revoke(args.name)} keys.")
+
+
+def _stop(args: argparse.Namespace) -> None:
+    from .switch import stop
+
+    stop(agent=args.agent, tool=args.tool, reason=args.reason, by=args.by)
+    print("Stopped. Tools that are at work now finish. `surefoot start` lets everything run again.")
+
+
+def _start(args: argparse.Namespace) -> None:
+    from .switch import resume
+
+    print("Everything may run again." if resume(by=args.by) else "Nothing was stopped.")
+
+
+def _audit(args: argparse.Namespace) -> None:
+    from . import audit
+
+    for e in reversed(audit.entries(args.limit)):
+        more = "  ".join(f"{k}={v}" for k, v in e.data.items() if v not in ("", None))
+        print(f"{e.n:>6}  {datetime.fromtimestamp(e.at):%Y-%m-%d %H:%M:%S}  {e.what:<12} {e.who:<16} {more}")
+    count, mark = audit.check(args.expect)
+    print(f"{count} lines, none was changed. Mark: {mark[:16]}" if count else "Nothing has happened yet.")
+    if not os.environ.get(audit.SECRET):
+        print(
+            f"Without {audit.SECRET}, somebody could write the whole log anew. See `surefoot secret`.", file=sys.stderr
+        )
+
+
+def _secret(args: argparse.Namespace) -> None:
+    import secrets
+
+    from .audit import SECRET, reseal
+
+    if args.seal:
+        print("Sealed " + ", ".join(f"{n} {what}" for what, n in reseal().items()) + ".")
+        return
+    print(secrets.token_urlsafe(32))
+    print(f"Keep it outside of .surefoot, and set it as {SECRET} for every program that uses the folder. If there are "
+          "keys and approvals already, run `surefoot secret --seal` once after that.", file=sys.stderr)  # fmt: skip
+
+
+def _usage(args: argparse.Namespace) -> None:
+    found = [a for a in _agents(args.file) if a.limits]
+    if not found:
+        raise SurefootError(f"The agents in {args.file} have no limits.")
+    for agent in found:
+        assert agent.limits is not None  # noqa: S101
+        used = agent.limits.usage(args.user, agent.name)
+        print(f"{agent.name or 'agent'}, {args.user or 'everybody'}")
+        for span in ("day", "month"):
+            print(f"  last {span:<6} {used[f'runs_{span}']:>6.0f} runs  ${used[f'cost_{span}']:.4f}")
 
 
 def _memory(args: argparse.Namespace) -> None:

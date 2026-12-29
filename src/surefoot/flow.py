@@ -189,7 +189,9 @@ class Flow(Runnable):
         token = current.set(run)
         run.begin()
         started = time.perf_counter()
+        watch = asyncio.ensure_future(run.watch())
         try:
+            await run.enter()
             state, output, stopped = await self._drive(given, run)
             run.end("stopped" if stopped else "done", output)
         except asyncio.CancelledError:
@@ -200,6 +202,7 @@ class Flow(Runnable):
             run.end("failed", error=f"{type(error).__name__}: {error}")
             raise
         finally:
+            watch.cancel()
             current.reset(token)
         seconds = time.perf_counter() - started
         log = [f"{self.name or 'flow'} ({seconds:.2f}s, {_money(run)})", *run.log]

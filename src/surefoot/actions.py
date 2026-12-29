@@ -13,12 +13,14 @@ import inspect
 import json
 import sqlite3
 import time
-from collections.abc import Callable, Mapping
+import warnings
+from collections.abc import Callable, Mapping, Sequence
 from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from . import audit
 from .database import open_database
 from .errors import SurefootError
 from .record import new_id
@@ -26,10 +28,10 @@ from .schema import plain, to_text
 from .settings import settings
 from .tools import Tool, _threads
 
-_TABLES = """
+TABLES = """
 create table if not exists actions (
   id text primary key, root text, run text, agent text, tool text, arguments text, result text, person text, at real,
-  until real, status text, note text, undone real, by text);
+  until real, status text, note text, undone real, by text, seal text);
 create index if not exists actions_root on actions (root);
 """
 Finder = Mapping[str, Tool] | Callable[[str], Tool | None]
@@ -71,11 +73,12 @@ class Action:
 
 
 def _open() -> closing[sqlite3.Connection]:
-    return closing(open_database(Path(settings().path) / "actions.db", _TABLES))
+    return closing(open_database(Path(settings().path) / "actions.db", TABLES, {"actions": {"seal": "text"}}))
 
 
 def _read(row: Any) -> Action:
-    made = Action(*row)
+    audit.check_seal("actions", row[:-1], row[-1], f"The action {row[0]}")
+    made = Action(*row[:-1])
     made.arguments, made.result = json.loads(row[5]), json.loads(row[6])
     return made
 
@@ -91,15 +94,39 @@ def write_down(root: str, run: str, agent: str, tool: Tool, arguments: dict[str,
     values = (id, root, run, agent, tool.name, given, kept, "" if user is None else str(user)[:200], now, until,
               "done" if can else "final", "", None, "")  # fmt: skip
     with _open() as db, db:
-        db.execute(f"insert into actions values ({','.join('?' * len(values))})", values)  # noqa: S608
+        _put(db, values)
+    audit.write("done", str(user or "")[:200], action=id, run=run, agent=agent, tool=tool.name)
     return id
+
+
+def _put(db: sqlite3.Connection, values: Sequence[Any]) -> None:
+    row = (*values, audit.seal("actions", values))
+    db.execute(f"insert or replace into actions values ({','.join('?' * len(row))})", row)  # noqa: S608
+
+
+def _change(id: str, given: str | None, status: str, note: str, undone: float | None, by: str) -> bool:
+    """Write a new state. With ``given``, only if the old one is still that."""
+    with _open() as db, db:
+        db.execute("begin immediate")
+        row = db.execute("select * from actions where id = ?", (id,)).fetchone()
+        if _read(row).status != (given or row[10]):
+            return False
+        _put(db, (*row[:10], status, note, undone, by))
+        return True
 
 
 def list_actions(run: str = "", limit: int = 50) -> list[Action]:
     """What was done, newest first. With a run, only what it and the agents inside it did."""
     with _open() as db:
         query = "select * from actions where ? = '' or root = ? or run = ? order by id desc limit ?"
-        return [_read(r) for r in db.execute(query, (run, run, run, limit))]
+        rows = db.execute(query, (run, run, run, limit)).fetchall()
+    found = []
+    for row in rows:
+        try:
+            found.append(_read(row))
+        except audit.Tampered as error:  # it must not hide the others
+            warnings.warn(str(error), stacklevel=2)
+    return found
 
 
 def get_action(id: str) -> Action:
@@ -131,15 +158,12 @@ async def undo_action(id: str, tools: Finder, by: str = "") -> Action:
 
 
 def _claim(action: Action) -> bool:
-    with _open() as db, db:
-        query = "update actions set status = 'undoing' where id = ? and status = ?"
-        return db.execute(query, (action.id, action.status)).rowcount == 1
+    return _change(action.id, action.status, "undoing", action.note, None, action.by)
 
 
 def _finish(id: str, status: str, note: str, by: str) -> None:
-    with _open() as db, db:
-        query = "update actions set status = ?, note = ?, undone = ?, by = ? where id = ?"
-        db.execute(query, (status, note[:1000], time.time() if status == "undone" else None, by, id))
+    _change(id, None, status, note[:1000], time.time() if status == "undone" else None, by)
+    audit.write("undone" if status == "undone" else "undo failed", by, action=id)
 
 
 async def _call(undo: Callable[..., Any], action: Action) -> Any:

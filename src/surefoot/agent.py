@@ -13,7 +13,9 @@ from .auto import Auto
 from .engine import Answer, Ask, Event, Result, Run, run_agent
 from .errors import SurefootError
 from .files import attach
+from .limits import Limits
 from .loop import check_outside, submit
+from .mask import Mask
 from .memory import Memory
 from .models import Message, Model, bill, find
 from .models.base import Usage
@@ -69,6 +71,9 @@ class Agent(Runnable):
         memory: Remember things about each user for later conversations. ``True``, or ``Memory(...)`` with settings.
         require_sources: Every answer has to name its sources with numbers, which are checked. Give a model, and it
             also compares every statement with them. ``result.sources`` has what the numbers stand for.
+        mask: Hide e-mail addresses, card and identity numbers, phone numbers and keys from the model provider.
+            Your tools and users get the real ones. ``True``, or ``Mask(...)`` with settings.
+        limits: ``Limits(cost_per_day=1, runs_per_minute=5)`` for each user, and for all together.
         approve: ``"ask"`` asks in the terminal before a tool changes something, ``"auto"`` never asks, and a
             function decides itself. It returns True, False, ``"always"``, a text with the reason for no, or a dict
             with other arguments. ``Approval(...)`` asks the right people, one after the other.
@@ -84,6 +89,8 @@ class Agent(Runnable):
         output: Any = str,
         memory: bool | Memory = False,
         require_sources: bool | str | Model = False,
+        mask: bool | Mask = False,
+        limits: Limits | None = None,
         name: str = "",
         description: str = "",
         approve: Approve = "ask",
@@ -116,6 +123,9 @@ class Agent(Runnable):
             raise SurefootError('approve must be "ask", "auto" or a function.')
         self.approve = approve
         self.require_sources = require_sources if isinstance(require_sources, bool) else find(require_sources)
+        self.mask, self.limits = Mask() if mask is True else mask or None, limits
+        if limits is not None and not isinstance(limits, Limits):
+            raise SurefootError("limits must be Limits(...), for example Limits(cost_per_day=1).")
         if require_sources and output is not str:
             raise SurefootError("require_sources works with text answers, not with output=.")
         self.max_steps = max_steps or s.max_steps
@@ -124,12 +134,12 @@ class Agent(Runnable):
         self.options = options or {}
         if output is not str:
             schema_of(output)  # report an unsupported type now, not during a run
-        if self.max_cost is not None:
+        if (what := "max_cost" if self.max_cost is not None else "") or (limits and limits.about_cost):
             for m in self.models:
                 if bill(m.name, Usage())[0] is None:
                     raise SurefootError(
-                        f"max_cost needs the price of {m.name}. Add it to surefoot.toml in dollars per million tokens: "
-                        f'[prices."{m.name}"] input = ... output = ...'
+                        f"{what or 'Limits'} needs the price of {m.name}. Add it to surefoot.toml in dollars per "
+                        f'million tokens: [prices."{m.name}"] input = ... output = ...'
                     )
 
     async def load(self) -> None:
@@ -159,11 +169,22 @@ class Agent(Runnable):
         if isinstance(self.require_sources, Model):
             self.require_sources.check()
         run = Run("agent", self.name, self.models[0].name, given, emit, user)
+        message = attach(given, files)
+        if self.mask:
+            run.masking = self.mask.start(run.masking)
+        if run.masking and message.get("files") and not run.masking.mask.files:
+            raise SurefootError("Private data in files cannot be hidden. Mask(files=True) allows to send them.")
+        above = run.above
+        while above and above.limits is not self.limits:
+            above = above.above
+        if self.limits and not above:  # otherwise it is counted there already
+            self.limits.check(run.user)
+            run.limits = self.limits
         for t in self.tools.values():
             t.check(run.user)
         if isinstance(self.approve, Approval):
             self.approve.check(run.user)
-        return run, run_agent(self, attach(given, files), list(history or ()), run)
+        return run, run_agent(self, message, list(history or ()), run)
 
     def chat(self, messages: list[Message] | None = None, *, user: Any = None) -> Chat:
         """A conversation that remembers what was said."""
@@ -174,7 +195,8 @@ class Agent(Runnable):
         now: dict[str, Any] = {
             "instructions": self.instructions, "model": self.auto or self.models, "tools": [*self._own, *self.sources],
             "output": self.output, "memory": self.memory or False,
-            "require_sources": self.require_sources, "name": self.name, "description": self.description,
+            "require_sources": self.require_sources, "mask": self.mask or False,
+            "limits": self.limits, "name": self.name, "description": self.description,
             "approve": self.approve, "max_steps": self.max_steps,
             "max_cost": self.max_cost, "context_limit": self.context_limit, "options": self.options,
         }  # fmt: skip

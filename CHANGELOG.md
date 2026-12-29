@@ -26,3 +26,7 @@ First version.
 - `Keys()` and `CompanyLogin()` prove who asks and who approves. `surefoot key` makes personal keys.
 - `@tool(undo=...)`, `result.undo()` and `surefoot undo` take back what an agent did.
 - `Agent(require_sources=True)` only gives answers that name real sources, and can let a model compare them.
+- `SUREFOOT_SECRET` seals keys, approvals and actions, and `surefoot audit` shows a log in which changes are noticed.
+- `Agent(mask=True)` hides private data from the model provider.
+- `Agent(limits=Limits(...))` limits runs and costs of each user and of all together, and `surefoot usage` shows them.
+- `surefoot stop` ends all runs at once, and `surefoot start` lets them begin again.

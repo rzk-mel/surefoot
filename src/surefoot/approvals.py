@@ -11,13 +11,14 @@ import json
 import re
 import sqlite3
 import time
+import warnings
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import closing
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from . import engine
+from . import audit, engine
 from .database import open_database
 from .errors import SurefootError
 from .identity import Identity, Person
@@ -25,10 +26,10 @@ from .record import new_id
 from .settings import settings
 from .tools import seconds_of
 
-_TABLES = """
+TABLES = """
 create table if not exists cases (
   id text primary key, run text, agent text, tool text, arguments text, preview text, requester text, needed text,
-  given text, status text, reason text, created real, deadline real, seen real, ended real);
+  given text, status text, reason text, created real, deadline real, seen real, ended real, seal text);
 create index if not exists cases_status on cases (status, created);
 """
 _LOOK = 0.5  # seconds between two looks for an answer
@@ -207,8 +208,11 @@ class Approval:
 
         def write() -> None:
             with self._open() as db, db:
-                db.execute("update cases set preview = ? where id = ? and arguments = ?",
-                           (case.preview, case.id, _dump(case.arguments)))  # fmt: skip
+                db.execute("begin immediate")
+                now = _read(db, case.id)
+                if now.arguments == case.arguments:
+                    now.preview = case.preview
+                    _put(db, now)
 
         await asyncio.to_thread(write)
 
@@ -250,7 +254,15 @@ class Approval:
         """Requests that wait, oldest first. With ``by``, only those that this person can decide."""
         with self._open() as db:
             ids = [r[0] for r in db.execute("select id from cases where status = 'waiting' order by created")]
-        found = [c for c in (self._look(i, False) for i in ids) if c.status == "waiting" and self._alive(c)]
+        found = []
+        for id in ids:
+            try:
+                case = self._look(id, False)
+            except audit.Tampered as error:  # it must not hide the others
+                warnings.warn(str(error), stacklevel=2)
+                continue
+            if case.status == "waiting" and self._alive(case):
+                found.append(case)
         if by is None:
             return found
         from .loop import submit
@@ -328,13 +340,12 @@ class Approval:
 
     def _open(self) -> closing[sqlite3.Connection]:
         file = Path(self.path) if self.path else Path(settings().path) / "approvals.db"
-        return closing(open_database(file, _TABLES))
+        return closing(open_database(file, TABLES, {"cases": {"seal": "text"}}))
 
     def _save(self, c: Case) -> None:
-        values = (c.id, c.run, c.agent, c.tool, _dump(c.arguments), c.preview, c.requester, _dump(c.needed), "[]",
-                  c.status, "", c.created, c.deadline, c.seen, None)  # fmt: skip
         with self._open() as db, db:
-            db.execute(f"insert into cases values ({','.join('?' * len(values))})", values)  # noqa: S608
+            _put(db, c)
+        audit.write("asked", c.requester, case=c.id, run=c.run, agent=c.agent, tool=c.tool, needs=c.needed)
 
     def _find(self, id: str) -> str:
         if not re.fullmatch(r"[0-9a-f]+", id):
@@ -368,12 +379,12 @@ class Approval:
             tried = {g["role"] for g in case.given if not g["by"]}
             instead = self.escalate.get(case.role)
             if instead is None or instead in tried:
-                db.execute("update cases set status = 'expired', reason = ?, given = ?, ended = ? where id = ?",
-                           (why, _dump(case.given), now, id))  # fmt: skip
-                return
-            needed = [instead, *(r for r in case.needed[1:] if r != instead)]
-            db.execute("update cases set needed = ?, given = ?, deadline = ? where id = ?",
-                       (_dump(needed), _dump(case.given), now + self.seconds, id))  # fmt: skip
+                case.status, case.reason, case.ended = "expired", why, now
+            else:
+                case.needed = [instead, *(r for r in case.needed[1:] if r != instead)]
+                case.deadline = now + self.seconds
+            _put(db, case)
+        audit.write("expired" if case.status == "expired" else "passed on", case=id, why=why, to=instead or "")
 
     def _decide(
         self, seen: Case, step: dict[str, Any], needed: list[str], arguments: dict[str, Any], status: str, reason: str
@@ -385,17 +396,23 @@ class Approval:
             if (case.needed, case.arguments, case.given) != (seen.needed, seen.arguments, seen.given):
                 raise SurefootError("Somebody else has decided a moment ago. Look at the request again.")
             now = time.time()
-            db.execute(
-                "update cases set needed = ?, arguments = ?, given = ?, status = ?, reason = ?, deadline = ?, "
-                "ended = ?, preview = ? where id = ?",
-                (_dump(needed), _dump(arguments), _dump([*case.given, step]), status, reason, now + self.seconds,
-                 None if status == "waiting" else now, case.preview if arguments == case.arguments else "", seen.id),
-            )  # fmt: skip
+            if arguments != case.arguments:
+                case.preview = ""
+            case.needed, case.arguments, case.given = needed, arguments, [*case.given, step]
+            case.status, case.reason, case.deadline = status, reason, now + self.seconds
+            case.ended = None if status == "waiting" else now
+            _put(db, case)
+        audit.write("decided", step["by"], case=case.id, said=step["what"], proof=step["proof"], status=status)
 
     def _cancel(self, id: str) -> None:
         with self._open() as db, db:
-            db.execute("update cases set status = 'cancelled', reason = 'the run was stopped', ended = ? "
-                       "where id = ? and status = 'waiting'", (time.time(), id))  # fmt: skip
+            db.execute("begin immediate")
+            case = _read(db, id)
+            if case.status != "waiting":
+                return
+            case.status, case.reason, case.ended = "cancelled", "the run was stopped", time.time()
+            _put(db, case)
+        audit.write("cancelled", case=id)
 
     @staticmethod
     def _alive(case: Case) -> bool:
@@ -412,9 +429,21 @@ def _read(db: sqlite3.Connection, id: str) -> Case:
     row = db.execute("select * from cases where id = ?", (id,)).fetchone()
     if row is None:
         raise SurefootError(f"There is no request {id!r}.")
-    c = Case(*row)
+    audit.check_seal("cases", _sealed(row[:-1]), row[-1], f"The request {id}")
+    c = Case(*row[:-1])
     c.arguments, c.needed, c.given = json.loads(row[4]), json.loads(row[7]), json.loads(row[8])
     return c
+
+
+def _sealed(row: Sequence[Any]) -> tuple[Any, ...]:
+    return (*row[:13], row[14])  # without ``seen``, which changes all the time
+
+
+def _put(db: sqlite3.Connection, c: Case) -> None:
+    values = (c.id, c.run, c.agent, c.tool, _dump(c.arguments), c.preview, c.requester, _dump(c.needed),
+              _dump(c.given), c.status, c.reason, c.created, c.deadline, c.seen, c.ended)  # fmt: skip
+    row = (*values, audit.seal("cases", _sealed(values)))
+    db.execute(f"insert or replace into cases values ({','.join('?' * len(row))})", row)  # noqa: S608
 
 
 def _ask(case: Case) -> engine.Ask:

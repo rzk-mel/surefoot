@@ -20,7 +20,7 @@ result.text, result.output, result.cost, result.saved, result.usage, result.seco
 print(result.trace())
 ```
 
-`Agent(instructions, *, model, tools, output, memory, require_sources, name, description, approve, max_steps, max_cost, context_limit, options)`
+`Agent(instructions, *, model, tools, output, memory, require_sources, mask, limits, name, description, approve, max_steps, max_cost, context_limit, options)`
 
 - `model`: `claude-...`, `gpt-...`, `gemini-...`, `ollama/<name>`, `mistral/<name>` (also deepseek, xai, moonshot,
   zai, groq, cerebras, together, fireworks, huggingface, openrouter), a list to fall back on, or
@@ -101,7 +101,19 @@ approval.approve(id, by=company.verify(token_of_budi))
   Microsoft: `CompanyLogin("https://login.microsoftonline.com/<tenant id>/v2.0", audience=..., claim="oid")`.
 - `surefoot key add budi --days 90` shows a key once. `surefoot key list`, `surefoot key revoke budi`. People set theirs as
   `SUREFOOT_KEY` for `surefoot approvals`.
-- Whoever can write to the folder `.surefoot` can change everything in it. Keep it on a server that only you control.
+
+### Nobody changes the stored data unnoticed
+
+Set `SUREFOOT_SECRET` to what `surefoot secret` prints, outside of the folder `.surefoot`, for every program that uses it.
+Then keys, approvals and actions are sealed: a row that somebody has written or changed without the secret is not used.
+If there is data from before, look at it and run `surefoot secret --seal` once.
+
+- `surefoot audit` lists who asked, approved, refused, did, undid or stopped something, without the arguments of tools. It
+  fails if a line was changed or taken out.
+- Lines missing at the end, or an older copy of the whole folder, cannot be seen from the inside. Note down the mark that
+  `surefoot audit` prints now and then in another place, and compare it with `surefoot audit --expect MARK`.
+- Not sealed: memory, limits, the emergency stop, documents and the record. Whoever can write to the folder can change or
+  delete those, so keep it on a server that only you control.
 
 ### Take things back
 
@@ -124,6 +136,43 @@ result.undo()  # everything that can be taken back, also of agents inside
 - Later or in another program: `agent.undo(run_id, by="budi")`, or `surefoot undo app.py` to list and `surefoot undo app.py ID`.
 - If an undo fails, the others go on, and it can be tried again. Look at `status` of the returned actions.
 - Arguments and results of tools with `undo=` are kept in `.surefoot/actions.db`, also with `record = "metadata"`.
+
+### Hide private data from the model
+
+```python
+from surefoot import Agent, Mask
+
+Agent("You help customers.", tools=[find_customer], mask=True)
+Agent("You help customers.", mask=Mask(skip=["phone"], extra={"customer": r"C-\d{6}"}))
+```
+
+- The provider reads `<EMAIL_3f9a2c71>` instead of the address. Tools, `result` and streamed text have the real value, and
+  the record has the names. It also covers embeddings, rerankers, summaries, image prompts and agents inside.
+- Kinds: `secret` (API keys, private keys), `email`, `phone`, `card`, `iban`, `nik` and `npwp` (Indonesia), `nric`
+  (Singapore), `mykad` (Malaysia), `thai_id`. `only=`, `skip=` and `extra=` choose.
+- It goes by patterns. Names of people, street addresses and unusual ways of writing are not recognized.
+- Pictures and PDFs are refused, because nothing can be hidden in them. `Mask(files=True)` sends them as they are.
+- `Knowledge` sends documents to its embedder without a mask when `surefoot search` or your own code indexes them.
+- Approvals, actions and memory in `.surefoot` keep real values, because people and tools need them.
+
+### Limits and the emergency stop
+
+```python
+from surefoot import Agent, Limits
+
+agent = Agent("You help customers.", limits=Limits(runs_per_minute=5, cost_per_day=0.5, total_per_day=20))
+agent.run("Hello", user="ani")
+```
+
+- `runs_per_minute`, `runs_per_hour`, `runs_per_day`, `cost_per_day` and `cost_per_month` are for each user, `total_per_day`
+  and `total_per_month` for all together, in dollars. A month is the last 30 days. All programs with the same folder count
+  together.
+- A run stops with `LimitReached` before its next step. The step that crosses the limit is paid already, so the cost can be
+  a little higher, by one step of each run that is going on.
+- `surefoot usage app.py --user ani` shows what was used. Agents with `Limits(name="team")` share their limits.
+- `surefoot stop --reason "..."` ends all runs within about a second and lets no new ones begin; `--agent NAME` or
+  `--tool NAME` stops only that. A tool that is at work finishes. `surefoot start` lets everything run again. An empty file
+  `.surefoot/STOP` stops everything too.
 
 ### Tools from outside
 
