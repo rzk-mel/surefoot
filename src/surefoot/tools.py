@@ -21,6 +21,8 @@ _threads = ThreadPoolExecutor(max_workers=256, thread_name_prefix="surefoot-tool
 class Tool:
     """A function that a model may call. It still works as a normal function."""
 
+    source = ""  # where it comes from, if it is not a function in this program
+
     def __init__(
         self,
         function: Callable[..., Any],

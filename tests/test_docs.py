@@ -5,7 +5,7 @@ import re
 from pathlib import Path
 
 import surefoot
-from surefoot import Agent, Flow, engine
+from surefoot import MCP, Agent, Flow, engine, from_openapi
 from surefoot.bulk import bulk
 
 ROOT = Path(__file__).parent.parent
@@ -19,6 +19,15 @@ def test_the_guide_lists_the_real_parameters():
         assert name in inspect.signature(bulk).parameters
     for name in ("retry", "timeout", "prompt", "after"):
         assert name in inspect.signature(Flow.step).parameters
+
+
+def test_the_guide_uses_real_parameters_for_outside_tools():
+    text = GUIDE.partition("### Tools from outside")[2].partition("###")[0]
+    for name in ("name", "read", "only", "key", "headers"):
+        assert f"{name}=" in text
+        assert name in inspect.signature(MCP).parameters
+        assert name in inspect.signature(from_openapi).parameters
+    assert "env" in inspect.signature(MCP).parameters
 
 
 def test_the_guide_lists_the_real_events():

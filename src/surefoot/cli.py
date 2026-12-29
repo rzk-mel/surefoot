@@ -9,9 +9,13 @@ from collections.abc import Sequence
 from datetime import datetime
 from importlib.resources import files
 from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
 from . import __version__
 from .errors import SurefootError
+
+if TYPE_CHECKING:
+    from .agent import Agent
 
 _APP = '''"""Start with: surefoot dev"""
 
@@ -78,6 +82,17 @@ def main(argv: Sequence[str] | None = None) -> int:
     runs.add_argument("--limit", type=int, default=20)
     show = sub.add_parser("show", help="show one recorded run")
     show.add_argument("id")
+    for name, about in (
+        ("tools", "list the tools of the agents in a file, with those from outside"),
+        ("lock", "remember what outside tools look like now, and refuse them when they change"),
+    ):
+        sub.add_parser(name, help=about).add_argument("file", nargs="?", default="app.py")
+    serve = sub.add_parser("serve", help="let other programs use the agents in a file")
+    serve.add_argument("file", nargs="?", default="app.py")
+    serve.add_argument("--mcp", action="store_true", required=True, help="as an MCP server")
+    serve.add_argument("--port", type=int, help="at an address on this computer; without it, over standard streams")
+    serve.add_argument("--key", default="", metavar="VARIABLE", help="environment variable with a key to ask for")
+    serve.add_argument("--tools", action="store_true", help="also offer the @tool functions of the file")
     clear = sub.add_parser("clear", help="delete recorded runs")
     clear.add_argument("--older-than", type=float, default=0, metavar="DAYS")
     prices = sub.add_parser("prices", help="list the known prices")
@@ -188,6 +203,62 @@ def _show(args: argparse.Namespace) -> int:
 
     tree(run, 0)
     return 0
+
+
+def _agents(file: str) -> list[Agent]:
+    from .agent import Agent
+    from .load import load
+
+    found: list[Any] = []
+    for app in load(Path(file)).values():
+        found += [app] if isinstance(app, Agent) else [s.work for s in getattr(app, "steps", {}).values()]
+    return list(dict.fromkeys(a for a in found if isinstance(a, Agent)))
+
+
+def _tools(args: argparse.Namespace) -> None:
+    from .loop import submit
+
+    for agent in _agents(args.file):
+        submit(agent.load()).result()
+        print(agent.name or "agent")
+        for t in agent.tools.values():
+            where = f"  [{t.source}]" if t.source else ""
+            about = " ".join(t.description.split())[:80]
+            print(f"  {'asks first' if t.ask else 'runs freely':<12} {t.name:<32} {about}{where}")
+
+
+def _lock(args: argparse.Namespace) -> None:
+    from .loop import submit
+    from .outside import LOCK_FILE, lock
+
+    changes = submit(lock(s for a in _agents(args.file) for s in a.sources)).result()
+    if not changes:
+        raise SurefootError(f"The agents in {args.file} use no tools from outside.")
+    for label, lines in changes.items():
+        print(f"{label}: {'no changes' if not lines else ''}")
+        print("".join(f"  {line}\n" for line in lines), end="")
+    print(f"Wrote {LOCK_FILE}. Look at the difference, then keep the file with your code.")
+
+
+def _serve(args: argparse.Namespace) -> None:
+    from .load import load, load_tools
+    from .outside import secret
+    from .serve import Server, serve_http, serve_stdio
+
+    if args.key and args.port is None:
+        raise SurefootError("--key is for --port. Over standard streams there is nobody else.")
+    printed, sys.stdout = sys.stdout, sys.stderr  # what the file prints must not get into the protocol
+    try:
+        server = Server(load(Path(args.file)), load_tools() if args.tools else [])
+    finally:
+        sys.stdout = printed
+    if args.port is None:
+        serve_stdio(server)
+        return
+    try:
+        serve_http(server, args.port, secret(f"${args.key}") if args.key else "")
+    except OSError as error:
+        raise SurefootError(f"Port {args.port} cannot be used ({error}).") from None
 
 
 def _prices(args: argparse.Namespace) -> None:

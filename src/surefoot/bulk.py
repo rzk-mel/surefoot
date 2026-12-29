@@ -97,6 +97,8 @@ def _nobody_to_ask(what: Any) -> None:
     """Questions in the terminal make no sense for many runs at once, so refuse before spending money."""
     works = [s.work for s in getattr(what, "steps", {}).values()] or [what]
     for work in works:
+        if getattr(work, "sources", ()):
+            submit(work.load()).result()
         asking = [t.name for t in getattr(work, "tools", {}).values() if t.ask]
         if asking and work.approve == "ask":
             raise NeedsApproval(

@@ -209,6 +209,7 @@ async def run_agent(agent: Agent, given: str, history: list[Message], run: Run) 
     run.begin()
     started = time.perf_counter()
     try:
+        await agent.load()
         result = await _Loop(agent, run).go(given, history)
         run.end("stopped" if result.stopped else "done", result.output)
     except asyncio.CancelledError:

@@ -44,6 +44,28 @@ Who answers the question: `approve="ask"` (terminal, or a button in `surefoot de
 function `def approve(ask): ...` that gets `ask.tool` and `ask.arguments` and returns `True`, `False`, `"always"`, or
 a text with the reason for no. A server or a script without a terminal needs `"auto"` or a function.
 
+### Tools from outside
+
+```python
+from surefoot import MCP, Agent, from_langchain, from_openapi
+
+files = MCP("npx -y @modelcontextprotocol/server-filesystem ./docs", name="files", read=["read_text_file"])
+issues = MCP("https://mcp.example.com/mcp", key="ISSUES_KEY", only=["search", "create"], read=["search"])
+shop = from_openapi("shop.yaml", base_url="https://api.example.com", key="SHOP_KEY", read=["GET"])
+agent = Agent("You help customers.", tools=[files, issues, shop, from_langchain(some_langchain_tool)])
+```
+
+- They are fetched when the agent first runs. `surefoot tools app.py` shows all names and which ones ask.
+- Every tool from outside asks first. Name the ones that only look things up in `read=`. What a server says about itself
+  is not trusted. Use the names of the source here, without the prefix from `name=`.
+- `only=[...]` leaves the rest out. Do this for large servers: fewer tools are cheaper and are used better.
+- `name=` goes in front of the tool names. Needed when two sources have tools with equal names.
+- `key=` is the name of an environment variable, sent as `Authorization: Bearer`. Others: `headers={"X-Key": "$MY_KEY"}`.
+- A started program does not see your environment variables. Pass those it needs: `env=["GITHUB_TOKEN"]`.
+- `from_openapi`: `only=` and `read=` also take tags, and `"GET"` for all GET requests. YAML needs `pip install pyyaml`.
+- `surefoot lock app.py` writes `surefoot.lock`. From then on a tool that changes its description or parameters is refused
+  until somebody runs the command again. Keep the file in git.
+
 ### Costs that are not tokens
 
 Images, sound, speech and searches are paid by the image, second, character or call. Count them inside the tool:
@@ -130,6 +152,14 @@ def test_agent():
 ```
 
 For structured answers, script a dict: `Scripted({"ok": True, "reason": "x"})`.
+
+## Let other programs use your agents
+
+`surefoot serve app.py --mcp` offers every agent and flow of the file as an MCP tool. For Claude Code:
+`claude mcp add shop -- surefoot serve /path/to/app.py --mcp`. With `--port 4200` it listens at
+`http://localhost:4200/mcp`, only on this computer, and `--key NAME` asks for the key in that environment variable.
+`--tools` also offers the `@tool` functions. Give each agent a `description`, because the other side chooses by it.
+Nobody can be asked there, so tools that ask are refused. Use `approve=` with a function, or `ask=False`.
 
 ## Settings, record and commands
 
