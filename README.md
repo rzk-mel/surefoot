@@ -110,7 +110,7 @@ This searches by words and needs no other model. Two more words make it better:
 docs = Knowledge(
     "docs/",
     embed="gemini/gemini-embedding-2",  # also finds "holiday" if the text says "leave"
-    rerank="cohere/rerank-v5.0-fast",  # puts the best passages first: a service, a local model, a language model, a function
+    rerank="cohere/rerank-v5.0-fast",  # puts the best passages first; any language model works, too
     access=lambda user, path: user.department in path,  # who may see which file
 )
 ```

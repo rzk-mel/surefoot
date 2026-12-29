@@ -99,14 +99,10 @@ def _describe(name: str, app: Runnable) -> dict[str, Any]:
         models = [m.name for m in app.models]
         return {"name": name, "kind": "agent", "models": models, "instructions": text, "tools": tools,
                 "rules": _rules(app)}  # fmt: skip
-    steps = [{"name": s.name, "after": s.after} for s in app.steps.values()] if isinstance(app, Flow) else []
-    inside = [s.work for s in app.steps.values()] if isinstance(app, Flow) else []
-    return {
-        "name": name,
-        "kind": "flow",
-        "steps": steps,
-        "rules": any(isinstance(w, Agent) and _rules(w) for w in inside),
-    }
+    inside = list(app.steps.values()) if isinstance(app, Flow) else []
+    steps = [{"name": s.name, "after": s.after} for s in inside]
+    rules = any(isinstance(s.work, Agent) and _rules(s.work) for s in inside)
+    return {"name": name, "kind": "flow", "steps": steps, "rules": rules}
 
 
 def _rules(agent: Agent) -> bool:
