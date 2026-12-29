@@ -1,3 +1,4 @@
+import asyncio
 import http.client
 import json
 import threading
@@ -5,9 +6,10 @@ import time
 
 import pytest
 
-from surefoot import engine, record
+from surefoot import Agent, engine, record
 from surefoot.cli import main
 from surefoot.dev.server import make_server
+from surefoot.testing import Scripted, call
 
 APP = """
 import time
@@ -102,6 +104,52 @@ def test_permission_by_click(page, answer, result):
     first = page.get(f"/api/runs/{top['id']}")["events"][0]["data"]
     assert first["instructions"] == "NEW"
     assert first["new"][0]["text"] == "again"
+
+
+def test_a_question_before_the_page_is_ready(page, monkeypatch):
+    start = Agent.stream
+
+    def late(*args, **options):
+        stream = start(*args, **options)
+        time.sleep(0.2)  # the agent asks before the server has noted the run
+        return stream
+
+    monkeypatch.setattr(Agent, "stream", late)
+
+    def click(event):
+        if event["type"] == "ask":
+            page.ask("POST", "/api/answer", {"id": event["data"]["id"], "answer": True}).read()
+
+    assert next(e for e in page.chat("asks", "go", click) if e["type"] == "tool_end")["text"] == "1"
+
+
+def test_an_answer_that_is_faster_than_the_question(page, monkeypatch):
+    ask = engine.asker
+
+    async def late(question):
+        await asyncio.sleep(0.2)
+        return await ask(question)
+
+    monkeypatch.setattr(engine, "asker", late)
+
+    def click(event):
+        if event["type"] == "ask":
+            page.ask("POST", "/api/answer", {"id": event["data"]["id"], "answer": True}).read()
+
+    assert next(e for e in page.chat("asks", "go", click) if e["type"] == "tool_end")["text"] == "1"
+
+
+def test_a_question_that_nobody_can_see(page):
+    from surefoot import tool
+
+    @tool
+    def change() -> str:
+        """Change."""
+        return "changed"
+
+    agent = Agent(model=Scripted(call("change"), "done"), tools=[change])
+    result = agent.run("?")  # started by the file itself, not by the page
+    assert "did not allow" in next(m for m in result.messages if m["role"] == "tool")["text"]
 
 
 def test_stop_while_talking_and_while_asking(page):
