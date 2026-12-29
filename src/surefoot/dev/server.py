@@ -58,11 +58,13 @@ class Studio:
 
     async def ask(self, ask: Ask) -> bool | str:
         """Wait for a click in the browser."""
+        run = engine.current.get()
+        if run is None or run.emit is None:  # not started by the page, so nobody sees the question
+            return False
         answer = self.questions.setdefault(ask.id, Future())
         try:
             while not answer.done():
-                run = next((s.active for s in self.live.values() if _inside(s.active, ask.run)), None)
-                if run is None or run.halted:  # the page is gone, or the user pressed stop
+                if run.halted:  # the user pressed stop or closed the page
                     return False
                 await asyncio.wait([asyncio.wrap_future(answer)], timeout=0.3)
             return answer.result()
@@ -73,10 +75,6 @@ class Studio:
         self.refresh()
         apps = [_describe(name, app) for name, app in self.apps.items()]
         return {"apps": apps, "problem": self.problem, "file": self.file.name}
-
-
-def _inside(run: engine.Run, wanted: str) -> bool:
-    return run.id == wanted or any(_inside(r, wanted) for r in list(run.inside))
 
 
 def _describe(name: str, app: Runnable) -> dict[str, Any]:
@@ -169,10 +167,11 @@ class _Handler(BaseHTTPRequestHandler):
         if self.path == "/api/chat":
             self._chat(body)
         elif self.path == "/api/answer":
-            waiting = self.studio.questions.get(str(body.get("id")))
-            if waiting and not waiting.done():
+            # A quick click can arrive before ask() waits for it.
+            waiting = self.studio.questions.setdefault(str(body.get("id")), Future())
+            if not waiting.done():
                 waiting.set_result(body.get("answer", False))
-            self._send(200, {"ok": bool(waiting)})
+            self._send(200, {"ok": True})
         elif self.path in ("/api/stop", "/api/say"):
             stream = self.studio.live.get(str(body.get("chat")))
             if stream and self.path == "/api/stop":
