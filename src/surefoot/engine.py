@@ -14,7 +14,7 @@ import time
 import traceback
 from collections import deque
 from collections.abc import Awaitable, Callable, Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
 from .actions import Action, list_actions, undo_run, write_down
@@ -22,6 +22,7 @@ from .auto import hand_over_tool
 from .context import Gauge, shrink, size
 from .errors import BadValue, LimitReached, ModelError, NeedsApproval, SurefootError
 from .files import PDF, File, Handed, handed, light, pack, smaller, unpack
+from .guard import Tampered
 from .limits import Limits
 from .loop import check_outside, submit
 from .mask import RULE, Masking, Restorer
@@ -39,6 +40,8 @@ if TYPE_CHECKING:
 RETRIES = 5  # about 15 seconds in total; fewer when there is another model to try
 SPARE = " Try again later, or name a second model to fall back to: model=['first', 'second']."
 PATIENCE = 65  # the longest wait that a provider may ask for; limits per minute need up to 60 seconds
+LONGEST_ANSWER, SHORTEST_ANSWER = 32_000, 200  # tokens that are reckoned with if costs are limited
+WAIT_FOR_MONEY = 30  # seconds for other runs to give back what they have set aside
 BACKOFF = 0.5  # seconds before the first retry, doubled every time
 RESULT_LIMIT = 60_000  # characters of one tool result
 current: contextvars.ContextVar[Run | None] = contextvars.ContextVar("surefoot_run", default=None)
@@ -181,9 +184,12 @@ class Run:
     async def enter(self) -> None:
         """Whether this run may begin: nobody has stopped it, and the user has something left."""
         if why := stopped(self.name):
-            raise Stopped(f"{self.name or self.kind} does not run, because {why}. `surefoot start` lets it go on.")
-        if self.limits:
-            await asyncio.to_thread(self.limits.begin, self.id, self.user, self.name)
+            go_on = "" if "--seal" in why else " `surefoot start` lets it go on."
+            raise Stopped(f"{self.name or self.kind} does not run, because {why.rstrip('.')}.{go_on}")
+        limits, self.limits = self.limits, None  # a run that is refused is not counted
+        if limits:
+            await asyncio.to_thread(limits.begin, self.id, self.user, self.name)
+            self.limits = limits
 
     async def watch(self) -> None:
         """End the run when somebody uses `surefoot stop` while it waits for something."""
@@ -206,12 +212,46 @@ class Run:
                 await asyncio.to_thread(run.limits.spend, run.id, run.user, run.spent(), run.name, go_on)
             run = run.above
 
+    async def set_aside(self, want: float, least: float) -> tuple[float, str]:
+        """Money for the next step from all limits around it. Waits a little if other runs have set some aside."""
+        until = time.monotonic() + WAIT_FOR_MONEY
+        around: list[Run] = []
+        run: Run | None = self
+        while run:
+            around += [run] if run.limits and run.limits.about_cost else []
+            run = run.above
+        room, why = want, ""
+        for r in around:
+            assert r.limits is not None  # noqa: S101
+            while True:
+                have, text, others = await asyncio.to_thread(r.limits.hold, self.id, r.user, r.name, want, least)
+                if have >= want or not others or time.monotonic() > until or self.halted:
+                    break
+                await asyncio.sleep(0.1)
+            if have < room:
+                room, why = have, text
+        return room, why
+
+    async def step_over(self) -> None:
+        """Count what the step has really cost, and give back what was set aside."""
+        await self.count(False)
+        run: Run | None = self
+        while run:
+            if run.limits and run.limits.about_cost:
+                await asyncio.to_thread(run.limits.free, self.id, run.user, run.name)
+            run = run.above
+
     async def leave(self) -> None:
         """Count the last costs, also if the run was cancelled or has failed."""
         try:
-            await asyncio.shield(self.count(False))
-        except (OSError, sqlite3.Error) as error:
+            await asyncio.shield(self.step_over())
+        except (OSError, sqlite3.Error, Tampered) as error:
             self.note("error", "limits", {"error": f"the costs could not be counted: {error}"})
+
+    @property
+    def costs_limited(self) -> bool:
+        own = self.limits is not None and self.limits.about_cost
+        return own or (self.above is not None and self.above.costs_limited)
 
     # -- recording ---------------------------------------------------------
 
@@ -232,7 +272,7 @@ class Run:
 
     def keep(self, files: Iterable[File]) -> None:
         """Store files next to the record."""
-        if self.recorder and self.full and (self.masking is None or self.masking.mask.files):
+        if self.recorder and self.full and (self.masking is None or self.masking.files is True):
             for file in files:
                 self.recorder.queue.put(("file", (file.key, file.data)))
 
@@ -381,7 +421,9 @@ class _Loop:
     async def go(self, given: Message, history: list[Message]) -> Result:
         agent, run = self.agent, self.run
         mask = run.masking
-        messages = run.messages = [*map(mask.hidden, history), mask.hidden(given)] if mask else [*history, given]
+        messages = run.messages = [*history, given]
+        if mask:
+            messages = run.messages = [await mask.ready(m) for m in messages]
         run.keep(unpack(f) for f in given.get("files", ()))
         own = len(self.instructions)
         if agent.memory:
@@ -396,13 +438,14 @@ class _Loop:
             run.sources = SourceList(history)
             self.instructions += RULES
         if mask:
+            await mask.learn(self.instructions)
             self.instructions = mask.hide(self.instructions) + RULE
         self.fixed += len(self.instructions) - own
         mistakes = 0
         for turn in range(agent.max_steps):
             if turn:
                 await run.count()
-            self._hear(messages)
+            await self._hear(messages)
             if run.halted:
                 return self._stopped(messages)
             if shorter := await shrink(messages, agent.context_limit, self.gauge, self.fixed, self._summarize):
@@ -464,11 +507,11 @@ class _Loop:
             self.run.note("switch", model, {"reason": why, "action": "stronger model"}, line=f"  {why} -> {model}")
             self.run.tell("switch", why, model)
 
-    def _hear(self, messages: list[Message]) -> None:
+    async def _hear(self, messages: list[Message]) -> None:
         while self.run.inbox:
             text = self.run.inbox.popleft()
-            hidden = self.run.masking.hide(text) if self.run.masking else text
-            messages.append({"role": "user", "text": hidden})
+            message: Message = {"role": "user", "text": text}
+            messages.append(await self.run.masking.ready(message) if self.run.masking else message)
             self.run.note("say", data={"text": text}, line=f"  user added: {text[:80]}")
             self.run.tell("say", text)
 
@@ -505,7 +548,9 @@ class _Loop:
         # Stay with the model that answered last: the first one is probably still busy.
         models = [*self.agent.models[self.at :], *self.agent.models[: self.at]]
         last = models[-1]
+        plain = request
         for model in models:
+            request = replace(plain, most=await self._set_aside(model, messages))
             retries = RETRIES if model is last else RETRIES // 2
             for attempt in range(retries + 1):
                 started = time.perf_counter()
@@ -541,8 +586,33 @@ class _Loop:
                     run.asking = None
                 self.at = self.agent.models.index(model)
                 self._account(model, messages, reply, time.perf_counter() - started, first)
+                if request.most:
+                    await run.step_over()
+                if reply.cut and 0 < request.most < LONGEST_ANSWER:
+                    raise LimitReached("The answer was cut off, because there was not enough money left for all of it.")
                 return reply, model.name, ""
         raise AssertionError("unreachable")
+
+    async def _set_aside(self, model: Model, messages: list[Message]) -> int:
+        """Reckon with the highest cost of the next step before it is made. Returns how long the answer may be."""
+        run, limit = self.run, self.agent.max_cost
+        if limit is None and not run.costs_limited:
+            return 0
+        words = self.instructions + "".join(t.description + str(t.schema) for t in self.tools)
+        tokens = self.gauge.at_most(messages, words)
+        # Writing to the cache can cost more than reading without it.
+        read = max(bill(model.name, Usage(tokens))[0] or 0, bill(model.name, Usage(tokens, cache_write=tokens))[0] or 0)
+        each = ((bill(model.name, Usage(tokens, 1_000_000))[0] or 0) - (bill(model.name, Usage(tokens))[0] or 0)) / 1e6
+        if not read and not each:  # free, or without a price, which was reported before
+            return 0
+        want, least = read + LONGEST_ANSWER * each, read + SHORTEST_ANSWER * each
+        room, why = await run.set_aside(want, least)
+        if limit is not None and limit - (run.spent() or 0) < room:
+            room = limit - (run.spent() or 0)
+            why = f"The run has ${max(room, 0):.4f} left of max_cost=${limit:.4f}."
+        if room < least:
+            raise LimitReached(f"The next step could cost more than what is left. {why}")
+        return min(LONGEST_ANSWER, int((room - read) / each)) if each else LONGEST_ANSWER
 
     async def _pause(self, seconds: float) -> bool:
         """Wait before the next try. True if the user pressed stop."""
@@ -686,6 +756,7 @@ class _Loop:
                 run.note("error", name, {"error": text, "trace": traceback.format_exc()})
         real = text
         if mask:
+            await mask.learn(text)
             text = mask.hide(text)  # before it is cut, because half a number cannot be recognized
         if len(text) > RESULT_LIMIT:
             text = f"{text[:RESULT_LIMIT]}\n[cut: {len(text) - RESULT_LIMIT} more characters]"
@@ -704,10 +775,9 @@ class _Loop:
         )
         message = {"role": "tool", "id": call["id"], "name": name, "text": text, "error": not ok}
         if got and got.look and (shown := [pack(smaller(f)) for f in files if f.is_image or f.type == PDF]):
-            if mask and not mask.mask.files:
-                message["text"] = text + mask.no_files(f["name"] for f in shown)
-            else:
-                message["files"] = shown
+            message["files"] = shown
+            if mask:
+                message = await mask.ready(message, strict=False)
         if named:
             message["sources"] = packed(named)
         return message
@@ -717,7 +787,7 @@ class _Loop:
         run = self.run
         try:
             return await asyncio.to_thread(write_down, run.root, run.id, self.agent.name, tool, args, value, run.user)
-        except (OSError, sqlite3.Error) as error:
+        except (OSError, sqlite3.Error, Tampered) as error:
             run.note("error", tool.name, {"error": f"the action could not be written down: {error}"})
             return ""
 

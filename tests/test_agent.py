@@ -60,11 +60,12 @@ def test_the_model_learns_about_its_mistakes(bad, message):
 
 def test_lookups_run_together_and_changes_in_order():
     log = []
+    together = threading.Barrier(3, timeout=20)  # nobody goes on before all three are there
 
     @tool(effect="read")
     def look(n: int) -> int:
         """Look."""
-        time.sleep(0.3)
+        together.wait()
         return n
 
     @tool(ask=False)
@@ -77,9 +78,7 @@ def test_lookups_run_together_and_changes_in_order():
 
     calls = [call("look", n=1), call("look", n=2), call("look", n=3), call("change", n=1), call("change", n=2)]
     a, model = agent(calls, "ok", tools=[look, change])
-    started = time.perf_counter()
     a.run("go")
-    assert time.perf_counter() - started < 0.85
     assert log == [1, -1, 2, -2]
     assert [m["text"] for m in model.requests[1].messages[-5:]] == ["1", "2", "3", "1", "2"]
 
@@ -340,15 +339,16 @@ def test_agents_can_hand_work_to_each_other():
 
 
 def test_stopping_the_outer_run_stops_the_inner_one():
-    inner = Agent(model=Scripted("a b c d e f g h", delay=0.25), name="inner", description="Slow.")
+    inner = Agent(model=Scripted(" ".join("a" * 2000), delay=0.1), name="inner", description="Slow.")
     outer, _ = agent(call("inner", task="go"), "never", tools=[inner])
     stream = outer.stream("?")
-    started = time.perf_counter()
+    pieces = 0
     for event in stream:
         if event.type == "text":
+            pieces += 1
             stream.stop()
     assert stream.result().stopped
-    assert time.perf_counter() - started < 1.5
+    assert pieces < 100
 
 
 # -- limits and failures ---------------------------------------------------

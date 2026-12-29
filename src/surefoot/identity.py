@@ -12,19 +12,19 @@ import secrets
 import sqlite3
 import time
 from collections.abc import Callable, Iterable
-from contextlib import closing
+from contextlib import AbstractContextManager
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
 from . import audit
-from .database import open_database
 from .errors import SurefootError
+from .guard import guarded
 from .settings import settings
 
 TABLES = """
 create table if not exists keys (
-  id text primary key, person text, hash text, created real, expires real, used real, revoked real, seal text);
+  id text primary key, person text, hash text, created real, expires real, used real, revoked real);
 create index if not exists keys_person on keys (person);
 """
 _LATE = 60  # seconds that two clocks may differ
@@ -70,9 +70,9 @@ class Keys(Identity):
     def __init__(self, path: str | Path | None = None) -> None:
         self.path = path
 
-    def _open(self) -> closing[sqlite3.Connection]:
+    def _open(self, write: bool = False) -> AbstractContextManager[sqlite3.Connection]:
         file = Path(self.path) if self.path else Path(settings().path) / "keys.db"
-        return closing(open_database(file, TABLES, {"keys": {"seal": "text"}}))
+        return guarded(file, TABLES, ("keys",), write=write)
 
     def add(self, person: str, *, days: float | None = 365) -> str:
         """A new key for somebody. Give it to them safely, because it cannot be shown again."""
@@ -84,11 +84,9 @@ class Keys(Identity):
         id, now = secrets.token_hex(6), time.time()
         key = f"sf_{id}_{secrets.token_urlsafe(32)}"
         ends = None if days is None else now + days * 86_400
-        with self._open() as db, db:
-            seal = audit.seal("keys", (id, person, _print(key), now, ends, None))
-            db.execute(
-                "insert into keys values (?,?,?,?,?,?,?,?)", (id, person, _print(key), now, ends, None, None, seal)
-            )
+        with self._open(write=True) as db:
+            query = "insert into keys (id, person, hash, created, expires) values (?,?,?,?,?)"
+            db.execute(query, (id, person, _print(key), now, ends))
         audit.write("key added", key=id, person=person, until=ends)
         return key
 
@@ -100,13 +98,10 @@ class Keys(Identity):
         wrong = NotProven("This key is not valid.")  # the same words in every case, so that nobody can learn from them
         if not found:
             raise wrong
-        with self._open() as db, db:
-            row = db.execute(
-                "select person, hash, expires, revoked, created, seal from keys where id = ?", (found[1],)
-            ).fetchone()
+        with self._open() as db:
+            row = db.execute("select person, hash, expires, revoked from keys where id = ?", (found[1],)).fetchone()
             if row is None or not hmac.compare_digest(row[1], _print(found[0])):
                 raise wrong
-            audit.check_seal("keys", (found[1], row[0], row[1], row[4], row[2], row[3]), row[5], f"The key {found[1]}")
             if row[3] is not None or (row[2] is not None and time.time() >= row[2]):
                 raise wrong
             db.execute("update keys set used = ? where id = ?", (time.time(), found[1]))
@@ -122,15 +117,13 @@ class Keys(Identity):
     def revoke(self, who: str) -> int:
         """End a key by its id, or all keys of a person. Returns how many."""
         now = time.time()
-        with self._open() as db, db:
-            db.execute("begin immediate")
+        with self._open(write=True) as db:
             query = (
                 "select id, person, hash, created, expires from keys where (id = ? or person = ?) and revoked is null"
             )
             ended = db.execute(query, (who, who)).fetchall()
             for row in ended:
-                seal = audit.seal("keys", (*row, now))
-                db.execute("update keys set revoked = ?, seal = ? where id = ?", (now, seal, row[0]))
+                db.execute("update keys set revoked = ? where id = ?", (now, row[0]))
         for row in ended:
             audit.write("key revoked", key=row[0], person=row[1])
         return len(ended)

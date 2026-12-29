@@ -23,6 +23,7 @@ from typing import Any
 from . import audit
 from .database import open_database
 from .errors import SurefootError
+from .guard import Tampered
 from .record import new_id
 from .schema import plain, to_text
 from .settings import settings
@@ -124,7 +125,7 @@ def list_actions(run: str = "", limit: int = 50) -> list[Action]:
     for row in rows:
         try:
             found.append(_read(row))
-        except audit.Tampered as error:  # it must not hide the others
+        except Tampered as error:  # it must not hide the others
             warnings.warn(str(error), stacklevel=2)
     return found
 

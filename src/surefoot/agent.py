@@ -172,8 +172,8 @@ class Agent(Runnable):
         message = attach(given, files)
         if self.mask:
             run.masking = self.mask.start(run.masking)
-        if run.masking and message.get("files") and not run.masking.mask.files:
-            raise SurefootError("Private data in files cannot be hidden. Mask(files=True) allows to send them.")
+        if run.masking and message.get("files") and run.masking.files is False:
+            raise SurefootError('Mask(files=False) does not allow pictures and PDFs. files="text" reads them here.')
         above = run.above
         while above and above.limits is not self.limits:
             above = above.above

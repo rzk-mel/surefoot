@@ -6,17 +6,21 @@ Your tools and your users get the real values back.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
+import inspect
 import json
 import os
 import re
 import secrets
 from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from .errors import SurefootError
+from .files import unpack
+from .reading import Names, finder, read_here
 from .schema import plain
 from .settings import settings
 
@@ -99,6 +103,7 @@ KINDS: dict[str, _Kind] = {
         None,
     ),
 }
+_Rule = tuple[str, re.Pattern[str] | Names, Callable[[str], bool] | None]
 _NAME = re.compile(r"<?\b([A-Z][A-Z_]{0,40}_[0-9a-f]{8})\b>?", re.I)  # models forget the brackets now and then
 RULE = (
     "\n\nPrivate data is replaced by names in angle brackets, a kind and eight characters. Each name stands for one "
@@ -117,7 +122,12 @@ class Mask:
             ``nric`` (Singapore), ``mykad`` (Malaysia), ``thai_id``.
         skip: Not these kinds.
         extra: Your own patterns by name: ``{"customer": r"C-\\d{6}"}``.
-        files: Allow pictures and PDFs. They are sent as they are, because nobody can hide something in them.
+        names: Names of people, streets, companies or anything else that you know: a list, or a function that returns
+            one and is called for every run. Also found: small letters, the last name first, and one part of a name.
+        find: Finds names and addresses that are on no list, on this computer: a function that gets a text and returns
+            them, or ``"gliner/urchade/gliner_multi_pii-v1"``. It misses some.
+        files: ``"text"`` reads pictures and PDFs on this computer and sends only their words, with the private ones
+            hidden. ``True`` sends them as they are, and ``False`` refuses them.
     """
 
     def __init__(
@@ -126,14 +136,22 @@ class Mask:
         only: Iterable[str] | None = None,
         skip: Iterable[str] = (),
         extra: Mapping[str, str] | None = None,
-        files: bool = False,
+        names: Iterable[str] | Callable[[], Iterable[str]] = (),
+        find: str | Callable[[str], Any] | None = None,
+        files: bool | Literal["text"] = "text",
     ) -> None:
         chosen, skipped = list(KINDS if only is None else only), list(skip)
         for name in [*chosen, *skipped]:
             if name not in KINDS:
                 raise SurefootError(f"Mask does not know {name!r}. It knows: {', '.join(KINDS)}.")
+        if files not in (True, False, "text"):
+            raise SurefootError('files must be "text", True or False.')
+        if isinstance(names, str):
+            raise SurefootError("names must be a list, not one text.")
         self.files = files
-        self.rules: list[tuple[str, re.Pattern[str], Callable[[str], bool] | None]] = []
+        self.names = names if callable(names) else Names(names)
+        self.finders = [finder(find)] if find else []
+        self.rules: list[_Rule] = []
         for name, pattern in (extra or {}).items():
             if not re.fullmatch(r"[A-Za-z][A-Za-z_]*", name):
                 raise SurefootError(f"extra needs names of letters, not {name!r}.")
@@ -149,25 +167,71 @@ class Mask:
         """For one run. An agent inside another one hides at least what the outer one hides."""
         if around is None:
             return Masking(self)
-        both = Mask(only=())
-        both.rules = [*self.rules, *(r for r in around.mask.rules if r not in self.rules)]
-        both.files = self.files and around.mask.files
-        return Masking(both)
+        made = Masking(self)
+        made.rules += [r for r in around.rules if r not in made.rules]
+        made.finders += [f for f in around.finders if f not in made.finders]
+        made.files = min(made.files, around.files, key=(False, "text", True).index)
+        return made
 
 
 class Masking:
     """The names that stand for real values in one run. The same value always gets the same name."""
 
     def __init__(self, mask: Mask) -> None:
-        self.mask, self.values = mask, dict[str, str]()
+        self.values = dict[str, str]()
+        self.files, self.finders, self._seen = mask.files, list(mask.finders), set[str]()
+        self.found = {kind: Names(parts=kind == "NAME") for kind in ("NAME", "ADDRESS")}  # by the finders
+        known = mask.names if isinstance(mask.names, Names) else Names(mask.names())
+        # Patterns come first, because a name can be a part of an e-mail address.
+        self.rules: list[_Rule] = [*mask.rules, ("NAME", known, None), *((k, n, None) for k, n in self.found.items())]
         self._key = _key()
+
+    async def learn(self, value: Any) -> None:
+        """Let the finders look at every text in it, before it is hidden."""
+        if not self.finders:
+            return
+        texts: list[str] = []
+
+        def collect(text: str) -> str:
+            texts.append(text)
+            return text
+
+        self.each(value, collect)
+        for text in texts:
+            if text in self._seen or not re.search(r"[^\W\d_]{2}", text):
+                continue
+            for find in self.finders:
+                got = await find(text) if inspect.iscoroutinefunction(find) else await asyncio.to_thread(find, text)
+                for item in got or ():
+                    kind, name = item if isinstance(item, tuple) else ("NAME", item)
+                    if len(name.strip()) > 1 and not _NAME.search(name):
+                        self.found["ADDRESS" if kind == "ADDRESS" else "NAME"].add(name)
+            self._seen.add(text)
+
+    async def ready(self, m: dict[str, Any], strict: bool = True) -> dict[str, Any]:
+        """A message as the model may see it. Files are read here, and names are looked for."""
+        if m.get("files") and self.files == "text":
+            made = {k: v for k, v in m.items() if k != "files"}
+            for f in m["files"]:
+                try:
+                    words = await asyncio.to_thread(read_here, unpack(f))
+                except SurefootError:
+                    if strict:
+                        raise
+                    made["text"] += self.no_files([f["name"]])
+                    continue
+                about = "You get only the words in it, and cannot see it"
+                made["text"] += f'\n<file name="{f["name"]}">\n[{about}]\n{words or "[no words]"}\n</file>'
+            m = made
+        await self.learn([m["text"], [c["args"] for c in m.get("calls") or ()]])
+        return self.hidden(m)
 
     def hide(self, text: str) -> str:
         """The text for the model."""
-        for kind, pattern, fits in self.mask.rules:
+        for kind, pattern, fits in self.rules:
 
-            def replace(found: re.Match[str], kind: str = kind, fits: Callable[[str], bool] | None = fits) -> str:
-                value = found[0]
+            def replace(found: Any, kind: str = kind, fits: Callable[[str], bool] | None = fits) -> str:
+                value: str = found[0]
                 if not value or (fits and not fits(value)):
                     return value
                 # Made with a key, so that a provider cannot try out all phone numbers.
@@ -205,7 +269,7 @@ class Masking:
             made["calls"] = self.each(m["calls"], self.hide)
         if m.get("raw") and self.each(m["raw"], self.hide) != m["raw"]:
             made["raw"] = None  # from a time without mask, so it is built again from the text
-        if m.get("files") and not self.mask.files:
+        if m.get("files") and self.files is not True:
             made.pop("files")
             made["text"] += self.no_files([f["name"] for f in m["files"]])
         return made
@@ -240,7 +304,7 @@ class Restorer:
         return self.masking.show(rest)
 
 
-def _outside_names(text: str, pattern: re.Pattern[str], replace: Callable[[re.Match[str]], str]) -> str:
+def _outside_names(text: str, pattern: re.Pattern[str] | Names, replace: Callable[[Any], str]) -> str:
     """Do not look for numbers inside of names that are there already."""
     parts, at = [], 0
     for name in _NAME.finditer(text):

@@ -54,6 +54,7 @@ class Request:
     tools: list[Tool] = field(default_factory=list)
     schema: dict[str, Any] | None = None
     options: dict[str, Any] = field(default_factory=dict)
+    most: int = 0  # tokens that the answer may have, if there is not enough money for more
 
 
 @dataclass(slots=True)
@@ -97,6 +98,14 @@ def _client() -> httpx.AsyncClient:
 
 
 DONE = "surefoot.done"  # the server said that nothing more comes
+
+
+def within(body: dict[str, Any], most: int, *names: str) -> dict[str, Any]:
+    """Limit the length of the answer. The first name is used if the body has none of them yet."""
+    if most:
+        name = next((n for n in names if body.get(n)), names[0])
+        body[name] = min(body.get(name) or most, most)
+    return body
 
 
 class HttpModel(Model):

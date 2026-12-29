@@ -105,15 +105,18 @@ approval.approve(id, by=company.verify(token_of_budi))
 ### Nobody changes the stored data unnoticed
 
 Set `SUREFOOT_SECRET` to what `surefoot secret` prints, outside of the folder `.surefoot`, for every program that uses it.
-Then keys, approvals and actions are sealed: a row that somebody has written or changed without the secret is not used.
-If there is data from before, look at it and run `surefoot secret --seal` once.
+Then keys, approvals, actions, memory, limits, the emergency stop and the log are sealed. What somebody has changed,
+deleted or replaced by an older copy without the secret is refused with `Tampered`.
+If there is data from before, look at it and run `surefoot secret --seal` once. Databases with their own `path=` are named:
+`surefoot secret --seal other.db`. Run it also after you have put back a backup on purpose.
 
+- The newest version of everything is noted in a second folder, so that an older copy does not fit: `SUREFOOT_MARKS`, or
+  `~/.local/state/surefoot` (`%LOCALAPPDATA%\surefoot` on Windows). On a server without a lasting home folder, set it to a
+  disk that stays. If that folder is empty, the first use is trusted.
 - `surefoot audit` lists who asked, approved, refused, did, undid or stopped something, without the arguments of tools. It
-  fails if a line was changed or taken out.
-- Lines missing at the end, or an older copy of the whole folder, cannot be seen from the inside. Note down the mark that
-  `surefoot audit` prints now and then in another place, and compare it with `surefoot audit --expect MARK`.
-- Not sealed: memory, limits, the emergency stop, documents and the record. Whoever can write to the folder can change or
-  delete those, so keep it on a server that only you control.
+  fails if a line was changed or taken out. `--expect MARK` compares with a mark that you noted down yourself.
+- A seal shows a change, but does not prevent it. Whoever can write to the folder can still delete it, and agents refuse to
+  work then. Documents, their index and the record are not sealed.
 
 ### Take things back
 
@@ -144,14 +147,21 @@ from surefoot import Agent, Mask
 
 Agent("You help customers.", tools=[find_customer], mask=True)
 Agent("You help customers.", mask=Mask(skip=["phone"], extra={"customer": r"C-\d{6}"}))
+Agent("You help customers.", mask=Mask(names=lambda: [c.name for c in customers()]))  # or a list
 ```
 
 - The provider reads `<EMAIL_3f9a2c71>` instead of the address. Tools, `result` and streamed text have the real value, and
   the record has the names. It also covers embeddings, rerankers, summaries, image prompts and agents inside.
 - Kinds: `secret` (API keys, private keys), `email`, `phone`, `card`, `iban`, `nik` and `npwp` (Indonesia), `nric`
   (Singapore), `mykad` (Malaysia), `thai_id`. `only=`, `skip=` and `extra=` choose.
-- It goes by patterns. Names of people, street addresses and unusual ways of writing are not recognized.
-- Pictures and PDFs are refused, because nothing can be hidden in them. `Mask(files=True)` sends them as they are.
+- `names=` hides what you know: people, streets, companies. Small letters, the last name first and one part of a name are
+  found, too. A single word counts only with a capital letter.
+- `find=` looks for names and addresses that are on no list, on this computer: your own function, or
+  `find="gliner/urchade/gliner_multi_pii-v1"` (`pip install gliner`, about 1 GB is downloaded once). It misses some, so
+  give the names that must never leave with `names=`.
+- Pictures and PDFs are read on this computer, and the model gets only their words, with the private ones hidden. PDFs with
+  text need `pypdf`; pictures and scans need `pip install rapidocr onnxruntime`. A digit that was read wrongly can keep a
+  number from being recognized. `Mask(files=True)` sends files as they are, `Mask(files=False)` refuses them.
 - `Knowledge` sends documents to its embedder without a mask when `surefoot search` or your own code indexes them.
 - Approvals, actions and memory in `.surefoot` keep real values, because people and tools need them.
 
@@ -167,8 +177,11 @@ agent.run("Hello", user="ani")
 - `runs_per_minute`, `runs_per_hour`, `runs_per_day`, `cost_per_day` and `cost_per_month` are for each user, `total_per_day`
   and `total_per_month` for all together, in dollars. A month is the last 30 days. All programs with the same folder count
   together.
-- A run stops with `LimitReached` before its next step. The step that crosses the limit is paid already, so the cost can be
-  a little higher, by one step of each run that is going on.
+- Before each step of the conversation, its highest cost is set aside, also for `max_cost`. The answer can only be as long as
+  there is money for it, and without enough of it the step is not made: `LimitReached`. What was not needed comes back.
+  Runs at the same time wait up to 30 seconds for that.
+- The length of what the model reads is an estimate. Tools with `used()`, summaries, rerankers and embeddings are counted
+  right after they were used, so these can still cross a limit once.
 - `surefoot usage app.py --user ani` shows what was used. Agents with `Limits(name="team")` share their limits.
 - `surefoot stop --reason "..."` ends all runs within about a second and lets no new ones begin; `--agent NAME` or
   `--tool NAME` stops only that. A tool that is at work finishes. `surefoot start` lets everything run again. An empty file

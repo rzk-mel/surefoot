@@ -8,19 +8,19 @@ import re
 import sqlite3
 import time
 from collections.abc import Callable
-from contextlib import closing
+from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from . import engine
-from .database import open_database
 from .errors import BadValue, SurefootError
+from .guard import guarded
 from .rank import Embed, find_embedder, similar
 from .settings import settings
 from .tools import Tool
 
-_TABLES = """
+TABLES = """
 create table if not exists notes (
   id integer primary key autoincrement, space text, user text, text text, changed real);
 create index if not exists notes_user on notes (space, user);
@@ -80,7 +80,7 @@ class Memory:
 
     def notes(self, user: Any = None) -> list[Note]:
         """Everything that is remembered about a user, oldest first."""
-        with self._open() as db:
+        with self._open(user) as db:
             rows = db.execute("select id, text, changed from notes where space = ? and user = ? order by id",
                               (self.name, self._who(user)))  # fmt: skip
             return [Note(*row) for row in rows]
@@ -93,8 +93,7 @@ class Memory:
         if len(text) > _LONGEST:
             raise BadValue(f"a note can have {_LONGEST} characters, and this one has {len(text)}")
         who, now = self._who(user), time.time()
-        with self._open() as db, db:
-            db.execute("begin immediate")
+        with self._open(user, write=True) as db:
             mine = "space = ? and user = ?"
             if replaces is not None:
                 gone = db.execute(f"delete from notes where id = ? and {mine}", (replaces, self.name, who))  # noqa: S608
@@ -113,19 +112,15 @@ class Memory:
 
     def forget(self, id: int, user: Any = None) -> bool:
         """Delete one note. False if this user has no such note."""
-        with self._open() as db, db:
+        with self._open(user, write=True) as db:
             query = "delete from notes where id = ? and space = ? and user = ?"
             return db.execute(query, (id, self.name, self._who(user))).rowcount > 0
 
     def forget_all(self, user: Any = None) -> int:
         """Delete everything about a user. Returns how many notes there were."""
-        with self._open() as db:
-            db.execute("pragma secure_delete=on")  # overwrite the texts, too
-            with db:
-                query = "delete from notes where space = ? and user = ?"
-                count = db.execute(query, (self.name, self._who(user))).rowcount
-            db.execute("pragma wal_checkpoint(truncate)")
-            return count
+        with self._open(user, write=True, wipe=True) as db:
+            query = "delete from notes where space = ? and user = ?"
+            return db.execute(query, (self.name, self._who(user))).rowcount
 
     # -- for the agent -----------------------------------------------------
 
@@ -145,9 +140,9 @@ class Memory:
             )
         return f"u:{name}"
 
-    def _open(self) -> closing[sqlite3.Connection]:
+    def _open(self, user: Any, **how: bool) -> AbstractContextManager[sqlite3.Connection]:
         file = Path(self.path) if self.path else Path(settings().path) / "memory.db"
-        return closing(open_database(file, _TABLES))
+        return guarded(file, TABLES, ("notes", self.name, self._who(user)), **how)
 
     def check(self, user: Any) -> None:
         """Raise before a run starts if it cannot work."""

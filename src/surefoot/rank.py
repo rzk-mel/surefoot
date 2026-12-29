@@ -38,6 +38,7 @@ class Service(HttpModel):
 
     async def ask(self, path: str, body: dict[str, Any]) -> dict[str, Any]:
         if (run := engine.current.get()) and run.masking:
+            await run.masking.learn(body)
             body = run.masking.each(body, run.masking.hide)
         for attempt in range(engine.RETRIES + 1):
             try:
@@ -321,9 +322,10 @@ async def ask_model(model: Model, request: Request, kind: str) -> str:
     """One question to a model beside the conversation. It counts for the run. A busy model is asked twice more."""
     mask = run.masking if (run := engine.current.get()) else None
     if mask:
-        if not mask.mask.files and any(m.get("files") for m in request.messages):
-            raise ModelError("Private data in pictures cannot be hidden. Mask(files=True) allows to send them.")
-        asked = [mask.hidden(m) for m in request.messages]
+        if mask.files is False and any(m.get("files") for m in request.messages):
+            raise ModelError("Mask(files=False) does not allow to send pictures.")
+        await mask.learn(request.instructions)
+        asked = [await mask.ready(m) for m in request.messages]
         request = replace(request, instructions=mask.hide(request.instructions), messages=asked)
     for attempt in range(3):
         started = time.perf_counter()

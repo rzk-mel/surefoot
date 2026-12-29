@@ -4,19 +4,21 @@ from __future__ import annotations
 
 import sqlite3
 import time
-from contextlib import closing
+from contextlib import AbstractContextManager
 from pathlib import Path
 from typing import Any
 
-from .database import open_database
 from .errors import LimitReached, SurefootError
+from .guard import guarded
 from .settings import settings
 
-_TABLES = """
-create table if not exists usage (run text primary key, space text, user text, at real, cost real);
-create index if not exists usage_user on usage (space, user, at);
-create index if not exists usage_at on usage (space, at);
+TABLES = """
+create table if not exists used (
+  id text primary key, space text, user text, at real, seen real, runs integer, cost real, held real, until real);
+create index if not exists used_user on used (space, user, at);
 """
+_ALL = "all"  # the user of the rows that count everybody together; real users begin with u:
+_HOLD = 900  # seconds after which money that was set aside is free again, if a program was killed
 _SPANS = {"minute": 60, "hour": 3600, "day": 86_400, "month": 30 * 86_400}
 
 
@@ -64,16 +66,20 @@ class Limits:
     def about_users(self) -> bool:
         return any(v is not None for v in [*self.runs.values(), *self.costs.values()])
 
-    def _open(self) -> closing[sqlite3.Connection]:
+    def _open(self, space: str, *users: str, write: bool = False) -> AbstractContextManager[sqlite3.Connection]:
         file = Path(self.path) if self.path else Path(settings().path) / "limits.db"
-        return closing(open_database(file, _TABLES))
+        return guarded(file, TABLES, *(("used", space, u) for u in users), write=write)
+
+    def _parts(self, user: Any) -> list[str]:
+        """Where a run of this user is counted."""
+        return [self._who(user), *([_ALL] if any(v is not None for v in self.totals.values()) else [])]
 
     def _who(self, user: Any) -> str:
         if user is None and self.about_users:
             raise SurefootError("Limits for each user need to know the user: agent.run(text, user=...).")
         if user is not None and (isinstance(user, bool) or not isinstance(user, str | int)):
             raise SurefootError(f"Limits need a text or a number for each user, not {type(user).__name__}.")
-        return "" if user is None else str(user)
+        return "u:" if user is None else f"u:{user}"
 
     def check(self, user: Any) -> None:
         """Raise before a run starts if it cannot be counted."""
@@ -81,21 +87,24 @@ class Limits:
 
     def begin(self, run: str, user: Any, agent: str = "") -> None:
         """Count a run, or raise if there is no room for it."""
-        who, now, space = self._who(user), time.time(), self.name or agent
-        with self._open() as db, db:
-            db.execute("begin immediate")  # so that two runs cannot both take the last place
+        now, space, parts = time.time(), self.name or agent, self._parts(user)
+        with self._open(space, *parts, write=True) as db:  # so that two runs cannot both take the last place
+            for part in parts:
+                _pack(db, space, part, now)
             for span, most in self.runs.items():
                 if most is None:
                     continue
-                query = "select count(*), min(at) from usage where space = ? and user = ? and at > ?"
-                count, first = db.execute(query, (space, who, now - _SPANS[span])).fetchone()
+                query = "select coalesce(sum(runs), 0), min(at) from used where space = ? and user = ? and at > ?"
+                count, first = db.execute(query, (space, parts[0], now - _SPANS[span])).fetchone()
                 if count >= most:
                     raise LimitReached(
-                        f"{who} may start {most} runs per {span}. Try again in {_wait(first, span, now)}."
+                        f"{parts[0][2:]} may start {most} runs per {span}. Try again in {_wait(first, span, now)}."
                     )
-            self._costs(db, space, who, now)
-            db.execute("insert into usage values (?,?,?,?,0)", (run, space, who, now))
-            db.execute("delete from usage where at < ?", (now - 2 * _SPANS["month"],))
+            left, why, _ = self._left(db, space, parts, now, held=False)
+            if left <= 0:
+                raise LimitReached(why)
+            for part in parts:
+                _add(db, f"{part}|{run}", space, part, now, runs=1)
 
     def spend(self, run: str, user: Any, cost: float | None, agent: str = "", go_on: bool = True) -> None:
         """Write down what a run has cost so far. Raises if a limit is reached and the run wants to go on."""
@@ -103,42 +112,110 @@ class Limits:
             if self.about_cost and go_on:
                 raise LimitReached("Limits need every price, but something was used without one. See run.trace().")
             return
-        with self._open() as db, db:
-            db.execute("update usage set cost = ? where run = ?", (cost, run))
-            db.commit()  # it was spent, also if the next line raises
-            if go_on:
-                self._costs(db, self.name or agent, self._who(user), time.time())
+        now, space, parts = time.time(), self.name or agent, self._parts(user)
+        with self._open(space, *parts, write=True) as db:
+            for part in parts:
+                query = "update used set cost = ?, seen = ? where id = ?"
+                if not db.execute(query, (cost, now, f"{part}|{run}")).rowcount:
+                    _add(db, f"{part}|{run}", space, part, now, runs=1, cost=cost)
+            left, why, _ = self._left(db, space, parts, now, held=False)
+        if go_on and left <= 0:
+            raise LimitReached(why)
 
-    def _costs(self, db: sqlite3.Connection, space: str, who: str, now: float) -> None:
-        for limits, mine in ((self.costs, True), (self.totals, False)):
-            for span, most in limits.items():
+    def hold(self, step: str, user: Any, agent: str, want: float, least: float) -> tuple[float, str, bool]:
+        """Set money aside for the next step, before it is spent.
+
+        Returns how much there is for it, why not more, and whether others have set some aside that may come back. If it
+        is less than ``least``, nothing is set aside.
+        """
+        now, space, parts = time.time(), self.name or agent, self._parts(user)
+        with self._open(space, *parts, write=True) as db:
+            for part in parts:
+                db.execute("delete from used where id = ?", (f"{part}|hold|{step}",))
+            left, why, others = self._left(db, space, parts, now)
+            room = min(left, want)
+            if room >= least:
+                for part in parts:
+                    _add(db, f"{part}|hold|{step}", space, part, now, held=room, until=now + _HOLD)
+        return room, why, others
+
+    def free(self, step: str, user: Any, agent: str) -> None:
+        """The step is over, and its real cost is counted."""
+        space, parts = self.name or agent, self._parts(user)
+        with self._open(space, *parts, write=True) as db:
+            for part in parts:
+                db.execute("delete from used where id = ?", (f"{part}|hold|{step}",))
+
+    def _left(
+        self, db: sqlite3.Connection, space: str, parts: list[str], now: float, held: bool = True
+    ) -> tuple[float, str, bool]:
+        """How much may still be spent, what is in the way, and whether some of it is only set aside.
+
+        Without ``held``, money that others have set aside counts as free: most of it comes back.
+        """
+        best, why, others = float("inf"), "", False
+        for part in parts:
+            for span, most in (self.totals if part == _ALL else self.costs).items():
                 if most is None:
                     continue
-                query = "select coalesce(sum(cost), 0), min(at) from usage where space = ? and at > ? and cost > 0"
-                values: list[Any] = [space, now - _SPANS[span]]
-                if mine:
-                    query += " and user = ?"
-                    values.append(who)
-                spent, first = db.execute(query, values).fetchone()
-                if spent >= most:
+                query = (
+                    "select coalesce(sum(cost), 0), min(case when cost > 0 then at end), "
+                    "coalesce(sum(case when until > ? then held end), 0) "
+                    "from used where space = ? and user = ? and at > ?"
+                )
+                spent, first, aside = db.execute(query, (now, space, part, now - _SPANS[span])).fetchone()
+                aside = aside if held else 0
+                if most - spent - aside < best:
+                    best, others = most - spent - aside, aside > 0
                     # The total is nothing that a single user has to know.
                     text = (
-                        f"{who} has used ${spent:.2f} of ${most:.2f}" if mine else "The limit for everybody is reached"
+                        "The limit for everybody is reached"
+                        if part == _ALL
+                        else f"{part[2:]} has used ${spent:.2f} of ${most:.2f}"
                     )
-                    raise LimitReached(f"{text} for one {span}. Try again in {_wait(first, span, now)}.")
+                    why = f"{text} for one {span}. Try again in {_wait(first, span, now)}."
+        return best, why, others
 
     def usage(self, user: Any = None, agent: str = "") -> dict[str, float]:
         """Runs and costs of one user, or of everybody, in the last day and month."""
-        now, made = time.time(), dict[str, float]()
-        with self._open() as db:
+        now, made, space = time.time(), dict[str, float](), self.name or agent
+        one = [] if user is None else [f"u:{user}"]
+        with self._open(space, *one) as db:
             for span in ("day", "month"):
-                query = "select count(*), coalesce(sum(cost), 0) from usage where space = ? and at > ?"
-                values: list[Any] = [self.name or agent, now - _SPANS[span]]
-                if user is not None:
-                    query += " and user = ?"
-                    values.append(str(user))
+                query = (
+                    "select coalesce(sum(runs), 0), coalesce(sum(cost), 0) from used where space = ? and at > ? and "
+                )
+                query += "user = ?" if one else "user != ?"
+                values = (space, now - _SPANS[span], *(one or [_ALL]))
                 made[f"runs_{span}"], made[f"cost_{span}"] = db.execute(query, values).fetchone()
         return made
+
+
+def _add(
+    db: sqlite3.Connection, id: str, space: str, user: str, at: float, *,
+    runs: int = 0, cost: float = 0, held: float = 0, until: float = 0,
+) -> None:  # fmt: skip
+    db.execute("insert into used values (?,?,?,?,?,?,?,?,?)", (id, space, user, at, at, runs, cost, held, until))
+
+
+def _pack(db: sqlite3.Connection, space: str, user: str, now: float) -> None:
+    """Keep it short: one row for every hour that is over for a day, and nothing that is older than two months."""
+    mine = "space = ? and user = ?"
+    db.execute(f"delete from used where {mine} and (at < ? or (held > 0 and until < ?))",  # noqa: S608
+               (space, user, now - 2 * _SPANS["month"], now))  # fmt: skip
+    late = 3600 if user == _ALL else _SPANS["day"]
+    query = f"select id, at, runs, cost from used where {mine} and held = 0 and seen < ? and id not like '%|hour|%'"  # noqa: S608
+    hours: dict[int, list[Any]] = {}
+    for row in db.execute(query, (space, user, now - late)).fetchall():
+        hours.setdefault(int(row[1] // 3600), []).append(row)
+    for hour, rows in hours.items():
+        id = f"{user}|hour|{space}|{hour}"
+        old = db.execute("select at, runs, cost from used where id = ?", (id,)).fetchone() or (0, 0, 0)
+        db.executemany("delete from used where id = ?", [(r[0],) for r in rows])
+        db.execute("delete from used where id = ?", (id,))
+        # The newest time of the hour, so that nothing is forgotten too early.
+        _add(db, id, space, user, max(old[0], *(r[1] for r in rows)),
+             runs=old[1] + sum(r[2] for r in rows), cost=old[2] + sum(r[3] for r in rows))  # fmt: skip
 
 
 def _wait(first: float | None, span: str, now: float) -> str:

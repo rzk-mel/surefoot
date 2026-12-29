@@ -4,14 +4,18 @@ from __future__ import annotations
 
 import json
 import os
+import sqlite3
+import time
 from pathlib import Path
 from typing import Any
 
 from . import audit
 from .errors import SurefootError
+from .guard import guarded, secret
 from .record import new_id
 from .settings import settings
 
+TABLES = "create table if not exists stops (id text primary key, agent text, tool text, reason text, by text);"
 LOOK = 1.0  # seconds between two looks while a run is waiting for something
 
 
@@ -21,6 +25,40 @@ class Stopped(SurefootError):
 
 def rules() -> list[dict[str, Any]]:
     """What is stopped now, oldest first."""
+    found = {r["file"]: r for r in [*_kept(), *_files()]}
+    return [found[name] for name in sorted(found)]
+
+
+_seen: tuple[float, str, list[dict[str, Any]]] = (0, "", [])
+
+
+def _kept() -> list[dict[str, Any]]:
+    """With a secret, stops are also in a sealed list, so that it is not enough to delete their files.
+
+    It is looked at once per second at most, because every tool asks.
+    """
+    global _seen
+    if not secret():
+        return []
+    at, path, found = _seen
+    if path == settings().path and time.monotonic() - at < LOOK:
+        return found
+    try:
+        audit.check_end()
+        with guarded(_list(), TABLES, ("stops",)) as db:
+            rows = db.execute("select id, agent, tool, reason, by from stops order by id").fetchall()
+        found = [dict(zip(("file", "agent", "tool", "reason", "by"), row, strict=True)) for row in rows]
+    except (SurefootError, OSError, sqlite3.Error) as error:  # then nobody can know whether there was a stop
+        found = [{"agent": "", "tool": "", "reason": str(error), "by": "", "file": "STOP"}]
+    _seen = (time.monotonic(), settings().path, found)
+    return found
+
+
+def _list() -> Path:
+    return Path(settings().path) / "stop.db"
+
+
+def _files() -> list[dict[str, Any]]:
     found = []
     try:
         names = sorted(n for n in os.listdir(settings().path) if n == "STOP" or n.startswith("STOP-"))
@@ -42,6 +80,14 @@ def rules() -> list[dict[str, Any]]:
     return found
 
 
+def _change(query: str, values: tuple[str, ...]) -> None:
+    global _seen
+    if secret():
+        with guarded(_list(), TABLES, ("stops",), write=True) as db:
+            db.execute(query, values)
+        _seen = (0, "", [])
+
+
 def stopped(agent: str = "", tool: str = "") -> str:
     """Why this agent, or this tool of it, must not run now. Empty if it may."""
     for r in rules():
@@ -58,7 +104,9 @@ def stop(*, agent: str = "", tool: str = "", reason: str = "", by: str = "") -> 
     folder.mkdir(parents=True, exist_ok=True)
     new = folder / f"new-stop-{new_id()}"
     new.write_text(json.dumps({"agent": agent, "tool": tool, "reason": reason, "by": by}, ensure_ascii=False), "utf-8")
-    new.replace(folder / f"STOP-{new.name[9:]}")
+    name = f"STOP-{new.name[9:]}"
+    new.replace(folder / name)
+    _change("insert into stops values (?,?,?,?,?)", (name, agent, tool, reason, by))
     audit.write("stop", by, agent=agent, tool=tool, reason=reason)
 
 
@@ -68,5 +116,6 @@ def resume(*, by: str = "") -> int:
     for r in found:
         (Path(settings().path) / r["file"]).unlink(missing_ok=True)
     if found:
+        _change("delete from stops", ())
         audit.write("resume", by)
     return len(found)
