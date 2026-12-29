@@ -104,6 +104,9 @@ def _cache(details: dict[str, Any] | None, request: Request) -> tuple[int, int, 
     return (read, 0, write) if long else (read, write, 0)
 
 
+_NOT_SIGNED = "skip_thought_signature_validator"
+
+
 class OpenAICompatible(HttpModel):
     """Any server with an OpenAI-style /chat/completions endpoint, such as Ollama, vLLM or a gateway."""
 
@@ -151,6 +154,9 @@ class OpenAICompatible(HttpModel):
                 }
                 for c in m["calls"]
             ]
+            if "generativelanguage.googleapis.com" in self.base_url:
+                # Gemini wants its signature on the first call, and this value where another model made the call.
+                out["tool_calls"][0]["extra_content"] = {"google": {"thought_signature": _NOT_SIGNED}}
         return out
 
     async def stream(self, request: Request) -> AsyncIterator[str | Reply]:
@@ -183,7 +189,9 @@ class OpenAICompatible(HttpModel):
     def _merge(calls: dict[int, dict[str, Any]], part: dict[str, Any]) -> None:
         """Add a fragment of a call. Unknown fields are kept, because Gemini needs its signatures back."""
         index = part.get("index")
-        if index is None:  # some servers send whole calls without a position
+        known = calls.get(index) if index is not None else None
+        # Some servers send whole calls without a position, or all of them with position 0.
+        if index is None or (known and part.get("id") and known["id"] != part["id"]):
             index = len(calls)
         call = calls.setdefault(
             index, {"id": f"call_{index}", "type": "function", "function": {"name": "", "arguments": ""}}

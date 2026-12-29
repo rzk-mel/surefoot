@@ -392,6 +392,15 @@ def test_retries_and_the_next_model():
     assert len(crowded.requests) == 3  # with a second model there is no reason to wait long
 
 
+def test_a_run_stays_with_the_model_that_works():
+    busy = ModelError("busy")
+    first = Scripted(busy, "first again")
+    second = Scripted(call("stock", product="tea"), call("stock", product="tea"), busy)
+    result = Agent(model=[first, second], tools=[stock]).run("?")
+    assert result.text == "first again"  # after the second one failed too
+    assert (len(first.requests), len(second.requests)) == (2, 3)
+
+
 def test_a_slow_tool_times_out():
     @tool(effect="read", timeout=0.05)
     async def slow() -> None:

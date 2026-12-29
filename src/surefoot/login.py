@@ -25,11 +25,14 @@ from urllib.parse import parse_qs, quote_plus, urlencode, urlsplit
 
 from .errors import SurefootError
 from .models.base import _client
+from .vault import seal, unseal
 
 if TYPE_CHECKING:
     from .mcp import MCP
 
-PORT = 4199  # for clients that were registered by hand: their address has to be known before
+# What surefoot says about itself to login servers that want to read it. The file is docs/client.json.
+CLIENT = "https://rzk-mel.github.io/surefoot/client.json"
+PORTS = (4199, 4198, 4197)  # where the browser comes back to, if the login server has to know it before
 _WAIT = 300  # seconds for the person in the browser
 _local = ("127.0.0.1", "localhost", "::1")
 
@@ -43,20 +46,26 @@ def _file() -> Path:
 
 def _read() -> dict[str, dict[str, Any]]:
     try:
-        return dict(json.loads(_file().read_text("utf-8")))
+        kept = dict(json.loads(_file().read_text("utf-8")))
+        if "by" in kept:
+            return dict(json.loads(unseal(kept)))
     except FileNotFoundError:
         return {}
-    except ValueError:
+    except (ValueError, KeyError):
         raise SurefootError(f"{_file()} is damaged. Delete it and log in again.") from None
+    if kept:
+        _write(kept)  # from the first version, which did not encrypt
+    return kept
 
 
 def _write(logins: dict[str, dict[str, Any]]) -> None:
+    text = seal(json.dumps(logins))
     file = _file()
     file.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     new = file.with_name(f"{file.name}.{secrets.token_hex(4)}")
     # Only for this user from the first moment, and never half written.
     with os.fdopen(os.open(new, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w", encoding="utf-8") as out:
-        json.dump(logins, out, indent=2)
+        out.write(text)
     new.replace(file)
 
 
@@ -78,7 +87,9 @@ def forget(url: str) -> bool:
 
 async def token_for(url: str, refused: str = "") -> str:
     """The token for a server, renewed if it is old or if it is the one that was refused. Empty without a login."""
-    login = _read().get(url)
+    if not _file().exists():
+        return ""
+    login = (await asyncio.to_thread(_read)).get(url)  # the keychain may ask the user something
     if not login or not login.get("access_token"):
         return ""
     if login["access_token"] == refused or login.get("expires", float("inf")) < time.time() + 30:
@@ -249,6 +260,22 @@ async def _register(about: dict[str, Any], redirect: str) -> dict[str, Any]:
     raise SurefootError(f"The login server does not accept surefoot: {response.status_code} {response.text[:300]}")
 
 
+async def _who(source: MCP, about: dict[str, Any]) -> tuple[dict[str, Any], tuple[int, ...]]:
+    """As whom to log in, and where the browser may come back to. Empty if surefoot has to register first."""
+    if source.client_id:
+        return {"client_id": source.client_id, "client_secret": source.secret()}, PORTS[:1]
+    reads = about.get("client_id_metadata_document_supported") is True
+    if reads and ((await _get(CLIENT)) or {}).get("client_id") == CLIENT:
+        return {"client_id": CLIENT}, PORTS
+    if about.get("registration_endpoint"):
+        return {}, (0,)
+    why = f"wants to read {CLIENT}, which cannot be reached" if reads else "only lets in programs it knows"
+    raise SurefootError(
+        f"{about['issuer']} {why}. Register a program there by hand with the address "
+        f"http://127.0.0.1:{PORTS[0]}/callback, and pass its id: MCP(..., client_id='...')."
+    )
+
+
 async def login(source: MCP, say: Callable[[str], None] = print, show: Callable[[str], Any] | None = None) -> bool:
     """Log in to one server. False if it needs no login."""
     url = source.url
@@ -258,16 +285,12 @@ async def login(source: MCP, say: Callable[[str], None] = print, show: Callable[
     old = _read().get(url, {})
     resource, issuer, scope = await _resource(url, told)
     about = await _login_server(issuer)
-    by_hand = {"client_id": source.client_id, "client_secret": source.secret()} if source.client_id else None
-    if not by_hand and not about.get("registration_endpoint"):
-        raise SurefootError(
-            f"{issuer} only lets in programs it knows. Register one there with the address "
-            f"http://127.0.0.1:{PORT}/callback, and pass its id: MCP(..., client_id='...')."
-        )
+    await asyncio.to_thread(seal, "")  # better now than after the person has logged in
+    client, ports = await _who(source, about)
     if old.get("issuer") == issuer:
         scope = _union(old.get("scope", ""), scope)
-    with _Callback(PORT if by_hand else 0) as callback:
-        client = by_hand or await _register(about, callback.address)
+    with _Callback(ports) as callback:
+        client = client or await _register(about, callback.address)
         client |= {"token_endpoint": about["token_endpoint"], "issuer": issuer, "resource": resource, "scope": scope}
         verifier, state = secrets.token_urlsafe(48), secrets.token_urlsafe(24)
         proof = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
@@ -307,8 +330,8 @@ def _checked(answer: dict[str, str], state: str, about: dict[str, Any]) -> str:
 class _Callback:
     """Listens on this computer until the browser comes back."""
 
-    def __init__(self, port: int) -> None:
-        self.port = port
+    def __init__(self, ports: tuple[int, ...]) -> None:
+        self.ports = ports
 
     def __enter__(self) -> _Callback:
         import threading
@@ -344,10 +367,12 @@ class _Callback:
                 if ours:
                     loop.call_soon_threadsafe(arrived, answer)
 
-        try:
-            self._server = _Server(("127.0.0.1", self.port), Handler)
-        except OSError as error:
-            raise SurefootError(f"Port {self.port} is needed for the login, but cannot be used: {error}") from None
+        for port in self.ports:
+            with contextlib.suppress(OSError):
+                self._server = _Server(("127.0.0.1", port), Handler)
+                break
+        else:
+            raise SurefootError(f"The login needs port {' or '.join(map(str, self.ports))}, but none of them is free.")
         threading.Thread(target=self._server.serve_forever, args=(0.1,), daemon=True).start()
         self.address = f"http://127.0.0.1:{self._server.server_port}/callback"
         return self

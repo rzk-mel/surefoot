@@ -6,26 +6,58 @@ import os
 import secrets
 import socket
 import stat
+import sys
 import threading
 import time
 import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlsplit
 
+import keyring
+import keyring.backend
+import keyring.errors
 import pytest
 
-from surefoot import MCP, Agent, SurefootError
+from surefoot import MCP, Agent, SurefootError, vault
 from surefoot import login as module
 from surefoot.cli import main
 from surefoot.login import challenge, login, token_for
 from surefoot.testing import Scripted, call
 
+SERVER, RESOURCE = "oauth-authorization-server", "mcp"
+
+
+class Memory(keyring.backend.KeyringBackend):
+    """Tests must not touch the real keychain."""
+
+    priority = 1
+
+    def __init__(self):
+        super().__init__()
+        self.kept = {}
+
+    def get_password(self, service, name):
+        return self.kept.get((service, name))
+
+    def set_password(self, service, name, value):
+        self.kept[service, name] = value
+
+    def delete_password(self, service, name):
+        del self.kept[service, name]
+
 
 @pytest.fixture(autouse=True)
 def home(tmp_path, monkeypatch):
     monkeypatch.setenv("SUREFOOT_HOME", str(tmp_path / "home"))
-    return tmp_path / "home"
+    monkeypatch.delenv("SUREFOOT_LOGIN_KEY", raising=False)
+    vault._from_keychain.cache_clear()
+    before = keyring.get_keyring()
+    keyring.set_keyring(Memory())
+    yield tmp_path / "home"
+    keyring.set_keyring(before)
+    vault._from_keychain.cache_clear()
 
 
 def browser(address):
@@ -208,6 +240,7 @@ class Other:
             "/.well-known/oauth-authorization-server": about,
             "/register": {"client_id": "c1"},
             "/token": {"access_token": "t1", "token_type": "Bearer"},
+            "/client.json": {"client_id": f"{self.origin}/client.json"},
         }  # fmt: skip
         if path == "/authorize":
             q = {k: v[0] for k, v in parse_qs(urlsplit(self.seen[-1][0]).query).items()}
@@ -278,7 +311,7 @@ def test_programs_registered_by_hand(other, monkeypatch):
     monkeypatch.setenv("SHOP_SECRET", "s:1")
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
-        monkeypatch.setattr(module, "PORT", s.getsockname()[1])
+        monkeypatch.setattr(module, "PORTS", (s.getsockname()[1],))
     other.change = {"oauth-authorization-server": {"registration_endpoint": None}}
     with pytest.raises(SurefootError, match="only lets in programs it knows"):
         log_in(other)
@@ -286,7 +319,114 @@ def test_programs_registered_by_hand(other, monkeypatch):
     assert next(h for p, _, h in other.seen if p == "/token")["Authorization"] == "Basic bWU6cyUzQTE="
 
 
-SERVER, RESOURCE = "oauth-authorization-server", "mcp"
+def test_servers_that_read_who_we_are(other, monkeypatch):
+    monkeypatch.setattr(module, "CLIENT", f"{other.origin}/client.json")
+    with socket.socket() as taken, socket.socket() as free:
+        for s in (taken, free):
+            s.bind(("127.0.0.1", 0))
+        taken.listen()
+        monkeypatch.setattr(module, "PORTS", (taken.getsockname()[1], port := free.getsockname()[1]))
+        free.close()
+        reads = {"client_id_metadata_document_supported": True}
+        other.change = {SERVER: dict(reads)}
+        assert log_in(other)
+    ask = parse_qs(urlsplit(next(p for p, _, _ in other.seen if p.startswith("/authorize"))).query)
+    assert ask["client_id"] == [f"{other.origin}/client.json"]
+    assert ask["redirect_uri"] == [f"http://127.0.0.1:{port}/callback"]
+    assert not any(p == "/register" for p, _, _ in other.seen)
+    # Without the page it registers, if the server allows that.
+    monkeypatch.setattr(module, "CLIENT", f"{other.origin}/gone.json")
+    assert log_in(other)
+    assert any(p == "/register" for p, _, _ in other.seen)
+    other.change = {SERVER: {**reads, "registration_endpoint": None}}
+    with pytest.raises(SurefootError, match="which cannot be reached"):
+        log_in(other)
+
+
+def test_no_port_is_free(other, monkeypatch):
+    with socket.socket() as taken:
+        taken.bind(("127.0.0.1", 0))
+        taken.listen()
+        monkeypatch.setattr(module, "PORTS", (taken.getsockname()[1],))
+        with pytest.raises(SurefootError, match="none of them is free"):
+            log_in(other, client_id="me")
+
+
+def test_the_page_about_surefoot():
+    file = Path(__file__).parent.parent / "docs" / "client.json"
+    if not file.is_file():
+        pytest.skip("not part of the package")
+    about = json.loads(file.read_text())
+    assert about["client_id"] == module.CLIENT
+    assert about["redirect_uris"] == [f"http://127.0.0.1:{p}/callback" for p in module.PORTS]
+
+
+# -- the store -------------------------------------------------------------
+
+
+def test_logins_are_encrypted(other, home, monkeypatch):
+    log_in(other)
+    text = (home / "logins.json").read_text()
+    assert "t1" not in json.loads(text)
+    assert other.url not in text
+    assert asyncio.run(token_for(other.url)) == "t1"
+    vault._from_keychain.cache_clear()
+    keyring.set_keyring(Memory())  # the key is gone
+    with pytest.raises(SurefootError, match="not in the keychain any more"):
+        asyncio.run(token_for(other.url))
+    keyring.get_keyring().set_password("surefoot", "login-key", "A" * 43 + "=")
+    with pytest.raises(SurefootError, match="cannot be opened with this key"):
+        asyncio.run(token_for(other.url))
+
+
+def test_a_password_where_there_is_no_keychain(other, home, monkeypatch):
+    class Nothing(Memory):
+        def get_password(self, service, name):
+            raise keyring.errors.NoKeyringError("none")
+
+    keyring.set_keyring(Nothing())
+    with pytest.raises(
+        SurefootError, match="Set a password of your own .* SUREFOOT_LOGIN_KEY"
+    ):
+        log_in(other)
+    assert not any(p.startswith("/authorize") for p, _, _ in other.seen)  # found out before the browser opens
+    monkeypatch.setenv("SUREFOOT_LOGIN_KEY", "long password")
+    log_in(other)
+    assert asyncio.run(token_for(other.url)) == "t1"
+    monkeypatch.setenv("SUREFOOT_LOGIN_KEY", "another one")
+    with pytest.raises(SurefootError, match="cannot be opened with this key"):
+        asyncio.run(token_for(other.url))
+    monkeypatch.delenv("SUREFOOT_LOGIN_KEY")
+    with pytest.raises(SurefootError, match="stored with a password"):
+        asyncio.run(token_for(other.url))
+
+
+def test_a_file_of_the_first_version_is_encrypted(home):
+    home.mkdir()
+    login = {"access_token": "old-token", "resource": "x"}
+    (home / "logins.json").write_text(json.dumps({"https://a.example": login}))
+    assert asyncio.run(token_for("https://a.example")) == "old-token"
+    assert "old-token" not in (home / "logins.json").read_text()
+    assert asyncio.run(token_for("https://a.example")) == "old-token"
+
+
+def test_without_the_packages(other, monkeypatch):
+    monkeypatch.setitem(sys.modules, "keyring", None)
+    with pytest.raises(SurefootError, match="pip install keyring cryptography"):
+        log_in(other)
+    assert not any(p.startswith("/authorize") for p, _, _ in other.seen)
+
+
+@pytest.mark.skipif(not os.environ.get("CI") or sys.platform == "linux", reason="needs a keychain that may be changed")
+def test_the_real_keychain(monkeypatch):
+    keyring.core.init_backend()
+    monkeypatch.setattr(vault, "_SERVICE", "surefoot-test")
+    try:
+        kept = json.loads(vault.seal("secret"))
+        vault._from_keychain.cache_clear()
+        assert vault.unseal(kept) == "secret"
+    finally:
+        keyring.delete_password("surefoot-test", "login-key")
 
 
 @pytest.mark.parametrize(

@@ -143,7 +143,8 @@ none of these.
 - `record = "metadata"` keeps times, tokens and costs but no texts. `record = "off"` keeps nothing.
 - `surefoot clear --older-than 30` deletes old runs.
 - `surefoot dev` only listens on your own computer.
-- Nothing is sent anywhere except to the model you choose.
+- Logins to MCP servers are encrypted. The key lies in the keychain of your system, or comes from a password that you set.
+- Nothing is sent anywhere except to the model you choose and the tools you add.
 
 ## Limits of this version
 
@@ -154,8 +155,7 @@ none of these.
 - The same goes for images, video, sound and searches: `surefoot prices` shows what is known, checked on the same day.
 - Tools run in your process with your rights. There is no sandbox yet.
 - Text only: no images, sound or files.
-- MCP: tools only, no resources or prompts. Logins are stored in your home folder in a file that only you can read, but
-  not encrypted. Login servers that only accept a hosted client description are not supported yet.
+- MCP: tools only, no resources or prompts.
 - Local models often have a small context. Set `context_limit` to match yours.
 
 Planned next: documents and search with reranking, approvals for teams, a server, evaluation, and
