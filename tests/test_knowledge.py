@@ -297,3 +297,33 @@ def test_command(docs, project, capsys):
     assert "must know who asks" in capsys.readouterr().err
     assert main(["run", "app.py", "hi", "--user", "ani"]) == 0
     assert json.dumps(capsys.readouterr().out.strip()) == '"x"'
+
+
+def test_a_spare_reranker_helps_out(docs, monkeypatch):
+    busy = Scripted(ModelError("no more today", wait=50_000), {"best": [1]})
+    spare = Scripted({"best": [2]}, {"best": [2]}, {"best": [2]})
+    know = Knowledge(docs, rerank=[busy, spare])
+    agent = Agent(model=Scripted(call("search_documents", question="days"), "ok"), tools=[know])
+    assert "no more today -> next reranker" in agent.run("?").trace()
+    assert know.search("days").passages[0].before == 2
+    assert len(busy.requests) == 1  # it is left alone for a while
+    monkeypatch.setattr(know, "_resting", {0: 1.0})  # long ago
+    know.search("days")
+    assert len(busy.requests) == 2
+
+
+def test_the_best_by_meaning_is_not_lost(project):
+    """Every other passage shares a common word with the question, and the right one shares none."""
+    texts = {"animals": "Dogs are welcome on Fridays.", "lunch": "Bring food along to work.",
+             "leave": "Ask before you come back.", "parking": "The car park opens. Guests come along."}  # fmt: skip
+    for name, text in texts.items():
+        (project / f"{name}.md").write_text(text)
+
+    def meaning(given):
+        return [[5, 1] if "dog" in t.lower() or "pet" in t else [1, 2 + len(t) / 100] for t in given]
+
+    question = "May my pet come along to work?"
+    know = Knowledge(*(project / f"{n}.md" for n in texts), embed=meaning, top=2)
+    found = know.search(question)
+    assert "animals.md" in titles(found)
+    assert "lunch.md" in titles(found)

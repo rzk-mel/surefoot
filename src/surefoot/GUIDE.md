@@ -95,7 +95,8 @@ print(found.table())  # the order before and after the reranker
   `mistral/...`, `ollama/...`, `local/...` (needs sentence-transformers), or a function: list of texts in, list of vectors
   out.
 - `rerank=`: `cohere/...`, `voyage/...`, `jina/...`, `local/...`, any language model such as `gemini-3.5-flash-lite`, or a
-  function that gets the question and the texts and returns a score for each. If it fails, the old order is kept.
+  function that gets the question and the texts and returns a score for each. With a list,
+  the next one helps out when one is busy. If none works, the old order is kept.
 - `access=lambda user, path: ...` returns `True` if a user may see a file. Pass the user in your code:
   `agent.run(text, user=...)`, also in `stream`, `chat`, `bulk` and flows. The model cannot choose it. Without a user such an
   agent refuses to run.

@@ -146,7 +146,7 @@ is the common way to describe a web API, and `from_openapi()` turns such a descr
 
 | How | What |
 | --- | --- |
-| Live, with a key | Gemini 3.8 Flash, 3.6 Flash and 3.5 Flash-Lite |
+| Live, with a key | Gemini 3.8 Flash, 3.6 Flash, 3.5 Flash-Lite and Gemini Embedding 2 |
 | Live, on the servers of GitHub, every week | Qwen and Granite through Ollama |
 | Real recorded answers, compared with the official packages | Claude, OpenAI, Mistral, DeepSeek, Z.ai, Groq, OpenRouter, Hugging Face, Cloudflare, Azure, Bedrock, Snowflake, GitHub Copilot, Meta, Crusoe |
 | Requests, checked against the types of the official packages | the formats of Claude and OpenAI, which all others use too |
@@ -199,7 +199,7 @@ none of these.
 - MCP: tools only, no resources or prompts.
 - Local models often have a small context. Set `context_limit` to match yours.
 
-Planned next: documents and search with reranking, approvals for teams, a server, evaluation, and
+Planned next: reading and making images, memory, approvals for teams, a server, evaluation, and
 generated documentation.
 
 ## Contributing

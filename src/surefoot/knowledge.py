@@ -36,6 +36,7 @@ from .tools import Tool
 
 _VERSION = 1  # raise it when passages are made in another way
 _FUSE = 60  # the usual constant of reciprocal rank fusion
+_REST = 60.0  # seconds before a reranker that failed is the first choice again
 _FRESH = 2.0  # seconds before the folder is looked at again
 _BIGGEST = 100_000_000  # bytes of one file
 _TABLES = """
@@ -118,6 +119,7 @@ class Knowledge:
         rerank: What puts the passages in order: ``cohere/...``, ``voyage/...``, ``jina/...``, ``local/...``, any
             language model, or a function that gets the question and the texts and returns a score for each.
         top: How many passages the agent gets.
+            A list names spares for when the first one is busy.
         candidates: How many passages the reranker sees.
         access: ``access(user, path)`` says whether a user may see a file. The user comes from
             ``agent.run(text, user=...)``, never from the model.
@@ -131,7 +133,7 @@ class Knowledge:
         *paths: str | Path | Callable[..., Any],
         search: Search | None = None,
         embed: str | Embed | None = None,
-        rerank: str | Model | Score | None = None,
+        rerank: str | Model | Score | list[str | Model | Score] | None = None,
         top: int = 5,
         candidates: int | None = None,
         access: Access | None = None,
@@ -159,9 +161,10 @@ class Knowledge:
         self.paths = [Path(p) for p in paths if not callable(p)]
         self.search_by: Search = search or ("hybrid" if embed else "words")
         self.embedder = find_embedder(embed) if embed else None
-        self.reranker = find_reranker(rerank) if rerank else None
+        self.rerankers = [find_reranker(r) for r in (rerank if isinstance(rerank, list) else [rerank]) if r]
+        self._resting: dict[int, float] = {}  # rerankers that failed, and until when the others go first
         self.top, self.access, self.name, self.size = top, access, name, size
-        self.candidates = candidates or (max(20, top * 4) if rerank else top)
+        self.candidates = candidates or (max(20, top * 4) if self.rerankers else top)
         self.readers = READERS | {f".{k.lower().lstrip('.')}": v for k, v in (readers or {}).items()}
         shown = ", ".join(p.name or str(p) for p in self.paths) or "the knowledge base"
         self.description = description or (
@@ -183,7 +186,7 @@ class Knowledge:
         for path in self.paths:
             if not path.exists():
                 raise SurefootError(f"Knowledge: there is no file or folder {str(path)!r} in {Path.cwd()}.")
-        for part in (self.embedder, self.reranker):
+        for part in (self.embedder, *self.rerankers):
             if part:
                 part.check()
         if self.access and user is None:
@@ -214,9 +217,10 @@ class Knowledge:
         for i, passage in enumerate(found, 1):
             passage.before = i
         order = list(range(len(found)))
-        if self.reranker and found:
+        reranker = ""
+        if self.rerankers and found:
             now = time.perf_counter()
-            order = await self._reorder(question, found)
+            order, reranker = await self._reorder(question, found)
             seconds["rerank"] = time.perf_counter() - now
         for i, position in enumerate(order[: self.top], 1):
             found[position].after = i
@@ -225,25 +229,34 @@ class Knowledge:
             shown = [{"source": c.title, "text": c.text[:300], "words": c.words, "meaning": c.meaning,
                       "before": c.before, "after": c.after, "score": c.score} for c in found]  # fmt: skip
             data = {"question": question, "candidates": shown, "seconds": seconds,
-                    "reranker": self.reranker.name if self.reranker else ""}  # fmt: skip
+                    "reranker": reranker}  # fmt: skip
             took = time.perf_counter() - started
             run.note("search", self.name, data, took, f"           {len(found)} passages found, {len(made)} used")
         return made
 
-    async def _reorder(self, question: str, found: list[Passage]) -> list[int]:
-        assert self.reranker is not None  # noqa: S101
-        try:
-            ranked = await self.reranker(question, [f"{p.title}\n{p.text}" for p in found])
-        except ModelError as error:
-            # A search in the old order is better than none.
-            warnings.warn(f"The reranker failed, so the order stays as it was: {error}", stacklevel=1)
-            if run := engine.current.get():
-                data = {"error": str(error), "action": "kept the order"}
-                run.note("retry", self.reranker.name, data, line=f"  {error} -> kept the order")
-            return list(range(len(found)))
-        for position, score in ranked:
-            found[position].score = score
-        return [position for position, _ in ranked]
+    async def _reorder(self, question: str, found: list[Passage]) -> tuple[list[int], str]:
+        """The new order, and the name of the reranker that made it."""
+        texts = [f"{p.title}\n{p.text}" for p in found]
+        now = time.monotonic()
+        turns = sorted(range(len(self.rerankers)), key=lambda i: self._resting.get(i, 0) > now)
+        for turn, i in enumerate(turns, 1):
+            try:
+                ranked = await self.rerankers[i](question, texts)
+            except ModelError as error:
+                self._resting[i] = time.monotonic() + min(max(error.wait, _REST), 3600)
+                # A search in the old order is better than none.
+                action = "next reranker" if turn < len(turns) else "kept the order"
+                if run := engine.current.get():
+                    data = {"error": str(error), "action": action}
+                    run.note("retry", self.rerankers[i].name, data, line=f"  {error} -> {action}")
+                if turn == len(turns):
+                    why = str(error).partition("\n")[0][:200]
+                    warnings.warn(f"No reranker worked, so the order stays as it was: {why}", stacklevel=1)
+                continue
+            for position, score in ranked:
+                found[position].score = score
+            return [position for position, _ in ranked], self.rerankers[i].name
+        return list(range(len(found))), ""
 
     async def _elsewhere(self, question: str, user: Any) -> list[Passage]:
         assert self.function is not None  # noqa: S101
@@ -286,7 +299,13 @@ class Knowledge:
         for ranked in (by_words, by_meaning):
             for position, passage in enumerate(ranked, 1):
                 points[passage] = points.get(passage, 0) + 1 / (_FUSE + position)
-        best = sorted(points, key=lambda p: -points[p])[: self.candidates]
+        best = sorted(points, key=lambda p: -points[p])
+        # Being somewhere in both lists counts more than being first in one. But the first ones must not get lost.
+        late = [p for p in dict.fromkeys([*by_words[:1], *by_meaning[:1]]) if p not in best[: self.top]]
+        if late and self.top > len(late):
+            others = [p for p in best if p not in late]
+            best = [*others[: self.top - len(late)], *late, *others[self.top - len(late) :]]
+        best = best[: self.candidates]
         found = await asyncio.to_thread(index.passages, best)
         for number, item in found.items():
             item.words = by_words.index(number) + 1 if number in by_words else None
