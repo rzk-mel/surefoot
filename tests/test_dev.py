@@ -203,7 +203,8 @@ def test_bad_bodies(page):
     c = http.client.HTTPConnection("127.0.0.1", page.port, timeout=5)
     c.request("POST", "/api/chat", "{", {"X-Surefoot": page.token})
     assert c.getresponse().status == 400
-    assert page.ask("POST", "/api/chat", None, **{"Content-Length": "9999999"}).status == 413
+    assert page.ask("POST", "/api/say", None, **{"Content-Length": "9999999"}).status == 413
+    assert page.ask("POST", "/api/chat", None, **{"Content-Length": "99999999"}).status == 413
 
 
 def test_a_port_in_use_is_refused(page, project):

@@ -15,8 +15,10 @@ if TYPE_CHECKING:
     from .engine import Result as Result
     from .errors import ModelError as ModelError
     from .errors import SurefootError as SurefootError
+    from .files import File as File
     from .flow import END as END
     from .flow import Flow as Flow
+    from .images import image_tool as image_tool
     from .knowledge import Knowledge as Knowledge
     from .knowledge import Passage as Passage
     from .langchain import from_langchain as from_langchain
@@ -36,6 +38,7 @@ _HOME = {
     "ModelError": "errors",
     "SurefootError": "errors",
     "END": "flow",
+    "File": "files",
     "Flow": "flow",
     "Knowledge": "knowledge",
     "MCP": "mcp",
@@ -43,6 +46,7 @@ _HOME = {
     "Passage": "knowledge",
     "from_langchain": "langchain",
     "from_openapi": "openapi",
+    "image_tool": "images",
     "tool": "tools",
     "used": "units",
 }

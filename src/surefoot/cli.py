@@ -79,6 +79,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     run.add_argument("file")
     run.add_argument("text")
     run.add_argument("--name", help="which agent or flow, if the file has several")
+    run.add_argument("--file", action="append", dest="files", help="a picture or document to go with it; repeatable")
     find = sub.add_parser("search", help="search the documents of your agents, and see how the passages were ranked")
     find.add_argument("file")
     find.add_argument("question", nargs="?", default="", help="without it: list the files and what was read")
@@ -160,7 +161,8 @@ def _run(args: argparse.Namespace) -> None:
     name = args.name or next(iter(found))
     if name not in found or (len(found) > 1 and not args.name):
         raise SurefootError(f"Choose one with --name: {', '.join(found)}.")
-    stream = found[name].stream(args.text, user=args.user)
+    extra = {"files": args.files} if args.files else {}
+    stream = found[name].stream(args.text, user=args.user, **extra)
     streamed = False
     for event in stream:
         if event.type == "text":
@@ -170,6 +172,8 @@ def _run(args: argparse.Namespace) -> None:
             print(f"{chr(10) if streamed else ''}[{event.name}]", file=sys.stderr)
             streamed = False
     print("" if streamed else stream.result().text)
+    for file in stream.result().files:
+        print(f"[file {file.name}]", file=sys.stderr)
 
 
 def _search(args: argparse.Namespace) -> None:

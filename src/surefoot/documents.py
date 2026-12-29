@@ -29,6 +29,10 @@ class Unreadable(Exception):
     """A file that cannot be used. The message says why."""
 
 
+class Later(Unreadable):
+    """A file that could not be read this time."""
+
+
 @dataclass(slots=True)
 class Section:
     """A part of a document. ``head`` is repeated in every passage, as for the column names of a table."""
@@ -196,19 +200,23 @@ def table(rows: Iterable[tuple[int, list[str]]], name: str = "") -> Iterator[Sec
         yield done()
 
 
-def _pdf(path: Path) -> Iterator[Section]:
+def pdf_texts(path: Path) -> list[str]:
+    """The text of every page. Empty for pages that are only pictures."""
     try:
         from pypdf import PdfReader
         from pypdf.errors import PyPdfError
     except ImportError:
         raise Unreadable("PDF files need one more package: pip install pypdf") from None
     try:
-        pages = PdfReader(path).pages
-        texts = [page.extract_text() or "" for page in pages]
+        return [page.extract_text() or "" for page in PdfReader(path).pages]
     except (PyPdfError, ValueError, KeyError, TypeError, AttributeError, RecursionError) as error:
         raise Unreadable(f"the PDF is damaged or protected ({error})") from None
+
+
+def _pdf(path: Path) -> Iterator[Section]:
+    texts = pdf_texts(path)
     if not any(t.strip() for t in texts):
-        raise Unreadable("the PDF has only pictures of pages, without text")
+        raise Unreadable('the PDF has only pictures. A model can read them: read_images="gemini-3.5-flash-lite"')
     for i, text in enumerate(texts, 1):
         yield Section(text, f"page {i}")
 
@@ -364,6 +372,7 @@ def _cell(cell: ET.Element, shared: list[str], dates: set[int], late: bool) -> s
     return value
 
 
+PICTURES = (".png", ".jpg", ".jpeg", ".webp", ".gif", ".heic")
 READERS: dict[str, Reader] = {
     ".md": _markdown, ".markdown": _markdown, ".txt": _plain, ".rst": _plain, ".yaml": _plain, ".yml": _plain,
     ".html": _html, ".htm": _html, ".csv": _csv, ".tsv": _csv, ".json": _json, ".jsonl": _jsonl,
@@ -378,8 +387,10 @@ def read(path: Path, readers: dict[str, Reader]) -> list[Section]:
         found = [Section(made)] if isinstance(made, str) else list(made)
     except (OSError, ET.ParseError, RecursionError) as error:
         raise Unreadable(str(error)) from None
-    except (Unreadable, SurefootError):
+    except Unreadable:
         raise
+    except SurefootError as error:
+        raise Unreadable(str(error)) from None
     except Exception as error:  # one strange file must not keep the others out
         raise Unreadable(f"it could not be read ({type(error).__name__}: {error})") from error
     found = [s for s in found if s.text.strip()]

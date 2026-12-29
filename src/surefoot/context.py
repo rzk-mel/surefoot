@@ -15,8 +15,14 @@ _PROMPT = (
 
 
 def size(messages: list[Message]) -> int:
-    """Characters, including calls."""
-    return sum(len(m["text"]) + sum(len(str(c["args"])) + 20 for c in m.get("calls") or ()) + 10 for m in messages)
+    """Characters, including calls. A picture counts as many as it has tokens."""
+    return sum(
+        len(m["text"])
+        + sum(len(str(c["args"])) + 20 for c in m.get("calls") or ())
+        + sum(30_000 if f["type"] == "application/pdf" else 4_500 for f in m.get("files") or ())
+        + 10
+        for m in messages
+    )
 
 
 class Gauge:
@@ -66,6 +72,9 @@ def _recent(messages: list[Message], gauge: Gauge, budget: int) -> int:
 
 
 def _slim(m: Message) -> Message:
+    if m.get("files"):
+        names = ", ".join(f["name"] for f in m["files"])
+        m = {k: v for k, v in m.items() if k != "files"} | {"text": f"{m['text']}\n[removed to save space: {names}]"}
     if len(m["text"]) <= 600:
         return m
     return m | {"text": f"{m['text'][:300]}\n[{len(m['text']) - 300} characters removed to save space]"}
@@ -73,5 +82,6 @@ def _slim(m: Message) -> Message:
 
 def _show(m: Message) -> str:
     calls: Any = "".join(f"\n(called {c['name']} with {c['args']})" for c in m.get("calls") or ())
+    calls += "".join(f"\n(with the file {f['name']})" for f in m.get("files") or ())
     who = f"tool {m['name']}" if m["role"] == "tool" else m["role"]
     return f"{who}: {m['text']}{calls}"

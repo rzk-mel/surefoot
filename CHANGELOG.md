@@ -17,3 +17,5 @@ First version.
 - `Knowledge()` lets agents search your documents: by words, by meaning or both, with rerankers, rules about who may see what, and a view of the ranking.
 - `user=` on every way to run says who an agent works for.
 - `surefoot search` shows what a search finds and how it was ranked.
+- Pictures and PDFs: `files=` for the agent, `File` from tools and MCP servers, and `read_images=` for pictures and scans in `Knowledge`.
+- `image_tool()` makes and changes pictures with Gemini, OpenAI, FLUX or your own function, with a limit for each run.

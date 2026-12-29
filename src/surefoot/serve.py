@@ -24,6 +24,7 @@ from .agent import Agent, Runnable
 from .dev.server import _Server
 from .engine import Ask
 from .errors import SurefootError
+from .files import File, handed, pack
 from .loop import submit
 from .mcp import _META, LEGACY, MODERN, Refused
 from .outside import plain_name
@@ -92,10 +93,11 @@ class Server:
                 raise Refused(-32602, f"Unknown tool: {params.get('name')}")
             arguments = params.get("arguments") or {}
             try:
-                text, failed = await _use(app, arguments), False
+                (text, files), failed = await _use(app, arguments), False
             except Exception as error:
-                text, failed = f"{type(error).__name__}: {error}", True
-            return {"content": [{"type": "text", "text": text}], "isError": failed}
+                text, files, failed = f"{type(error).__name__}: {error}", [], True
+            shown = [{"type": "image", "data": pack(f)["data"], "mimeType": f.type} for f in files if f.is_image]
+            return {"content": [{"type": "text", "text": text}, *shown], "isError": failed}
         raise Refused(-32601, f"Method not found: {method}")
 
 
@@ -120,14 +122,16 @@ def _describe(name: str, app: Runnable | Tool) -> dict[str, Any]:
     return {"name": name, "description": about, "inputSchema": schema, "annotations": {"readOnlyHint": reads}}
 
 
-async def _use(app: Runnable | Tool, arguments: dict[str, Any]) -> str:
+async def _use(app: Runnable | Tool, arguments: dict[str, Any]) -> tuple[str, list[File]]:
     if isinstance(app, Tool):
-        return to_text(await app.call(arguments))
+        value = await app.call(arguments)
+        got = handed(value)
+        return (got.text, got.files) if got else (to_text(value), [])
     task = arguments.get("task")
     if not isinstance(task, str) or not task.strip():
         raise SurefootError("The argument 'task' has to be a text.")
     result = await app.arun(task)
-    return result.text if isinstance(result.output, str) else to_text(result.output)
+    return result.text if isinstance(result.output, str) else to_text(result.output), result.files
 
 
 # -- standard streams ------------------------------------------------------

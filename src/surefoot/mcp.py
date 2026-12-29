@@ -23,12 +23,14 @@ import warnings
 from collections import deque
 from collections.abc import AsyncIterator, Awaitable, Coroutine, Iterable
 from functools import partial
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 from weakref import WeakKeyDictionary
 
 from . import __version__, engine, questions
 from .errors import BadValue, SurefootError
+from .files import File, Handed
 from .login import challenge, needs_more, token_for
 from .models.base import _client
 from .outside import Offer, Source, headers_with, secret
@@ -210,6 +212,9 @@ class MCP(Source):
         text = _text(result)
         if result.get("isError"):
             raise BadValue(text or "the tool failed without a message")
+        if pictures := _pictures(result):
+            names = ", ".join(p.name for p in pictures)
+            return Handed(text or f"The tool returned: {names}", pictures)
         return text
 
     async def _timed(self, link: _Link, work: Coroutine[Any, Any, Any]) -> Any:
@@ -280,6 +285,14 @@ def _label(url: str, command: list[str]) -> str:
     return re.split(r"[\\/]", word)[-1] if re.match(r"[./\\~]|[A-Za-z]:", word) else word
 
 
+def _pictures(result: dict[str, Any]) -> list[File]:
+    found = [c for c in result.get("content") or () if c.get("type") == "image" and c.get("data")]
+    made = [File(base64.b64decode(c["data"]), type=str(c.get("mimeType", ""))) for c in found]
+    for i, file in enumerate(made, 1):
+        file.name = f"picture-{i}{Path(file.key).suffix}"
+    return made
+
+
 def _text(result: dict[str, Any]) -> str:
     parts = []
     for item in result.get("content") or ():
@@ -288,6 +301,8 @@ def _text(result: dict[str, Any]) -> str:
             parts.append(item.get("text", ""))
         elif kind == "resource" and "text" in item.get("resource", {}):
             parts.append(item["resource"]["text"])
+        elif kind == "image" and item.get("data"):
+            pass  # handed over as a file
         elif kind == "resource_link":
             parts.append(f"[{item.get('name', 'link')}: {item.get('uri')}]")
         else:

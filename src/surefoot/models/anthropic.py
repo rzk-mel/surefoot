@@ -50,14 +50,19 @@ class Anthropic(HttpModel):
                 continue
             if m["role"] == "tool":
                 block = {"type": "tool_result", "tool_use_id": m["id"], "content": m["text"] or "(empty)"}
+                if m.get("files"):
+                    block["content"] = [*map(_file, m["files"]), {"type": "text", "text": m["text"] or "(empty)"}]
                 if m.get("error"):
                     block["is_error"] = True
             else:
                 block = {"type": "text", "text": m["text"]}
+            blocks = [*map(_file, m.get("files", ()) if m["role"] == "user" else ()), block]
+            if block["type"] == "text" and not m["text"].strip() and len(blocks) > 1:
+                blocks.pop()  # a picture without words; empty text is refused
             if out and out[-1]["role"] == "user":
-                out[-1]["content"].append(block)
+                out[-1]["content"] += blocks
             else:
-                out.append({"role": "user", "content": [block]})
+                out.append({"role": "user", "content": blocks})
         return out
 
     @staticmethod
@@ -114,6 +119,11 @@ class Anthropic(HttpModel):
         # The API refuses empty text blocks when they are sent back.
         raw = [b for b in blocks.values() if b["type"] != "text" or b["text"].strip()]
         yield Reply(text, calls, usage, raw, reason == "max_tokens")
+
+
+def _file(f: dict[str, str]) -> dict[str, Any]:
+    kind = "document" if f["type"] == "application/pdf" else "image"
+    return {"type": kind, "source": {"type": "base64", "media_type": f["type"], "data": f["data"]}}
 
 
 def _counts(usage: dict[str, Any] | None) -> dict[str, int]:

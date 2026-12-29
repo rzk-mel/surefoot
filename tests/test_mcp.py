@@ -433,6 +433,23 @@ def test_the_official_client(served, mode):
     asyncio.run(go())
 
 
+def test_pictures_travel(monkeypatch):
+    from test_files import camera, picture
+
+    server = http_server(
+        Server({"see": Agent(model=Scripted(call("camera"), "look"), tools=[camera])}, [camera]), 0, ""
+    )
+    threading.Thread(target=server.serve_forever, args=(0.05,), daemon=True).start()
+    source = MCP(f"http://127.0.0.1:{server.server_port}/mcp", read=["camera", "see"])
+    model = Scripted(call("camera"), call("see", task="x"), "ok")
+    result = Agent(model=model, tools=[source]).run("?")
+    server.shutdown()
+    server.server_close()
+    assert [f.data for f in result.files] == [picture("blue")] * 2
+    assert [m["text"] for m in result.messages if m["role"] == "tool"] == ["[file shot.png]", "look"]
+    assert model.requests[1].messages[-1]["files"][0]["type"] == "image/png"
+
+
 def test_surefoot_to_surefoot(served, monkeypatch):
     monkeypatch.setenv("SHOP_KEY", "open")
     address = f"http://127.0.0.1:{served('open')}/mcp"

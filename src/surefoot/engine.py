@@ -12,12 +12,13 @@ import threading
 import time
 import traceback
 from collections import deque
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from .context import Gauge, shrink, size
 from .errors import BadValue, LimitReached, ModelError, NeedsApproval, SurefootError
+from .files import PDF, File, Handed, handed, light, pack, smaller, unpack
 from .models import Message, Model, Reply, Request, Usage, bill
 from .record import Recorder, new_id, recorder, run_row
 from .schema import convert, schema_of, to_text
@@ -76,6 +77,7 @@ class Result:
     seconds: float = 0
     stopped: bool = False
     log: list[str] = field(repr=False, default_factory=list)
+    files: list[File] = field(default_factory=list)  # what tools made or returned
 
     def __str__(self) -> str:
         return self.text
@@ -113,6 +115,8 @@ class Run:
         self.asking: asyncio.Task[Any] | None = None
         self.loop: asyncio.AbstractEventLoop | None = None
         self.log: list[str] = []
+        self.files: list[File] = []
+        self.messages: list[Message] = []  # the conversation so far
         self.recorder: Recorder | None = recorder()
         self.full = settings().record == "full"
 
@@ -151,6 +155,12 @@ class Run:
             keep = data if self.full or kind == "error" else {k: v for k, v in (data or {}).items() if k in _HARMLESS}
             self.recorder.queue.put(("event", (self.id, time.time() - seconds, seconds, kind, name, keep or {})))
 
+    def keep(self, files: Iterable[File]) -> None:
+        """Store files next to the record."""
+        if self.recorder and self.full:
+            for file in files:
+                self.recorder.queue.put(("file", (file.key, file.data)))
+
     def begin(self) -> None:
         self.loop = asyncio.get_running_loop()
         if self.recorder:
@@ -163,6 +173,7 @@ class Run:
                 self.above.usage.add(self.usage)
             self.above.charge(self.cost, self.saved)
             self.above.inside.remove(self)
+            self.above.files += self.files
         if self.recorder:
             self.recorder.queue.put(run_row(self))
 
@@ -222,7 +233,7 @@ _HARMLESS = frozenset(
 )
 
 
-async def run_agent(agent: Agent, given: str, history: list[Message], run: Run) -> Result:
+async def run_agent(agent: Agent, given: Message, history: list[Message], run: Run) -> Result:
     """Run an agent to the end."""
     token = current.set(run)
     run.begin()
@@ -240,7 +251,7 @@ async def run_agent(agent: Agent, given: str, history: list[Message], run: Run) 
         raise
     finally:
         current.reset(token)
-    result.usage, result.cost, result.saved = run.usage, run.cost, run.saved
+    result.usage, result.cost, result.saved, result.files = run.usage, run.cost, run.saved, run.files
     result.seconds = time.perf_counter() - started
     result.log = [f"{agent.name or 'agent'} ({result.seconds:.2f}s, {_money(run)})", *run.log]
     run.tell("done", result.text, data=result)
@@ -275,9 +286,10 @@ class _Loop:
         self.at = 0  # which of the models is in use
         self.always: set[str] = set()
 
-    async def go(self, given: str, history: list[Message]) -> Result:
+    async def go(self, given: Message, history: list[Message]) -> Result:
         agent, run = self.agent, self.run
-        messages = [*history, {"role": "user", "text": given}]
+        messages = run.messages = [*history, given]
+        run.keep(unpack(f) for f in given.get("files", ()))
         self.sent = len(history)
         mistakes = 0
         for _ in range(agent.max_steps):
@@ -431,7 +443,7 @@ class _Loop:
         self.gauge.learn(size(messages) + self.fixed, reply.usage.input)
         data = {
             "model": model.name,
-            "new": [{k: v for k, v in m.items() if k != "raw"} for m in messages[self.sent :]],
+            "new": [{k: v for k, v in light(m).items() if k != "raw"} for m in messages[self.sent :]],
             "text": reply.text,
             "calls": reply.calls,
             "tokens_in": reply.usage.input,
@@ -487,6 +499,7 @@ class _Loop:
         run, name, args = self.run, call["name"], call["args"]
         started = time.perf_counter()
         ok, value, text = False, None, ""
+        got: Handed | None = None
         run.tell("tool_start", name=name, data=args)
         run.note("tool_start", name, {"id": call["id"], "args": args})
         try:
@@ -501,7 +514,8 @@ class _Loop:
                 await self._permission(tool, args)
                 started = time.perf_counter()  # waiting for a person is not the tool's time
             value = await tool.call(args)
-            text, ok = to_text(value), True
+            got = handed(value)
+            text, ok = got.text if got else to_text(value), True
         except (NeedsApproval, LimitReached, asyncio.CancelledError):
             raise
         except _Refused as error:
@@ -514,9 +528,16 @@ class _Loop:
             text = f"{text[:RESULT_LIMIT]}\n[cut: {len(text) - RESULT_LIMIT} more characters]"
         seconds = time.perf_counter() - started
         line = f"  {seconds:6.2f}s  {name}({_short(args)}) -> {text[:60]!r}"
-        run.note("tool_end", name, {"id": call["id"], "result": text, "ok": ok}, seconds, line)
+        files = got.files if got else []
+        run.files += files
+        run.keep(files)
+        kept = {"files": [{"name": f.name, "type": f.type, "key": f.key} for f in files]} if files else {}
+        run.note("tool_end", name, {"id": call["id"], "result": text, "ok": ok, **kept}, seconds, line)
         run.tell("tool_end", text, name, {"ok": ok, "value": value, "seconds": seconds})
-        return {"role": "tool", "id": call["id"], "name": name, "text": text, "error": not ok}
+        message = {"role": "tool", "id": call["id"], "name": name, "text": text, "error": not ok}
+        if got and got.look and (shown := [pack(smaller(f)) for f in files if f.is_image or f.type == PDF]):
+            message["files"] = shown
+        return message
 
     async def _permission(self, tool: Tool, args: dict[str, Any]) -> None:
         run, how = self.run, self.agent.approve

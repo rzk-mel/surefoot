@@ -9,16 +9,18 @@ python scripts/live_check.py claude-sonnet-5-6 --embed voyage/voyage-4 --rerank 
 """
 
 import argparse
+import struct
 import sys
 import tempfile
 import threading
+import zlib
 from collections.abc import Callable
 from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from typing import Any
 
-from surefoot import MCP, Agent, Knowledge, SurefootError, from_openapi, record, tool
+from surefoot import MCP, Agent, File, Knowledge, SurefootError, from_openapi, image_tool, record, tool
 from surefoot.knowledge import Found
 
 failed: list[str] = []
@@ -35,6 +37,18 @@ def opening_hours(day: str) -> str:
 
 unused = Agent(model=Scripted("x"), description="Not needed.")
 '''
+
+
+def _png(rows: list[bytes], width: int) -> bytes:
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+    head = struct.pack(">IIBBBBB", width, len(rows), 8, 2, 0, 0, 0)
+    body = zlib.compress(b"".join(b"\0" + row for row in rows))
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", head) + chunk(b"IDAT", body) + chunk(b"IEND", b"")
+
+
+RED_AND_BLUE = _png([b"\xe0\x10\x10" * 128 + b"\x10\x10\xe0" * 128] * 256, 256)
 HANDBOOK = {
     "animals.md": "# Animals\nDogs are welcome in the office on Fridays. Keep them on a leash.",
     "leave.md": "# Leave\nEveryone gets 14 days of leave. Ask your manager before you come back late.",
@@ -87,7 +101,7 @@ def check(name: str, work: Callable[[], tuple[bool | None, str]]) -> None:
     print(f"{'skip' if ok is None else 'ok  ' if ok else 'FAIL'}  {name}  {detail}", flush=True)
 
 
-def main(models: list[str], embed: str, rerank: str) -> None:
+def main(models: list[str], embed: str, rerank: str, look: str, make: str) -> None:
     agent = Agent("Use the tools. Answer in one short sentence.", model=models, tools=[stock])
 
     def streaming() -> tuple[bool, str]:
@@ -167,6 +181,20 @@ def main(models: list[str], embed: str, rerank: str) -> None:
         first = found.passages[0].source if found.passages else "nothing"
         return first == "animals.md", f"{found.reranker} put {first} first"
 
+    def picture() -> tuple[bool, str]:
+        seen = Agent("Answer in one word.", model=look or models).run(
+            "Which color is the left half of the picture?", files=[File(RED_AND_BLUE, "colors.png")]
+        )
+        return "red" in seen.text.lower(), seen.text.strip()
+
+    def making() -> tuple[bool, str]:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+            maker = image_tool(make, limit=1, folder=folder)
+            result = agent.copy(tools=[maker]).run("Make a picture of one red circle on white.")
+        cost = "unknown" if result.cost is None else f"${result.cost:.4f}"
+        sizes = ", ".join(f"{f.name}, {f.type}, {len(f.data)} bytes" for f in result.files)
+        return len(result.files) == 1, f"{sizes or result.text}, cost {cost}"
+
     check("streaming", streaming)
     check("tools, tokens and cost", tools)
     check("conversation after a tool", conversation)
@@ -175,6 +203,9 @@ def main(models: list[str], embed: str, rerank: str) -> None:
     check("tool of a web API", web_api)
     check(f"documents with {embed or 'words only'}", documents)
     check("documents: the ranking", ranked)
+    check("looking at a picture", picture)
+    if make:
+        check(f"making a picture with {make}", making)
     print()
     if skipped:
         print(f"Could not be tried now, because a model was busy or at its limit: {', '.join(skipped)}")
@@ -186,9 +217,11 @@ if __name__ == "__main__":
     parser.add_argument("models", nargs="*", default=["claude-sonnet-5-6"])
     parser.add_argument("--embed", default="", help="an embedding model, to search by meaning")
     parser.add_argument("--rerank", default="", help="a reranker; the models themselves if left out")
+    parser.add_argument("--look", default="", help="a model that can see; the models themselves if left out")
+    parser.add_argument("--make", default="", help="an image model, to make one picture; this costs money")
     parser.add_argument("--only", default="", help="only checks with this in their name, for example documents")
     args = parser.parse_args()
     ONLY = args.only
     google = args.models[0].startswith("gemini")
-    main(args.models, args.embed or ("gemini/gemini-embedding-2" if google else ""), args.rerank)
+    main(args.models, args.embed or ("gemini/gemini-embedding-2" if google else ""), args.rerank, args.look, args.make)
     sys.exit(bool(failed))
