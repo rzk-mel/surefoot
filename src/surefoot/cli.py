@@ -84,8 +84,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     find.add_argument("file")
     find.add_argument("question", nargs="?", default="", help="without it: list the files and what was read")
     find.add_argument("--name", help="which Knowledge, if there are several")
-    for p in (run, find):
-        p.add_argument("--user", help="who asks, for documents with rules about access")
+    memory = sub.add_parser("memory", help="see or delete what your agents remember about a user")
+    memory.add_argument("file", nargs="?", default="app.py")
+    memory.add_argument("--forget", type=int, metavar="NUMBER", help="delete one note")
+    memory.add_argument("--forget-all", action="store_true", help="delete everything about this user")
+    for p in (run, find, memory):
+        p.add_argument("--user", help="who asks, for a memory and for documents with rules about access")
     runs = sub.add_parser("runs", help="list recorded runs")
     runs.add_argument("--limit", type=int, default=20)
     show = sub.add_parser("show", help="show one recorded run")
@@ -193,6 +197,21 @@ def _search(args: argparse.Namespace) -> None:
     for f in files:
         print(f"{f['passages']:>6} passages  {f['path']}" + (f"  (not used: {f['problem']})" if f["problem"] else ""))
     print(f"{len(files)} files, {sum(f['passages'] for f in files)} passages")
+
+
+def _memory(args: argparse.Namespace) -> None:
+    found = {(m.name, str(m.path)): m for a in _agents(args.file) if (m := a.memory)}
+    if not found:
+        raise SurefootError(f"The agents in {args.file} have no memory. Give one memory=True.")
+    for (name, _), m in found.items():
+        title = f"{name}: " if name else ""
+        if args.forget_all:
+            print(f"{title}deleted {m.forget_all(args.user)} notes")
+        elif args.forget is not None:
+            print(title + ("deleted" if m.forget(args.forget, args.user) else f"there is no note {args.forget}"))
+        else:
+            notes = m.notes(args.user)
+            print("\n".join([f"{title}{len(notes)} notes", *map(str, notes)]))
 
 
 def _runs(args: argparse.Namespace) -> None:

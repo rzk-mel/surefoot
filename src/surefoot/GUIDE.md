@@ -20,11 +20,14 @@ result.text, result.output, result.cost, result.saved, result.usage, result.seco
 print(result.trace())
 ```
 
-`Agent(instructions, *, model, tools, output, name, description, approve, max_steps, max_cost, context_limit, options)`
+`Agent(instructions, *, model, tools, output, memory, name, description, approve, max_steps, max_cost, context_limit, options)`
 
 - `model`: `claude-...`, `gpt-...`, `gemini-...`, `ollama/<name>`, `mistral/<name>` (also deepseek, xai, moonshot,
   zai, groq, cerebras, together, fireworks, huggingface, openrouter), a list to fall back on, or
   `OpenAICompatible(name, base_url, key="NAME_OF_ENV_VARIABLE")`. Without it, `surefoot.toml` or `SUREFOOT_MODEL` decides.
+  `Auto("gemini-3.5-flash-lite", "gemini-3.8-flash")` begins with the cheap model and lets the strong one take over when
+  the cheap one asks for it, gives an answer in the wrong form or calls tools wrongly twice. `choose="ask"` or a function
+  that returns `"easy"` or `"hard"` decides before the first word.
 - `output`: a dataclass, TypedDict, pydantic model, or a type like `int` or `list[str]`. `result.output` has that type.
 - `options`: extra fields for the provider's API, unchanged.
 - `instructions` may be a function. It is called at the start of each run.
@@ -73,6 +76,25 @@ agent = Agent("You help customers.", tools=[files, issues, shop, from_langchain(
 - `from_openapi`: `only=` and `read=` also take tags, and `"GET"` for all GET requests. YAML needs `pip install pyyaml`.
 - `surefoot lock app.py` writes `surefoot.lock`. From then on a tool that changes its description or parameters is refused
   until somebody runs the command again. Keep the file in git.
+
+### Memory
+
+```python
+from surefoot import Agent, Memory
+
+agent = Agent("You help customers.", memory=True)
+agent.run("I only drink tea. Please remember that.", user="ani")
+agent.run("What should I order?", user="ani")  # another conversation, and it still knows
+memory = agent.memory
+memory.notes("ani"), memory.add("Lives in Bandung", "ani"), memory.forget(3, "ani"), memory.forget_all("ani")
+```
+
+- The agent writes short notes by itself, and reads the notes of the user at the start of every run. `user=` comes from
+  your code and is required, so that nobody sees the notes of others. Users that are objects: `Memory(key=lambda u: u.id)`.
+- `Memory(shared=True)`: one memory for everybody, without `user=`. `Memory("shop")`: agents with the same name share it.
+- With many notes the model reads those that fit the question, by words, or by meaning with `embed=`.
+- `surefoot memory app.py --user ani` shows the notes, `--forget 3` and `--forget-all` delete them.
+- This is about lasting facts. What was said in one conversation is kept by `chat()`.
 
 ### Documents
 
@@ -182,7 +204,7 @@ agent.bulk("in.csv", prompt="Classify: {review}", save="out.jsonl", max_cost=5) 
 In async code: `await agent.arun(text)`, `agent.astream(text)` with `async for`, `await stream.result()`.
 Never call `run()` inside `async def`.
 
-Event types: `text`, `tool_start`, `tool_end`, `ask`, `question`, `say`, `shrink`, `retry`, `step_start`, `step_end`, `done`.
+Event types: `text`, `tool_start`, `tool_end`, `ask`, `question`, `say`, `shrink`, `retry`, `switch`, `step_start`, `step_end`, `done`.
 
 ## Flow
 

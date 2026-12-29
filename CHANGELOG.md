@@ -19,3 +19,5 @@ First version.
 - `surefoot search` shows what a search finds and how it was ranked.
 - Pictures and PDFs: `files=` for the agent, `File` from tools and MCP servers, and `read_images=` for pictures and scans in `Knowledge`.
 - `image_tool()` makes and changes pictures with Gemini, OpenAI, FLUX or your own function, with a limit for each run.
+- `Agent(memory=True)` remembers facts about each user, `surefoot memory` shows and deletes them.
+- `Auto("cheap", "strong")` begins with a cheap model and changes to a strong one when it is needed.

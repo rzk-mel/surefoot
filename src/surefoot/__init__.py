@@ -10,6 +10,7 @@ __version__ = "0.1.0"
 if TYPE_CHECKING:
     from .agent import Agent as Agent
     from .agent import Chat as Chat
+    from .auto import Auto as Auto
     from .engine import Ask as Ask
     from .engine import Event as Event
     from .engine import Result as Result
@@ -23,6 +24,7 @@ if TYPE_CHECKING:
     from .knowledge import Passage as Passage
     from .langchain import from_langchain as from_langchain
     from .mcp import MCP as MCP
+    from .memory import Memory as Memory
     from .models import OpenAICompatible as OpenAICompatible
     from .openapi import from_openapi as from_openapi
     from .tools import tool as tool
@@ -33,6 +35,7 @@ _HOME = {
     "Agent": "agent",
     "Chat": "agent",
     "Ask": "engine",
+    "Auto": "auto",
     "Event": "engine",
     "Result": "engine",
     "ModelError": "errors",
@@ -42,6 +45,7 @@ _HOME = {
     "Flow": "flow",
     "Knowledge": "knowledge",
     "MCP": "mcp",
+    "Memory": "memory",
     "OpenAICompatible": "models",
     "Passage": "knowledge",
     "from_langchain": "langchain",
