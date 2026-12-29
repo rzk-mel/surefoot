@@ -398,7 +398,12 @@ class Knowledge:
                             raise Later(str(error).partition("\n")[0][:200]) from None
             raise AssertionError("unreachable")
 
-        return list(await asyncio.gather(*(one(*p) for p in pictures)))
+        # Pages that are on their way are finished and kept, also if another one fails.
+        made = await asyncio.gather(*(one(*p) for p in pictures), return_exceptions=True)
+        for result in made:
+            if isinstance(result, BaseException):
+                raise result
+        return [m for m in made if isinstance(m, Section)]
 
     def _files(self) -> Iterator[tuple[str, Path]]:
         """Name and path of every file. Hidden files and links to other places are left out."""
