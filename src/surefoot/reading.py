@@ -79,7 +79,9 @@ def _gliner(name: str) -> Any:
     try:
         from gliner import GLiNER
     except ImportError:
-        raise SurefootError(f"find={name!r} needs one more package: pip install gliner") from None
+        raise SurefootError(
+            f"find={name!r} needs more packages: pip install gliner sentencepiece tiktoken protobuf"
+        ) from None
     return GLiNER.from_pretrained(name)
 
 

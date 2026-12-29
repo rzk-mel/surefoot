@@ -147,7 +147,7 @@ def test_nobody_can_reset_the_limits_or_the_stop(secret, project):
 
     free = agent.copy(limits=None)
     switch.stop(reason="broken")
-    for file in (project / ".surefoot").glob("STOP*"):
+    for file in (project / ".surefoot").glob("STOP-*"):
         file.unlink()
     with pytest.raises(Stopped, match="broken"):
         free.run("x")

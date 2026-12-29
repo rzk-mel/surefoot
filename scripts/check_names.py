@@ -1,6 +1,6 @@
 """Measure how many names and addresses a finder sees in Indonesian, English and Malay texts. Downloads its model once.
 
-pip install gliner
+pip install gliner sentencepiece tiktoken protobuf
 python scripts/check_names.py gliner/urchade/gliner_multi_pii-v1
 """
 
