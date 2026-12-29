@@ -10,7 +10,7 @@ import pytest
 
 from surefoot import Agent, OpenAICompatible, SurefootError, record, tool
 from surefoot.errors import ModelError
-from surefoot.models import Usage, bill, find
+from surefoot.models import Request, Usage, bill, find
 from surefoot.models.anthropic import Anthropic
 from surefoot.models.openai import OpenAI
 from surefoot.models.prices import CHANGES, PRICES
@@ -212,6 +212,31 @@ def test_compatible_servers_with_whole_calls(fake):
     assert [m["id"] for m in result.messages if m["role"] == "tool"] == ["call_0", "call_1"]
     assert "Authorization" not in fake.seen[0][1]
     assert fake.seen[0][2]["response_format"]["json_schema"]["strict"] is True
+
+
+def test_gemini_accepts_calls_of_other_models(fake, monkeypatch):
+    calls = [{"id": "a", "name": "stock", "args": {}}, {"id": "b", "name": "stock", "args": {}}]
+    history = [
+        {"role": "user", "text": "?"},
+        {"role": "assistant", "text": "", "calls": calls, "raw": [{"x": 1}], "by": "gemini/other"},
+    ]
+    gemini = find("gemini-x").body(Request("", history))["messages"][1]["tool_calls"]
+    signature = {"google": {"thought_signature": "skip_thought_signature_validator"}}
+    assert [c.get("extra_content") for c in gemini] == [signature, None]
+    others = OpenAICompatible("m", fake.url).body(Request("", history))["messages"][1]["tool_calls"]
+    assert not any("extra_content" in c for c in others)
+
+
+def test_parallel_calls_that_all_have_position_0(fake):
+    def part(id, product):
+        return {"index": 0, "id": id, "function": {"name": "stock", "arguments": json.dumps({"product": product})}}
+
+    fake.replies = [
+        [chunk(tool_calls=[part("a", "tea")]), chunk(tool_calls=[part("b", "milk")]), chunk("tool_calls")],
+        [chunk("stop", content="ok")],
+    ]
+    result = Agent(model=OpenAICompatible("m", fake.url), tools=[stock]).run("?")
+    assert [c["args"] for c in result.messages[1]["calls"]] == [{"product": "tea"}, {"product": "milk"}]
 
 
 @pytest.mark.parametrize("make", [Anthropic, OpenAI, OpenAICompatible])

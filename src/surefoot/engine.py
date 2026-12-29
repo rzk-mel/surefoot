@@ -253,6 +253,7 @@ class _Loop:
         self.fixed = len(self.instructions) + sum(len(t.description) + len(str(t.schema)) for t in self.tools)
         self.sent = 0  # messages that are already in the record
         self.shown = False
+        self.at = 0  # which of the models is in use
         self.always: set[str] = set()
 
     async def go(self, given: str, history: list[Message]) -> Result:
@@ -337,8 +338,10 @@ class _Loop:
         run = self.run
         request = Request(self.instructions, list(messages), self.tools, self.schema, self.agent.options)
         pieces: list[str] = []
-        last = self.agent.models[-1]
-        for model in self.agent.models:
+        # Stay with the model that answered last: the first one is probably still busy.
+        models = [*self.agent.models[self.at :], *self.agent.models[: self.at]]
+        last = models[-1]
+        for model in models:
             retries = RETRIES if model is last else RETRIES // 2
             for attempt in range(retries + 1):
                 started = time.perf_counter()
@@ -372,6 +375,7 @@ class _Loop:
                     continue
                 finally:
                     run.asking = None
+                self.at = self.agent.models.index(model)
                 self._account(model, messages, reply, time.perf_counter() - started, first)
                 return reply, model.name, ""
         raise AssertionError("unreachable")
