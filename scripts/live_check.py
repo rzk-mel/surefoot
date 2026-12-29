@@ -19,8 +19,11 @@ from pathlib import Path
 from typing import Any
 
 from surefoot import MCP, Agent, Knowledge, SurefootError, from_openapi, record, tool
+from surefoot.knowledge import Found
 
 failed: list[str] = []
+skipped: list[str] = []
+ONLY = ""
 SERVED = '''
 from surefoot import tool, Agent
 from surefoot.testing import Scripted
@@ -71,15 +74,17 @@ def waiting(event: dict[str, Any]) -> None:
         print(f"      waiting for the model: {event['data'].get('action', '')}", flush=True)
 
 
-def check(name: str, work: Callable[[], tuple[bool, str]]) -> None:
-    """One check. The others still run if it fails."""
+def check(name: str, work: Callable[[], tuple[bool | None, str]]) -> None:
+    """One check. The others still run if it fails. None means that it could not be tried."""
+    if ONLY and ONLY not in name:
+        return
     try:
         ok, detail = work()
     except SurefootError as error:
         ok, detail = False, str(error)
     if not ok:
-        failed.append(name)
-    print(f"{'ok  ' if ok else 'FAIL'}  {name}  {detail}", flush=True)
+        (skipped if ok is None else failed).append(name)
+    print(f"{'skip' if ok is None else 'ok  ' if ok else 'FAIL'}  {name}  {detail}", flush=True)
 
 
 def main(models: list[str], embed: str, rerank: str) -> None:
@@ -136,6 +141,8 @@ def main(models: list[str], embed: str, rerank: str) -> None:
         server.server_close()
         return "4.35" in result.text or "4,35" in result.text, result.text.strip()
 
+    ranking: list[Found] = []
+
     def documents() -> tuple[bool, str]:
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
             for name, text in HANDBOOK.items():
@@ -146,8 +153,19 @@ def main(models: list[str], embed: str, rerank: str) -> None:
             found = handbook.search(asked)
             print(f"      {found.table()}".replace("\n", "\n      "))
             result = agent.copy(tools=[handbook]).run(asked)
-        right = bool(found.passages) and found.passages[0].source == "animals.md"
+        ranking.append(found)
+        right = any(p.source == "animals.md" for p in found)
         return right and "friday" in result.text.lower(), result.text.strip()
+
+    def ranked() -> tuple[bool | None, str]:
+        if not ranking:
+            return None, "the search did not work"
+        found = ranking[0]
+        if not found.reranker:
+            busy = all(" 429:" in p or " 503:" in p for p in found.problems)
+            return (None if busy else False), "; ".join(found.problems)
+        first = found.passages[0].source if found.passages else "nothing"
+        return first == "animals.md", f"{found.reranker} put {first} first"
 
     check("streaming", streaming)
     check("tools, tokens and cost", tools)
@@ -156,7 +174,11 @@ def main(models: list[str], embed: str, rerank: str) -> None:
     check("tool of an MCP server", mcp)
     check("tool of a web API", web_api)
     check(f"documents with {embed or 'words only'}", documents)
-    print(f"\n{len(failed)} of 7 failed: {', '.join(failed)}" if failed else "\nEverything works.")
+    check("documents: the ranking", ranked)
+    print()
+    if skipped:
+        print(f"Could not be tried now, because a model was busy or at its limit: {', '.join(skipped)}")
+    print(f"{len(failed)} failed: {', '.join(failed)}" if failed else "Everything that was tried works.")
 
 
 if __name__ == "__main__":
@@ -164,7 +186,9 @@ if __name__ == "__main__":
     parser.add_argument("models", nargs="*", default=["claude-sonnet-5-6"])
     parser.add_argument("--embed", default="", help="an embedding model, to search by meaning")
     parser.add_argument("--rerank", default="", help="a reranker; the models themselves if left out")
+    parser.add_argument("--only", default="", help="only checks with this in their name, for example documents")
     args = parser.parse_args()
+    ONLY = args.only
     google = args.models[0].startswith("gemini")
     main(args.models, args.embed or ("gemini/gemini-embedding-2" if google else ""), args.rerank)
     sys.exit(bool(failed))

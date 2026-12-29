@@ -77,6 +77,8 @@ class Found:
     question: str
     candidates: list[Passage]
     seconds: dict[str, float] = field(default_factory=dict)
+    reranker: str = ""  # the one that made the order; empty if none did
+    problems: list[str] = field(default_factory=list)  # why rerankers failed
 
     @property
     def passages(self) -> list[Passage]:
@@ -104,7 +106,8 @@ class Found:
             lines.append(f"{c.after or '-':>5} {c.before:>6} {c.words or '-':>5} {c.meaning or '-':>7} {score:>7}  "
                          f"{c.title}: {start}")  # fmt: skip
         times = ", ".join(f"{name} {seconds:.2f}s" for name, seconds in self.seconds.items())
-        return "\n".join([*lines, "", f"{len(self.passages)} of {len(self.candidates)} passages used ({times})"])
+        lines += ["", f"{len(self.passages)} of {len(self.candidates)} passages used ({times})"]
+        return "\n".join([*lines, *(f"reranker failed: {p}" for p in self.problems)])
 
 
 class Knowledge:
@@ -217,14 +220,14 @@ class Knowledge:
         for i, passage in enumerate(found, 1):
             passage.before = i
         order = list(range(len(found)))
-        reranker = ""
+        reranker, problems = "", list[str]()
         if self.rerankers and found:
             now = time.perf_counter()
-            order, reranker = await self._reorder(question, found)
+            order, reranker = await self._reorder(question, found, problems)
             seconds["rerank"] = time.perf_counter() - now
         for i, position in enumerate(order[: self.top], 1):
             found[position].after = i
-        made = Found(question, found, seconds)
+        made = Found(question, found, seconds, reranker, problems)
         if run := engine.current.get():
             shown = [{"source": c.title, "text": c.text[:300], "words": c.words, "meaning": c.meaning,
                       "before": c.before, "after": c.after, "score": c.score} for c in found]  # fmt: skip
@@ -234,7 +237,7 @@ class Knowledge:
             run.note("search", self.name, data, took, f"           {len(found)} passages found, {len(made)} used")
         return made
 
-    async def _reorder(self, question: str, found: list[Passage]) -> tuple[list[int], str]:
+    async def _reorder(self, question: str, found: list[Passage], problems: list[str]) -> tuple[list[int], str]:
         """The new order, and the name of the reranker that made it."""
         texts = [f"{p.title}\n{p.text}" for p in found]
         now = time.monotonic()
@@ -249,9 +252,10 @@ class Knowledge:
                 if run := engine.current.get():
                     data = {"error": str(error), "action": action}
                     run.note("retry", self.rerankers[i].name, data, line=f"  {error} -> {action}")
+                problems.append(f"{self.rerankers[i].name}: {str(error).partition(chr(10))[0][:200]}")
                 if turn == len(turns):
-                    why = str(error).partition("\n")[0][:200]
-                    warnings.warn(f"No reranker worked, so the order stays as it was: {why}", stacklevel=1)
+                    why = "; ".join(problems)
+                    warnings.warn(f"No reranker worked, so the order stays as it was. {why}", stacklevel=1)
                 continue
             for position, score in ranked:
                 found[position].score = score

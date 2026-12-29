@@ -327,3 +327,17 @@ def test_the_best_by_meaning_is_not_lost(project):
     found = know.search(question)
     assert "animals.md" in titles(found)
     assert "lunch.md" in titles(found)
+
+
+def test_every_reason_is_told(docs):
+    know = Knowledge(docs, rerank=[Scripted("no json"), Scripted(ModelError("limit\nmore", wait=99))])
+    with pytest.warns(UserWarning, match="gave no order.*limit"):
+        found = know.search("days")
+    assert (found.reranker, len(found.problems)) == ("", 2)
+    assert "reranker failed: scripted: limit" in found.table()
+
+
+def test_a_reranker_that_is_busy_for_a_moment(docs):
+    model = Scripted(ModelError("busy", retry=True), {"best": [2]})
+    found = Knowledge(docs, rerank=model).search("days")
+    assert (found.reranker, found.passages[0].before) == ("scripted", 2)
