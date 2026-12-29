@@ -207,6 +207,54 @@ def test_agents_inside_set_money_aside_too(paid):
     assert inner.models[0].requests[0].most == 2000
 
 
+def test_a_tool_says_what_it_costs_at_most():
+    ran = []
+
+    @tool(effect="read", max_cost=0.6)
+    def expensive() -> str:
+        """Use something expensive."""
+        ran.append(1)
+        used("service", 1, "call", price=0.5)
+        return "ok"
+
+    limits = Limits(cost_per_day=1)
+    model = Scripted(call("expensive"), call("expensive"), "never")
+    with pytest.raises(LimitReached, match=r"could cost more than what is left\. ani has used"):
+        Agent(model=model, tools=[expensive], limits=limits, name="t").run("x", user="ani")
+    assert (len(ran), limits.usage("ani", "t")["cost_day"]) == (1, 0.5)
+    with pytest.raises(LimitReached, match="left of max_cost"):
+        Agent(model=Scripted(call("expensive"), "never"), tools=[expensive], max_cost=0.55).run("x")
+    assert len(ran) == 1
+    # Several at once share what there is.
+    both = Scripted([call("expensive"), call("expensive")], "ok")
+    with pytest.raises(LimitReached):
+        Agent(model=both, tools=[expensive], max_cost=1).run("x")
+    assert len(ran) == 2
+    with pytest.raises(SurefootError, match="max_cost"):
+        tool(max_cost=-1)(lambda: 1)
+
+
+def test_questions_beside_the_conversation_set_money_aside(paid):
+    from surefoot import Rules
+
+    judge = Paid({"broken": []}, {"broken": []})
+    agent = Agent(model=Scripted("ok", "ok"), guards=[Rules("x", model=judge)], limits=Limits(cost_per_day=2), name="g")
+    agent.run("x", user="ani")
+    assert judge.requests[0].most == 2000
+    with pytest.raises(LimitReached):
+        agent.copy(limits=Limits(cost_per_day=0.1, name="other")).run("x", user="ani")
+    assert len(judge.requests) == 1
+
+
+def test_known_prices_are_set_aside_for_pictures_and_embeddings():
+    from surefoot.images import find_image_model
+    from surefoot.units import cost_of
+
+    assert cost_of("nobody-knows", 1, "image") == 0
+    for name in ("gemini-3.1-flash-image", "flux-2-pro"):
+        assert 0 < find_image_model(name).highest("a cat", "", None) < 1
+
+
 def test_every_provider_gets_the_limit():
     from surefoot.models import Request
     from surefoot.models.anthropic import Anthropic

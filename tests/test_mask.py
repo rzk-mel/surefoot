@@ -217,6 +217,22 @@ def test_the_words_in_a_picture_are_read_here_and_hidden():
     assert result.files[0].data == card.data
 
 
+@pytest.mark.parametrize(
+    "text",
+    ["32O1011503900001", "3201 0115 0390 0002", "4111-1111-1111-1112", "ani.wijaya@example com", "l2345678901234"],
+)
+def test_numbers_that_were_read_wrongly_are_hidden_too(text):
+    m = Mask().start()
+    assert text not in m._loosely(f"No {text} x")
+    assert m.show(m._loosely(f"No {text} x")) == f"No {text} x"
+
+
+def test_amounts_and_short_numbers_in_pictures_stay():
+    m = Mask().start()
+    for text in ("Total 1.500.000.000", "12 x 4.500", "30-12-2026", "Invoice 4711", "SOLD OUT IBIZA"):
+        assert m._loosely(text) == text
+
+
 def test_the_words_in_a_pdf_are_read_here_and_hidden():
     pages = [picture("Page with", "a scan 4711", f"Mail {MAIL}")]
     images = [Image.open(io.BytesIO(p.data)) for p in pages]

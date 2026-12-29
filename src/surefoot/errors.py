@@ -16,7 +16,7 @@ class ModelError(SurefootError):
 
 
 class LimitReached(SurefootError):
-    """A run hit max_steps or max_cost."""
+    """A run hit max_steps, max_cost or one of its Limits."""
 
 
 class NeedsApproval(SurefootError):

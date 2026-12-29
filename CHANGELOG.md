@@ -30,3 +30,7 @@ First version.
 - `Agent(mask=True)` hides private data from the model provider, with known names, a local model for unknown ones, and pictures and PDFs that are read on your computer.
 - `Agent(limits=Limits(...))` limits runs and costs of each user and of all together, sets money aside before each step, and `surefoot usage` shows what was used.
 - `surefoot stop` ends all runs at once, and `surefoot start` lets them begin again.
+- `Agent(guards=[...])` checks questions and answers: `Rules`, `Links`, `Leaks`, or your own function.
+- `Agent(outside="ask")` asks before changes after data from outside was read, and shows which arguments come from there.
+- `Sandbox()` runs Python code of the model in a closed container.
+- `@tool(max_cost=...)` sets money aside before a tool runs.

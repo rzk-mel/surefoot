@@ -111,6 +111,7 @@ class MCP(Source):
         only: Use just these tools.
         read: Tools that only look things up. All others ask before they run.
         timeout: Seconds for one call.
+        trusted: Nobody outside can write what it returns. See ``Agent(outside=...)``.
     """
 
     def __init__(
@@ -126,7 +127,9 @@ class MCP(Source):
         only: Iterable[str] | None = None,
         read: Iterable[str] = (),
         timeout: float = 60,
+        trusted: bool = False,
     ) -> None:
+        self.trusted = trusted
         self.url = target if isinstance(target, str) and re.match(r"https?://", target) else ""
         self.command = [] if self.url else _split(target)
         if not self.url and not self.command:

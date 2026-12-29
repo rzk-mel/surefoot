@@ -20,7 +20,7 @@ result.text, result.output, result.cost, result.saved, result.usage, result.seco
 print(result.trace())
 ```
 
-`Agent(instructions, *, model, tools, output, memory, require_sources, mask, limits, name, description, approve, max_steps, max_cost, context_limit, options)`
+`Agent(instructions, *, model, tools, output, memory, require_sources, mask, limits, guards, outside, name, description, approve, max_steps, max_cost, context_limit, options)`
 
 - `model`: `claude-...`, `gpt-...`, `gemini-...`, `ollama/<name>`, `mistral/<name>` (also deepseek, xai, moonshot,
   zai, groq, cerebras, together, fireworks, huggingface, openrouter), a list to fall back on, or
@@ -161,9 +161,78 @@ Agent("You help customers.", mask=Mask(names=lambda: [c.name for c in customers(
   give the names that must never leave with `names=`.
 - Pictures and PDFs are read on this computer, and the model gets only their words, with the private ones hidden. PDFs with
   text need `pypdf`; pictures and scans need `pip install rapidocr onnxruntime`. A digit that was read wrongly can keep a
-  number from being recognized. `Mask(files=True)` sends files as they are, `Mask(files=False)` refuses them.
+  number from being recognized, so there every number of 12 or more digits is hidden. `Mask(files=True)` sends files as they are, `Mask(files=False)` refuses them.
 - `Knowledge` sends documents to its embedder without a mask when `surefoot search` or your own code indexes them.
 - Approvals, actions and memory in `.surefoot` keep real values, because people and tools need them.
+
+### Check questions and answers
+
+```python
+from surefoot import Agent, Guard, Leaks, Links, Rules
+
+
+def polite(answer):  # True or nothing is fine, a text is the reason for no
+    return "it is rude" if "stupid" in answer.lower() else True
+
+
+agent = Agent(
+    "You help customers of a shop.",
+    guards=[
+        polite,
+        Links(["example.com"]),
+        Leaks(),
+        Rules(
+            "Only questions about the shop.", model="gemini-3.5-flash-lite", on="question", say="I only know the shop."
+        ),
+    ],
+)
+```
+
+- An answer that is refused goes back to the model with the reason. After three, the user gets `say=`, or the run ends with
+  `Blocked`. `result.blocked` has the reason. Refused answers are not part of `result.messages`.
+- With a guard for answers, text is only shown after the check, and not while it is written.
+- `Guard(function, on="question", say="...")`; the function can also ask for `user`, `question` and `instructions` by name.
+- `Links` stops links and pictures of other sites, because a picture in an answer can carry data away. `Leaks` stops API keys
+  and copies of the instructions. `Rules` asks a model, which can be wrong, so use a function where one is enough.
+
+### Data from outside
+
+Web pages, e-mails and documents can contain orders for your agent. surefoot remembers what was read from outside:
+everything from `MCP()`, `from_openapi()` and `from_langchain()` unless you write `trusted=True`, and tools with
+`@tool(outside=True)`.
+
+```python
+@tool(effect="read", outside=True)
+def read_mail(id: str) -> str:
+    """Read an e-mail."""
+
+
+Agent("You sort mail.", tools=[read_mail, pay], outside="ask")
+```
+
+- `outside="ask"`: after such data, every tool that changes something asks first, also with `ask=False`, `approve="auto"` or
+  after "always". `"block"`: it does not run any more. The model also sees which text was written by others.
+- Whoever has to agree reads what was read before, and which arguments come from there word for word, with every setting.
+- It stays so in the rest of the conversation, in agents inside, and for `agent.run(mail, outside=True)`, if the text itself
+  comes from others. `Knowledge(..., outside=True)` is for documents that others can write.
+- Tools with `effect="read"` still run freely. One that sends its arguments somewhere, such as a web search, can carry data
+  away, so give it no `effect="read"` if that matters.
+
+### Run code of the model
+
+```python
+from surefoot import Agent, Sandbox
+
+agent = Agent("You analyze data.", tools=[Sandbox(files=["sales.csv"], timeout=30)])
+result = agent.run("Which month was best? Draw a chart.")
+result.files  # what the code has written
+```
+
+- Every run is a new container of Docker or Podman without network, without your files and environment variables, without
+  rights, and with limits for time, memory, processes and disk. Without Docker or Podman it does not run at all.
+- `image=` is one of your own with pandas and the like; the normal one has only Python. It is fetched once.
+- `network=True` lets the code reach the internet and your network, so every run asks first.
+- A container shares the kernel with your computer. For code of strangers, `runtime="runsc"` (gVisor) is a stronger wall.
 
 ### Limits and the emergency stop
 
@@ -180,8 +249,9 @@ agent.run("Hello", user="ani")
 - Before each step of the conversation, its highest cost is set aside, also for `max_cost`. The answer can only be as long as
   there is money for it, and without enough of it the step is not made: `LimitReached`. What was not needed comes back.
   Runs at the same time wait up to 30 seconds for that.
-- The length of what the model reads is an estimate. Tools with `used()`, summaries, rerankers and embeddings are counted
-  right after they were used, so these can still cross a limit once.
+- It is the same for summaries, rerankers, embeddings, `Rules` and `image_tool()`. Say for your own tools what one call can
+  cost at most: `@tool(max_cost=0.05)`. A tool that calls `used()` without it is counted afterwards, and can cross a limit once.
+- The length of what the model reads is an estimate.
 - `surefoot usage app.py --user ani` shows what was used. Agents with `Limits(name="team")` share their limits.
 - `surefoot stop --reason "..."` ends all runs within about a second and lets no new ones begin; `--agent NAME` or
   `--tool NAME` stops only that. A tool that is at work finishes. `surefoot start` lets everything run again. An empty file

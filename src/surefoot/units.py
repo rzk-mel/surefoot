@@ -39,6 +39,16 @@ def used(what: str, quantity: float, unit: str, price: float | None = None) -> N
         run.use(what, amount, plain, cost, f"it has prices for: {known}" if known else "")
 
 
+def cost_of(what: str, quantity: float, unit: str) -> float:
+    """What something would cost, as far as it is known. 0 if not."""
+    one, plain = _plain(unit)
+    for prices in (settings().prices.get(what, {}), list_prices(what)):
+        cost = _cost(prices, quantity * one, plain)
+        if cost is not None:
+            return cost
+    return 0
+
+
 def _plain(unit: str) -> tuple[int, str]:
     """Singular, and all times in seconds, so that quantities can be added up."""
     name = re.sub(r"(?<=ch|sh)es$|(?<=[^s])s$", "", " ".join(unit.lower().split()))

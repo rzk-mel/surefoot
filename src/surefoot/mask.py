@@ -114,6 +114,21 @@ _BEGUN = re.compile(r"(?:<\w*|\b[A-Z][A-Z_]*[0-9a-f]{0,8})$")  # what may become
 _LONGEST = 60  # characters of a name
 
 
+def _long_number(text: str) -> bool:
+    digits = sum(c.isdigit() for c in text)
+    amount = re.fullmatch(r"\d{1,3}(?:[.,]\d{3})+", text)  # 1.500.000.000
+    return digits >= 8 and digits >= 0.7 * sum(c.isalnum() or c == "|" for c in text) and not amount
+
+
+# A picture is read with mistakes: O for 0, l for 1. So there every long number and everything with an @ is hidden,
+# also if its check digit is wrong.
+_LOOKS = "0-9OoQDIl|SBZ"
+_READ: list[_Rule] = [
+    ("NUMBER", re.compile(rf"(?<!\w)[{_LOOKS}](?:[ .:-]?[{_LOOKS}]){{11,22}}(?!\w)"), _long_number),
+    ("EMAIL", re.compile(r"[\w.+-]{2,64}+ ?@ ?[\w-]+(?:[. ][\w-]+){0,3}"), None),
+]
+
+
 class Mask:
     """What to hide. ``Agent(mask=True)`` hides everything that is known here.
 
@@ -214,21 +229,27 @@ class Masking:
             made = {k: v for k, v in m.items() if k != "files"}
             for f in m["files"]:
                 try:
-                    words = await asyncio.to_thread(read_here, unpack(f))
+                    pages = await asyncio.to_thread(read_here, unpack(f))
                 except SurefootError:
                     if strict:
                         raise
                     made["text"] += self.no_files([f["name"]])
                     continue
+                texts = [(place, self._loosely(text) if read else text) for place, text, read in pages]
+                words = "\n\n".join("\n".join(p for p in page if p) for page in texts)
                 about = "You get only the words in it, and cannot see it"
                 made["text"] += f'\n<file name="{f["name"]}">\n[{about}]\n{words or "[no words]"}\n</file>'
             m = made
         await self.learn([m["text"], [c["args"] for c in m.get("calls") or ()]])
         return self.hidden(m)
 
-    def hide(self, text: str) -> str:
+    def _loosely(self, text: str) -> str:
+        """For words that were read from a picture."""
+        return self.hide(self.hide(text), _READ)
+
+    def hide(self, text: str, rules: list[_Rule] | None = None) -> str:
         """The text for the model."""
-        for kind, pattern, fits in self.rules:
+        for kind, pattern, fits in self.rules if rules is None else rules:
 
             def replace(found: Any, kind: str = kind, fits: Callable[[str], bool] | None = fits) -> str:
                 value: str = found[0]

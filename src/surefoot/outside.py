@@ -39,12 +39,14 @@ class Offer:
 class OutsideTool(Tool):
     """A tool whose function lives elsewhere. Its source checks the arguments."""
 
-    def __init__(self, offer: Offer, name: str, reads: bool, timeout: float | None, source: str) -> None:
+    def __init__(self, offer: Offer, name: str, reads: bool, timeout: float | None, source: str,
+                 trusted: bool = False) -> None:  # fmt: skip
         self.offer, self.name, self.source = offer, name, source
         self.__name__, self.__doc__ = name, offer.description
         self.description, self.schema = offer.description, offer.schema
         self.effect = "read" if reads else None
         self.ask, self.timeout = not reads, timeout
+        self.outside = not trusted
         self.function, self.fields, self.is_async = self.__call__, {}, True
 
     def valid(self, arguments: dict[str, Any]) -> None:
@@ -65,6 +67,8 @@ class OutsideTool(Tool):
 
 class Source:
     """Something that offers tools. They are fetched when an agent first runs."""
+
+    trusted = False  # True if nobody outside can write what its tools return
 
     def __init__(
         self, label: str, name: str, only: Iterable[str] | None, read: Iterable[str], timeout: float | None
@@ -106,7 +110,7 @@ class Source:
     def _tool(self, offer: Offer) -> Tool:
         reads = offer.name in self.read or bool(set(offer.tags) & set(self.read))
         return OutsideTool(offer, plain_name(f"{self.name}_{offer.name}" if self.name else offer.name), reads,
-                           self.timeout, self.label)  # fmt: skip
+                           self.timeout, self.label, self.trusted)  # fmt: skip
 
     def __repr__(self) -> str:
         return f"{type(self).__name__}({self.label})"

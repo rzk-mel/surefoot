@@ -131,16 +131,14 @@ def _picture(file: File) -> str:
         return "\n".join(_reader()(ready.data).txts or ())
 
 
-def read_here(file: File) -> str:
-    """The words in a picture or PDF."""
+def read_here(file: File) -> list[tuple[str, str, bool]]:
+    """The words in a picture or PDF: for each page where it is, its text, and whether it was read from a picture."""
     if file.type != PDF:
-        return _picture(file)
+        return [("", _picture(file), True)]
     try:
         pages = pdf_texts(io.BytesIO(file.data))
     except Unreadable as error:
         raise SurefootError(f"{file.name}: {error}") from None
     scans = [n for n, text in enumerate(pages, 1) if len(text.strip()) < 10]
-    if scans:
-        for number, page in zip(scans, pdf_pages(file.data, scans), strict=True):
-            pages[number - 1] = _picture(page)
-    return "\n\n".join(f"[page {n}]\n{text.strip()}" for n, text in enumerate(pages, 1))
+    read = dict(zip(scans, map(_picture, pdf_pages(file.data, scans)), strict=True)) if scans else {}
+    return [(f"[page {n}]", read.get(n, text).strip(), n in read) for n, text in enumerate(pages, 1)]

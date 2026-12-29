@@ -3,11 +3,15 @@ on:
   schedule:
     - cron: "23 4 * * 1"
   workflow_dispatch:
+    inputs:
+      runner:
+        description: Which Mac. GitHub often has none of the newest kind for free.
+        default: macos-latest
 permissions:
   contents: read
 jobs:
   test:
-    runs-on: macos-latest
+    runs-on: ${{ inputs.runner || 'macos-latest' }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
