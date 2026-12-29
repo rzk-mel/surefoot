@@ -43,5 +43,10 @@ jobs:
           python-version: "3.15"
       - run: python -m pip install -e .
       - run: curl -fsSL https://ollama.com/install.sh | sh
+      - name: Start the server with our settings
+        run: |
+          sudo systemctl stop ollama || true
+          nohup ollama serve > "$RUNNER_TEMP/ollama.log" 2>&1 &
+          timeout 60 sh -c 'until ollama list > /dev/null 2>&1; do sleep 1; done'
       - run: ollama pull ${{ matrix.model }}
       - run: python scripts/live_check.py ollama/${{ matrix.model }}

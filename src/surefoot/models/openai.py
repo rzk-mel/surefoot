@@ -147,11 +147,15 @@ class OpenAICompatible(HttpModel):
         host = self.base_url.split("//")[-1].split("/")[0]
         self._wants_thoughts = host.endswith(("deepseek.com", "moonshot.ai", "moonshot.cn"))
         # How to ask for JSON: these servers know no schemas. Others are found out with the first request.
+        self._gemini = host == "generativelanguage.googleapis.com"
         self._form = "object" if self._wants_thoughts or host.endswith("z.ai") else "schema"
 
     def body(self, request: Request) -> dict[str, Any]:
         instructions = request.instructions
-        if request.schema and self._form != "schema":
+        # Servers such as Ollama force every answer into the schema. The model then cannot call a tool and makes
+        # something up, so with tools the schema is only told in words. The engine checks the answer in any case.
+        form = "words" if request.tools and not self._gemini else self._form
+        if request.schema and form != "schema":
             schema = json.dumps(answer_schema(request.schema), ensure_ascii=False)
             ask = f"Give your final answer only as a JSON object that fits this JSON schema:\n{schema}"
             instructions = f"{instructions}\n\n{ask}".strip()
@@ -170,11 +174,11 @@ class OpenAICompatible(HttpModel):
                 }
                 for t in request.tools
             ]
-        if request.schema and self._form == "object":
+        if request.schema and form == "object":
             body["response_format"] = {"type": "json_object"}
-        elif request.schema and self._form == "schema":
-            form = {"name": "answer", "schema": answer_schema(request.schema), "strict": True}
-            body["response_format"] = {"type": "json_schema", "json_schema": form}
+        elif request.schema and form == "schema":
+            answer = {"name": "answer", "schema": answer_schema(request.schema), "strict": True}
+            body["response_format"] = {"type": "json_schema", "json_schema": answer}
         return body | request.options
 
     def _message(self, m: Message) -> dict[str, Any]:
@@ -196,7 +200,7 @@ class OpenAICompatible(HttpModel):
                 }
                 for c in m["calls"]
             ]
-            if "generativelanguage.googleapis.com" in self.base_url:
+            if self._gemini:
                 # Gemini wants its signature on the first call, and this value where another model made the call.
                 out["tool_calls"][0]["extra_content"] = {"google": {"thought_signature": _NOT_SIGNED}}
             if self._wants_thoughts:

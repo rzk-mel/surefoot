@@ -212,7 +212,6 @@ def test_compatible_servers_with_whole_calls(fake):
     assert result.output == 1
     assert [m["id"] for m in result.messages if m["role"] == "tool"] == ["call_0", "call_1"]
     assert "Authorization" not in fake.seen[0][1]
-    assert fake.seen[0][2]["response_format"]["json_schema"]["strict"] is True
 
 
 def test_gemini_accepts_calls_of_other_models(fake, monkeypatch):
@@ -420,6 +419,17 @@ def test_a_server_without_schemas_is_asked_in_words(fake):
     fake.replies = [(400, {}, {"error": {"message": "no such product"}})]
     with pytest.raises(ModelError, match="no such product"):
         agent.run("tea?")
+
+
+def test_a_schema_does_not_keep_the_model_from_using_tools(fake):
+    schema = {"type": "object", "properties": {"left": {"type": "integer"}}}
+    local = OpenAICompatible("m", fake.url)
+    tools = [*Agent(model=local, tools=[stock]).tools.values()]
+    body = local.body(Request("", [], tools, schema))
+    assert "response_format" not in body
+    assert '"left"' in body["messages"][0]["content"]
+    assert local.body(Request("", [], (), schema))["response_format"]["json_schema"]["strict"] is True
+    assert find("gemini-e").body(Request("", [], tools, schema))["response_format"]["type"] == "json_schema"
 
 
 @pytest.mark.parametrize(
