@@ -28,6 +28,7 @@ if TYPE_CHECKING:
 
 RETRIES = 5  # about 15 seconds in total; fewer when there is another model to try
 SPARE = " Try again later, or name a second model to fall back to: model=['first', 'second']."
+PATIENCE = 65  # the longest wait that a provider may ask for; limits per minute need up to 60 seconds
 BACKOFF = 0.5  # seconds before the first retry, doubled every time
 RESULT_LIMIT = 60_000  # characters of one tool result
 current: contextvars.ContextVar[Run | None] = contextvars.ContextVar("surefoot_run", default=None)
@@ -333,25 +334,39 @@ class _Loop:
                     return None, model.name, "".join(pieces)
                 except ModelError as error:
                     # After visible text, a second try would show it twice.
-                    again = error.retry and not pieces and attempt < retries
+                    patience = PATIENCE if model is last else 5
+                    again = error.retry and not pieces and attempt < retries and error.wait <= patience
                     if not again and (model is last or pieces):
                         if attempt:
                             spare = SPARE if len(self.agent.models) == 1 else ""
                             error.args = (f"{error} (Tried {attempt + 1} times.{spare})",)
                         raise
-                    wait = max(error.wait, BACKOFF * 2**attempt * random.uniform(0.8, 1.2)) if again else 0  # noqa: S311
+                    wait = error.wait + BACKOFF * 2**attempt * random.uniform(0.8, 1.2) if again else 0  # noqa: S311
                     what = f"retry in {wait:.1f}s" if again else "next model"
                     run.note("retry", model.name, {"error": str(error), "action": what}, line=f"  {error} -> {what}")
                     run.tell("retry", str(error), model.name)
                     if not again:
                         break
-                    await asyncio.sleep(wait)
+                    if await self._pause(wait):
+                        return None, model.name, ""
                     continue
                 finally:
                     run.asking = None
                 self._account(model, messages, reply, time.perf_counter() - started, first)
                 return reply, model.name, ""
         raise AssertionError("unreachable")
+
+    async def _pause(self, seconds: float) -> bool:
+        """Wait before the next try. True if the user pressed stop."""
+        self.run.asking = asyncio.ensure_future(asyncio.sleep(seconds))
+        if self.run.halted:
+            self.run.asking.cancel()
+        try:
+            await self.run.asking
+        except asyncio.CancelledError:
+            if not self.run.halted:
+                raise
+        return self.run.halted
 
     async def _listen(
         self, model: Model, request: Request, pieces: list[str], started: float, first: list[float]

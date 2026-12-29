@@ -194,6 +194,17 @@ def test_stop_keeps_the_text_so_far():
     assert result.messages[-1]["text"] == result.text
 
 
+def test_stop_while_waiting_for_a_busy_model():
+    a, model = agent(ModelError("busy", retry=True, wait=30), "never")
+    stream = a.stream("?")
+    for event in stream:
+        if event.type == "retry":
+            stream.stop()
+    assert stream.result().stopped
+    assert stream.result().seconds < 5
+    assert len(model.requests) == 1
+
+
 def test_leaving_the_loop_stops_the_run():
     a = Agent(model=Scripted("one two three four five six", delay=0.03))
     stream = a.stream("?")
