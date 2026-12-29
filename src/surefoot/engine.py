@@ -16,6 +16,7 @@ from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
+from .auto import hand_over_tool
 from .context import Gauge, shrink, size
 from .errors import BadValue, LimitReached, ModelError, NeedsApproval, SurefootError
 from .files import PDF, File, Handed, handed, light, pack, smaller, unpack
@@ -41,7 +42,7 @@ class Event:
     """Something that happened during a run.
 
     ``type`` is ``text``, ``tool_start``, ``tool_end``, ``ask``, ``question``,
-    ``say``, ``shrink``, ``retry``, ``step_start``, ``step_end`` or ``done``.
+    ``say``, ``shrink``, ``retry``, ``switch``, ``step_start``, ``step_end`` or ``done``.
     """
 
     type: str
@@ -285,11 +286,22 @@ class _Loop:
         self.shown = False
         self.at = 0  # which of the models is in use
         self.always: set[str] = set()
+        self.easy = len(agent.auto.easy) if agent.auto else 0  # so many of the models are the cheap ones
+        self.slips = 0  # wrong tool calls
+        self.help = hand_over_tool(self.step_up) if agent.auto else None
 
     async def go(self, given: Message, history: list[Message]) -> Result:
         agent, run = self.agent, self.run
         messages = run.messages = [*history, given]
         run.keep(unpack(f) for f in given.get("files", ()))
+        if agent.memory:
+            notes = await agent.memory.recall(given["text"], run.user)
+            self.instructions += notes
+            self.fixed += len(notes)
+        if agent.auto:
+            hard, why = await agent.auto.is_hard(given["text"])
+            if hard:
+                self.step_up(why)
         self.sent = len(history)
         mistakes = 0
         for _ in range(agent.max_steps):
@@ -326,6 +338,7 @@ class _Loop:
                 return Result(self._parse(reply), reply.text, run.id, messages)
             except BadValue as error:
                 mistakes += 1
+                self.step_up("the answer had the wrong form")
                 if mistakes > 2:
                     raise SurefootError(f"The model did not give a valid answer after 3 tries: {error}") from None
                 run.note("retry", data={"error": str(error)}, line=f"  answer rejected: {error}")
@@ -334,6 +347,14 @@ class _Loop:
             f"{agent.name or 'The agent'} was not done after {agent.max_steps} steps. "
             "Look at the trace with `surefoot dev`, or raise max_steps."
         )
+
+    def step_up(self, why: str) -> None:
+        """Let the strong model go on, if there is one and it is not at work yet."""
+        if self.at < self.easy:
+            self.at, self.easy = self.easy, 0  # once is enough
+            model = self.agent.models[self.at].name
+            self.run.note("switch", model, {"reason": why, "action": "stronger model"}, line=f"  {why} -> {model}")
+            self.run.tell("switch", why, model)
 
     def _hear(self, messages: list[Message]) -> None:
         while self.run.inbox:
@@ -367,7 +388,8 @@ class _Loop:
     async def _ask(self, messages: list[Message]) -> tuple[Reply | None, str, str]:
         """Ask the models in order until one answers. The last item is unfinished text after a stop."""
         run = self.run
-        request = Request(self.instructions, list(messages), self.tools, self.schema, self.agent.options)
+        tools = [*self.tools, self.help] if self.help and self.at < self.easy else self.tools
+        request = Request(self.instructions, list(messages), tools, self.schema, self.agent.options)
         pieces: list[str] = []
         # Stay with the model that answered last: the first one is probably still busy.
         models = [*self.agent.models[self.at :], *self.agent.models[: self.at]]
@@ -505,7 +527,7 @@ class _Loop:
         try:
             if run.halted:
                 raise _Refused("The user stopped the run before this tool started.")
-            tool = self.agent.tools.get(name)
+            tool = self.help if self.help and name == self.help.name else self.agent.tools.get(name)
             if tool is None:
                 raise BadValue(f"there is no tool {name!r}; available: {', '.join(self.agent.tools) or 'none'}")
             if "__broken__" in args:
@@ -522,7 +544,11 @@ class _Loop:
             text = str(error)
         except Exception as error:
             text = f"Error: {error}" if isinstance(error, BadValue) else f"Error: {type(error).__name__}: {error}"
-            if not isinstance(error, BadValue):
+            if isinstance(error, BadValue):
+                self.slips += 1
+                if self.slips == 2:
+                    self.step_up("two tool calls were wrong")
+            else:
                 run.note("error", name, {"error": text, "trace": traceback.format_exc()})
         if len(text) > RESULT_LIMIT:
             text = f"{text[:RESULT_LIMIT]}\n[cut: {len(text) - RESULT_LIMIT} more characters]"

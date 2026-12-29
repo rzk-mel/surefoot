@@ -91,7 +91,7 @@ nav{display:flex;gap:6px;padding:8px 12px;border-bottom:1px solid var(--line)}na
   <details class="set" id="setup"><summary id="about"></summary>
     <div id="agentset"><label>Instructions, for this page only <textarea id="instructions"></textarea></label>
     <label>Model, for this page only <input id="model"></label></div>
-    <label id="userset">User, for tools with rules about who may see what <input id="user" autocomplete="off"></label>
+    <label id="userset">User, for the memory and for rules about who may see what <input id="user" autocomplete="off"></label>
     <div id="tools"></div></details>
   <div class="scroll"><div id="talk" aria-live="polite"></div></div>
   <div id="picked" class="pics" hidden></div>
@@ -189,7 +189,7 @@ function handle(e){
   else if(e.type==="step_start")say("act","step "+e.name);
   else if(e.type==="step_end"&&!app().tools){const t=e.text;if(t)say("said",t)}
   else if(e.type==="say")say("said user",e.text);
-  else if(e.type==="retry"||e.type==="shrink")say("act",e.text);
+  else if(e.type==="retry"||e.type==="shrink"||e.type==="switch")say("act",e.text);
   else if(e.type==="error")say("problem",e.text);
   else if(e.type==="ask")question(e.data);
   else if(e.type==="question")inquire(e.data);
@@ -282,7 +282,7 @@ function walk(r,deep,start,span,rows){
     else if(e.kind==="search"){const c=d.candidates||[],used=c.filter(x=>x.after).length;
       rows.push(row("inner","ranked "+c.length+" passages",e.at,e.seconds,[["Question",d.question],["Passages, "+used+" of "+c.length+" used",ranking(c)],["Reranker",d.reranker||"none"],["Time",Object.entries(d.seconds||{}).map(([k,v])=>k+" "+secs(v)).join(", ")]],deep,start,span))}
     else if(e.kind==="error")rows.push(row("bad",e.name,e.at,0,[["Error",d.error],["Where",d.trace]],deep,start,span));
-    else if(!["tool_start","step_start"].includes(e.kind)){const names={say:"user added",answer:"permission: "+d.answer,shrink:"shortened context",summary:"summary",retry:"retry",question:"question: "+d.answer};
+    else if(!["tool_start","step_start"].includes(e.kind)){const names={say:"user added",answer:"permission: "+d.answer,shrink:"shortened context",summary:"summary",retry:"retry",switch:"to "+e.name,memory:(d.used??0)+" of "+(d.found??0)+" notes remembered",choose:"easy or hard?",question:"question: "+d.answer};
       rows.push(row("",names[e.kind]||e.kind,e.at,e.seconds,[["Details",d]],deep,start,span))}
   }
 }

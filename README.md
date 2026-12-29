@@ -60,6 +60,8 @@ surefoot dev
 | Your agent inside Claude Code or another program | `surefoot serve app.py --mcp` |
 | Your own order of steps, with branches and loops | `Flow()` |
 | Answers from your documents | `Agent(tools=[Knowledge("docs/")])` |
+| An agent that remembers its users | `Agent(memory=True)` and `agent.run(text, user="ani")` |
+| A cheap model for easy questions, a strong one for hard ones | `model=Auto("gemini-3.5-flash-lite", "gemini-3.8-flash")` |
 | Look at photos and PDFs | `agent.run("What does it say?", files=["receipt.jpg"])` |
 | Make pictures | `Agent(tools=[image_tool("gemini-3.1-flash-image", limit=4)])` |
 | Several agents that work together | `Agent(tools=[other_agent])` |
@@ -201,7 +203,7 @@ none of these.
 - MCP: tools only, no resources or prompts.
 - Local models often have a small context. Set `context_limit` to match yours.
 
-Planned next: memory, approvals for teams, a server, evaluation, and
+Planned next: approvals for teams, a server, evaluation, and
 generated documentation.
 
 ## Contributing

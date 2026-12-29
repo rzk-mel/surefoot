@@ -20,7 +20,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from typing import Any
 
-from surefoot import MCP, Agent, File, Knowledge, SurefootError, from_openapi, image_tool, record, tool
+from surefoot import MCP, Agent, File, Knowledge, Memory, SurefootError, from_openapi, image_tool, record, tool
 from surefoot.knowledge import Found
 
 failed: list[str] = []
@@ -187,13 +187,24 @@ def main(models: list[str], embed: str, rerank: str, look: str, make: str) -> No
         )
         return "red" in seen.text.lower(), seen.text.strip()
 
-    def making() -> tuple[bool, str]:
+    def making() -> tuple[bool | None, str]:
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
             maker = image_tool(make, limit=1, folder=folder)
             result = agent.copy(tools=[maker]).run("Make a picture of one red circle on white.")
         cost = "unknown" if result.cost is None else f"${result.cost:.4f}"
         sizes = ", ".join(f"{f.name}, {f.type}, {len(f.data)} bytes" for f in result.files)
-        return len(result.files) == 1, f"{sizes or result.text}, cost {cost}"
+        if result.files:
+            return True, f"{sizes}, cost {cost}"
+        why = next((m["text"] for m in result.messages if m["role"] == "tool"), "the model did not use the tool")
+        return (None if " 429:" in why or " 503:" in why else False), why.partition("\n")[0][:300]
+
+    def remembering() -> tuple[bool, str]:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+            keeper = agent.copy(tools=[], memory=Memory(path=Path(folder) / "memory.db"))
+            keeper.run("Please remember that my favorite drink is ginger tea.", user="ani")
+            mine = keeper.run("What is my favorite drink?", user="ani").text
+            other = keeper.run("What is my favorite drink?", user="budi").text
+        return "ginger" in mine.lower() and "ginger" not in other.lower(), mine.strip()
 
     check("streaming", streaming)
     check("tools, tokens and cost", tools)
@@ -204,6 +215,7 @@ def main(models: list[str], embed: str, rerank: str, look: str, make: str) -> No
     check(f"documents with {embed or 'words only'}", documents)
     check("documents: the ranking", ranked)
     check("looking at a picture", picture)
+    check("remembering", remembering)
     if make:
         check(f"making a picture with {make}", making)
     print()

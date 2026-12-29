@@ -109,8 +109,10 @@ def _describe(name: str, app: Runnable) -> dict[str, Any]:
 
 
 def _rules(agent: Agent) -> bool:
-    """Whether it has documents that not everybody may see, so that the page asks for a user."""
-    return any(t.knowledge.access for t in agent.tools.values() if hasattr(t, "knowledge"))
+    """Whether it has to know the user: for its memory, or for documents that not everybody may see."""
+    return bool(agent.memory and not agent.memory.shared) or any(
+        t.knowledge.access for t in agent.tools.values() if hasattr(t, "knowledge")
+    )
 
 
 def packed(file: File) -> dict[str, str]:
