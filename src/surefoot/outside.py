@@ -52,6 +52,8 @@ class OutsideTool(Tool):
         return submit(self.call(arguments)).result()
 
     async def call(self, arguments: dict[str, Any]) -> Any:
+        if self.timeout is None:  # the source has its own limit
+            return await self.offer.call(arguments)
         try:
             return await asyncio.wait_for(self.offer.call(arguments), self.timeout)
         except TimeoutError:

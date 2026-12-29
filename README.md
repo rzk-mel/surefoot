@@ -86,6 +86,9 @@ from surefoot import MCP
 files = MCP("npx -y @modelcontextprotocol/server-filesystem ./docs", read=["read_text_file"])
 ```
 
+A server with a login: `surefoot login https://...` opens your browser once. If a server asks you something while it
+works, the question appears in the terminal or as a form in `surefoot dev`.
+
 `surefoot lock` remembers what outside tools look like. If a server changes one later, surefoot refuses it until you have
 looked at the difference. A started server does not get your environment variables, so it cannot read your other keys.
 
@@ -105,6 +108,12 @@ flow.run("coffee")
 
 Functions get what their parameters name: `input`, `state`, or any earlier step. Steps that do not wait for each other
 run at the same time. `flow.mermaid()` draws the picture.
+
+## Do I need LangChain, or OpenAI?
+
+No. surefoot stands on its own, and its only dependency is an HTTP client. `from_langchain()` is there for people who
+already have tools written for LangChain and do not want to write them again. OpenAPI has nothing to do with OpenAI: it
+is the common way to describe a web API, and `from_openapi()` turns such a description into tools.
 
 ## Light and fast
 
@@ -145,7 +154,8 @@ none of these.
 - The same goes for images, video, sound and searches: `surefoot prices` shows what is known, checked on the same day.
 - Tools run in your process with your rights. There is no sandbox yet.
 - Text only: no images, sound or files.
-- MCP: tools only. Servers that need a login in the browser (OAuth), or that ask questions back, do not work yet.
+- MCP: tools only, no resources or prompts. Logins are stored in your home folder in a file that only you can read, but
+  not encrypted. Login servers that only accept a hosted client description are not supported yet.
 - Local models often have a small context. Set `context_limit` to match yours.
 
 Planned next: documents and search with reranking, approvals for teams, a server, evaluation, and

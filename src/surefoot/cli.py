@@ -16,6 +16,7 @@ from .errors import SurefootError
 
 if TYPE_CHECKING:
     from .agent import Agent
+    from .mcp import MCP
 
 _APP = '''"""Start with: surefoot dev"""
 
@@ -82,6 +83,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     runs.add_argument("--limit", type=int, default=20)
     show = sub.add_parser("show", help="show one recorded run")
     show.add_argument("id")
+    log_in = sub.add_parser("login", help="log in to MCP servers in the browser")
+    log_out = sub.add_parser("logout", help="forget the login of an MCP server")
+    for p in (log_in, log_out):
+        p.add_argument("target", nargs="?", default="app.py", help="the address of a server, or a file with agents")
     for name, about in (
         ("tools", "list the tools of the agents in a file, with those from outside"),
         ("lock", "remember what outside tools look like now, and refuse them when they change"),
@@ -213,6 +218,33 @@ def _agents(file: str) -> list[Agent]:
     for app in load(Path(file)).values():
         found += [app] if isinstance(app, Agent) else [s.work for s in getattr(app, "steps", {}).values()]
     return list(dict.fromkeys(a for a in found if isinstance(a, Agent)))
+
+
+def _servers(target: str) -> list[MCP]:
+    from .mcp import MCP
+
+    if target.startswith(("https://", "http://")):
+        return [MCP(target)]
+    found = [s for a in _agents(target) for s in a.sources if isinstance(s, MCP) and s.url and not s.key]
+    if not found:
+        raise SurefootError(f"The agents in {target} use no MCP server with an address and without a key.")
+    return list({s.url: s for s in found}.values())
+
+
+def _login(args: argparse.Namespace) -> None:
+    from .login import login
+    from .loop import submit
+
+    for server in _servers(args.target):
+        done = submit(login(server)).result()
+        print(f"Logged in to {server.label}." if done else f"{server.label} needs no login.")
+
+
+def _logout(args: argparse.Namespace) -> None:
+    from .login import forget
+
+    for server in _servers(args.target):
+        print(f"Forgot the login of {server.label}." if forget(server.url) else f"No login for {server.label}.")
 
 
 def _tools(args: argparse.Namespace) -> None:

@@ -40,6 +40,7 @@ input,textarea,select{background:var(--panel);border:1px solid var(--line);borde
 .act.bad{color:var(--bad)}
 .box{border:1px solid var(--tool);background:var(--tool-soft);border-radius:9px;padding:12px 14px}
 .box pre{margin:6px 0 10px}
+.box .fields{display:grid;gap:10px;margin:10px 0}.box .fields input[type=checkbox]{width:auto;margin-left:8px}
 .box .row{display:flex;gap:8px;flex-wrap:wrap}
 .problem{background:var(--bad-soft);color:var(--bad);border-radius:9px;padding:12px 14px;white-space:pre-wrap;overflow-wrap:anywhere}
 form{padding:12px 16px;border-top:1px solid var(--line);display:flex;gap:8px;align-items:flex-end}
@@ -164,6 +165,7 @@ function handle(e){
   else if(e.type==="retry"||e.type==="shrink")say("act",e.text);
   else if(e.type==="error")say("problem",e.text);
   else if(e.type==="ask")question(e.data);
+  else if(e.type==="question")inquire(e.data);
   else if(e.type==="done"&&!bubble&&e.data.stopped)say("act","stopped");
 }
 function question(q){
@@ -172,6 +174,35 @@ function question(q){
   const row=el("div","row");
   for(const[label,answer,cls]of[["Allow",true,"main"],["Allow always in this run","always",""],["Do not allow",false,""]]){
     const x=el("button",cls,label);x.type="button";x.onclick=()=>{post("/api/answer",{id:q.id,answer});row.replaceWith(el("div","muted",answer?"Allowed":"Not allowed"))};row.append(x)}
+  b.append(row);b.scrollIntoView({block:"end"});
+}
+
+function inquire(q){
+  const b=say("box","");b.append(el("div","",q.source+" asks: "+q.text));
+  const row=el("div","row"),answer=(a,text)=>{post("/api/answer",{id:q.id,answer:a});b.querySelectorAll("input,select").forEach(i=>i.disabled=true);row.replaceWith(el("div","muted",text))};
+  const button=(label,cls,go)=>{const x=el("button",cls,label);x.type="button";x.onclick=go;row.append(x);return x};
+  if(q.url){
+    b.append(el("pre","",q.url));
+    const start=button("Open the page at "+q.host,"main",()=>{window.open(q.url,"_blank","noopener,noreferrer");start.remove();
+      row.prepend(Object.assign(el("button","main","I am done there"),{type:"button",onclick:()=>answer({},"Done")}))});
+    button("Do not open","",()=>answer(false,"Not opened"));
+  }else{
+    const form=el("form","fields"),read=[];
+    for(const[name,s]of Object.entries(q.fields)){
+      const l=el("label","",(s.title||s.description||name)+(q.required.includes(name)?"":" (optional)")),opts=q.choices[name];let i;
+      if(opts.length){i=el("select");i.multiple=s.type==="array";if(!i.multiple)i.append(Object.assign(el("option","",""),{value:""}));
+        for(const[v,t]of opts){const o=el("option","",t);o.value=v;o.selected=[].concat(s.default??[]).includes(v);i.append(o)}
+        read.push([name,()=>i.multiple?[...i.selectedOptions].map(o=>o.value):i.value])}
+      else{i=el("input");
+        if(s.type==="boolean"){i.type="checkbox";i.checked=!!s.default;read.push([name,()=>i.checked])}
+        else{i.type={number:"number",integer:"number"}[s.type]||{email:"email",uri:"url",date:"date"}[s.format]||"text";
+          if(i.type==="number"){i.step=s.type==="integer"?1:"any";if(s.minimum!=null)i.min=s.minimum;if(s.maximum!=null)i.max=s.maximum}
+          if(s.maxLength)i.maxLength=s.maxLength;i.value=s.default??"";read.push([name,()=>i.value])}}
+      i.required=q.required.includes(name)&&i.type!=="checkbox";l.append(i);form.append(l)}
+    form.append(el("div","muted","Do not give passwords or keys here."));
+    form.onsubmit=e=>{e.preventDefault();answer(Object.fromEntries(read.map(([n,f])=>[n,f()])),"Sent")};
+    b.append(form);button("Send","main",()=>form.requestSubmit());button("Do not answer","",()=>answer(false,"Not answered"));
+  }
   b.append(row);b.scrollIntoView({block:"end"});
 }
 
@@ -222,7 +253,7 @@ function walk(r,deep,start,span,rows){
     else if(e.kind==="step_end")rows.push(row("step",e.name,e.at,e.seconds,[["Output",d.output]],deep,start,span));
     else if(e.kind==="use")rows.push(row("","used "+e.name,e.at,0,[["Amount",amount(d.quantity,d.unit)],["Cost",money(d.cost)]],deep,start,span));
     else if(e.kind==="error")rows.push(row("bad",e.name,e.at,0,[["Error",d.error],["Where",d.trace]],deep,start,span));
-    else if(!["tool_start","step_start"].includes(e.kind)){const names={say:"user added",answer:"permission: "+d.answer,shrink:"shortened context",summary:"summary",retry:"retry"};
+    else if(!["tool_start","step_start"].includes(e.kind)){const names={say:"user added",answer:"permission: "+d.answer,shrink:"shortened context",summary:"summary",retry:"retry",question:"question: "+d.answer};
       rows.push(row("",names[e.kind]||e.kind,e.at,e.seconds,[["Details",d]],deep,start,span))}
   }
 }

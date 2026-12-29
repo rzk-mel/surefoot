@@ -22,12 +22,13 @@ from pathlib import Path
 from typing import Any, cast
 from urllib.parse import parse_qs, urlsplit
 
-from .. import engine, record
+from .. import engine, questions, record
 from ..agent import Agent, Runnable, Stream
 from ..engine import Ask, Event
 from ..errors import SurefootError
 from ..flow import Flow
 from ..load import load
+from ..questions import Answer, Question
 from ..schema import plain
 
 _BODY_LIMIT = 2_000_000
@@ -41,7 +42,7 @@ class Studio:
         self.changed, self.apps, self.problem = 0.0, dict[str, Runnable](), ""
         self.chats: dict[str, list[dict[str, Any]]] = {}
         self.live: dict[str, Stream] = {}
-        self.questions: dict[str, Future[bool | str]] = {}
+        self.questions: dict[str, Future[Any]] = {}
         self.lock = threading.Lock()
 
     def refresh(self) -> None:
@@ -58,18 +59,27 @@ class Studio:
 
     async def ask(self, ask: Ask) -> bool | str:
         """Wait for a click in the browser."""
+        answer = await self._wait(ask.id)
+        return answer if isinstance(answer, str) else bool(answer)
+
+    async def question(self, question: Question) -> Answer:
+        """Wait for a form in the browser."""
+        answer = await self._wait(question.id)
+        return answer if isinstance(answer, dict) or answer is False else None
+
+    async def _wait(self, id: str) -> Any:
         run = engine.current.get()
         if run is None or run.emit is None:  # not started by the page, so nobody sees the question
-            return False
-        answer = self.questions.setdefault(ask.id, Future())
+            return None
+        answer = self.questions.setdefault(id, Future())
         try:
             while not answer.done():
                 if run.halted:  # the user pressed stop or closed the page
-                    return False
+                    return None
                 await asyncio.wait([asyncio.wrap_future(answer)], timeout=0.3)
             return answer.result()
         finally:
-            self.questions.pop(ask.id, None)
+            self.questions.pop(id, None)
 
     def describe(self) -> dict[str, Any]:
         self.refresh()
@@ -94,6 +104,9 @@ def _describe(name: str, app: Runnable) -> dict[str, Any]:
 
 def _event(event: Event) -> dict[str, Any]:
     data = event.data
+    if event.type == "question":
+        data = {**plain(data), "host": data.host, "choices": {n: list(questions.choices(s).items())
+                                                             for n, s in data.fields.items()}}  # fmt: skip
     if event.type == "done":
         data = {"seconds": data.seconds, "cost": data.cost, "stopped": data.stopped, "in": data.usage.input,
                 "out": data.usage.output}  # fmt: skip
@@ -252,7 +265,7 @@ class _Server(ThreadingHTTPServer):
 def make_server(file: Path, port: int = 0) -> tuple[_Server, Studio]:
     """A server that is ready to start. Port 0 picks a free one."""
     studio = Studio(file)
-    engine.asker = studio.ask
+    engine.asker, questions.answerer = studio.ask, studio.question
     handler = type("Handler", (_Handler,), {"studio": studio})
     return _Server(("127.0.0.1", port), handler), studio
 

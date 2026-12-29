@@ -39,8 +39,8 @@ current: contextvars.ContextVar[Run | None] = contextvars.ContextVar("surefoot_r
 class Event:
     """Something that happened during a run.
 
-    ``type`` is ``text``, ``tool_start``, ``tool_end``, ``ask``, ``say``,
-    ``shrink``, ``retry``, ``step_start``, ``step_end`` or ``done``.
+    ``type`` is ``text``, ``tool_start``, ``tool_end``, ``ask``, ``question``,
+    ``say``, ``shrink``, ``retry``, ``step_start``, ``step_end`` or ``done``.
     """
 
     type: str

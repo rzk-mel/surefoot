@@ -19,7 +19,7 @@ from http.server import BaseHTTPRequestHandler
 from typing import Any
 from urllib.parse import urlsplit
 
-from . import engine
+from . import engine, questions
 from .agent import Agent, Runnable
 from .dev.server import _Server
 from .engine import Ask
@@ -35,6 +35,10 @@ _LIMIT = 4_000_000  # bytes of one request
 
 async def _refuse(_: Ask) -> bool | str:
     return "Nobody can be asked here. The owner has to allow this tool with approve= or ask=False."
+
+
+async def _no_answer(_: questions.Question) -> questions.Answer:
+    return None
 
 
 class Server:
@@ -131,7 +135,7 @@ async def _use(app: Runnable | Tool, arguments: dict[str, Any]) -> str:
 
 def serve_stdio(server: Server) -> None:
     """One message per line. Everything the agents print goes to stderr, because stdout belongs to the protocol."""
-    engine.asker = _refuse
+    engine.asker, questions.answerer = _refuse, _no_answer
     source, target = sys.stdin.buffer, os.fdopen(os.dup(sys.stdout.fileno()), "wb")
     sys.stdout.flush()
     os.dup2(sys.stderr.fileno(), sys.stdout.fileno())
@@ -266,7 +270,7 @@ class _Handler(BaseHTTPRequestHandler):
 
 def http_server(server: Server, port: int, token: str = "") -> _Server:
     """Only for this computer. ``token`` is needed in every request, if it is given."""
-    engine.asker = _refuse
+    engine.asker, questions.answerer = _refuse, _no_answer
     handler = type("Handler", (_Handler,), {"mcp": server, "token": token})
     return _Server(("127.0.0.1", port), handler)
 
