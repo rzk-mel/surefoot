@@ -33,8 +33,8 @@ surefoot = "surefoot.cli:main"
 
 [dependency-groups]
 dev = [
-  "cryptography>=42", "keyring>=25", "langchain-core>=1", "mcp>=2.3",
-  "mypy>=1.18", "pydantic>=2.10", "pytest>=9", "pytest-cov>=6", "pyyaml>=6", "ruff>=0.13",
+  "anthropic>=2.20", "cryptography>=42", "keyring>=25", "langchain-core>=1", "mcp>=2.3",
+  "mypy>=1.18", "openai>=3.70", "pydantic>=2.10", "pytest>=9", "pytest-cov>=6", "pyyaml>=6", "ruff>=0.13",
 ]
 
 [tool.hatch.version]

@@ -7,7 +7,7 @@ from collections.abc import AsyncIterator
 from typing import Any
 
 from ..errors import ModelError
-from .base import HttpModel, Message, Reply, Request, Usage, answer_schema, arguments
+from .base import DONE, HttpModel, Message, Reply, Request, Usage, answer_schema, arguments
 
 
 class OpenAI(HttpModel):
@@ -104,6 +104,35 @@ def _cache(details: dict[str, Any] | None, request: Request) -> tuple[int, int, 
     return (read, 0, write) if long else (read, write, 0)
 
 
+def _words(content: Any) -> str:
+    """The text of an answer. Mistral sends a list if there are thoughts in it."""
+    if isinstance(content, list):
+        return "".join(c.get("text") or "" for c in content if isinstance(c, dict) and c.get("type") == "text")
+    return content or ""
+
+
+def _think(thoughts: dict[str, Any], delta: dict[str, Any]) -> None:
+    """Collect the thoughts between tool calls. Models such as DeepSeek and Kimi refuse to go on without them.
+
+    Every provider has its own name for the field and wants it back under the same one.
+    """
+    if details := delta.get("reasoning_details"):  # OpenRouter: a list whose items arrive in pieces
+        kept = thoughts.setdefault("reasoning_details", [])
+        for new in details:
+            same = kept and kept[-1].get("type") == new.get("type") and kept[-1].get("index") == new.get("index")
+            if not same:
+                kept.append(dict(new))
+                continue
+            for name, value in new.items():
+                joined = name in ("text", "summary", "data") and isinstance(kept[-1].get(name), str) and value
+                kept[-1][name] = kept[-1][name] + value if joined else value or kept[-1].get(name)
+        return
+    for name in ("reasoning_content", "reasoning", "reasoning_text"):
+        if isinstance(piece := delta.get(name), str) and piece and "reasoning_details" not in thoughts:
+            thoughts[name] = thoughts.get(name, "") + piece
+            return
+
+
 _NOT_SIGNED = "skip_thought_signature_validator"
 
 
@@ -115,9 +144,22 @@ class OpenAICompatible(HttpModel):
         super().__init__(name, base_url, key)
         self.provider = provider or self.base_url.split("//")[-1].split("/")[0]
         self.name = f"{provider.lower()}/{name}" if provider else name
+        host = self.base_url.split("//")[-1].split("/")[0]
+        self._wants_thoughts = host.endswith(("deepseek.com", "moonshot.ai", "moonshot.cn"))
+        # How to ask for JSON: these servers know no schemas. Others are found out with the first request.
+        self._gemini = host == "generativelanguage.googleapis.com"
+        self._form = "object" if self._wants_thoughts or host.endswith("z.ai") else "schema"
 
     def body(self, request: Request) -> dict[str, Any]:
-        system = [{"role": "system", "content": request.instructions}] if request.instructions else []
+        instructions = request.instructions
+        # Servers such as Ollama force every answer into the schema. The model then cannot call a tool and makes
+        # something up, so with tools the schema is only told in words. The engine checks the answer in any case.
+        form = "words" if request.tools and not self._gemini else self._form
+        if request.schema and form != "schema":
+            schema = json.dumps(answer_schema(request.schema), ensure_ascii=False)
+            ask = f"Give your final answer only as a JSON object that fits this JSON schema:\n{schema}"
+            instructions = f"{instructions}\n\n{ask}".strip()
+        system = [{"role": "system", "content": instructions}] if instructions else []
         body: dict[str, Any] = {
             "model": self.model,
             "stream": True,
@@ -132,9 +174,11 @@ class OpenAICompatible(HttpModel):
                 }
                 for t in request.tools
             ]
-        if request.schema:
-            form = {"name": "answer", "schema": answer_schema(request.schema), "strict": True}
-            body["response_format"] = {"type": "json_schema", "json_schema": form}
+        if request.schema and form == "object":
+            body["response_format"] = {"type": "json_object"}
+        elif request.schema and form == "schema":
+            answer = {"name": "answer", "schema": answer_schema(request.schema), "strict": True}
+            body["response_format"] = {"type": "json_schema", "json_schema": answer}
         return body | request.options
 
     def _message(self, m: Message) -> dict[str, Any]:
@@ -144,8 +188,10 @@ class OpenAICompatible(HttpModel):
             return {"role": "user", "content": m["text"]}
         out: dict[str, Any] = {"role": "assistant", "content": m["text"] or None}
         if m.get("by") == self.name and m.get("raw"):
-            out["tool_calls"] = m["raw"]
-        elif m.get("calls"):
+            raw = m["raw"]
+            out |= raw if isinstance(raw, dict) else {"tool_calls": raw}  # a list in older histories
+            return out
+        if m.get("calls"):
             out["tool_calls"] = [
                 {
                     "id": c["id"],
@@ -154,36 +200,56 @@ class OpenAICompatible(HttpModel):
                 }
                 for c in m["calls"]
             ]
-            if "generativelanguage.googleapis.com" in self.base_url:
+            if self._gemini:
                 # Gemini wants its signature on the first call, and this value where another model made the call.
                 out["tool_calls"][0]["extra_content"] = {"google": {"thought_signature": _NOT_SIGNED}}
+            if self._wants_thoughts:
+                out["reasoning_content"] = ""  # the field must be there, but another model made the call
         return out
 
     async def stream(self, request: Request) -> AsyncIterator[str | Reply]:
         text: list[str] = []
         calls: dict[int, dict[str, Any]] = {}
-        usage, reason = Usage(), ""
-        async for event in self.events("/chat/completions", self.body(request)):
+        thoughts: dict[str, Any] = {}
+        usage, reason, done = Usage(), "", False
+        async for event in self._ask(request):
             if problem := event.get("error"):
+                problem = problem if isinstance(problem, dict) else {"message": problem}
                 raise ModelError(f"{self.provider}: {problem.get('message', problem)}", retry=True)
+            done = done or DONE in event
             if used := event.get("usage"):
                 counts = used.get("prompt_tokens") or 0, used.get("completion_tokens") or 0
                 usage = Usage(*counts, *_cache(used.get("prompt_tokens_details"), request))
             for choice in event.get("choices") or ():
                 delta = choice.get("delta") or {}
-                if piece := delta.get("content"):
+                if piece := _words(delta.get("content")):
                     text.append(piece)
                     yield piece
                 for part in delta.get("tool_calls") or ():
                     self._merge(calls, part)
+                _think(thoughts, delta)
                 reason = choice.get("finish_reason") or reason
-        if not reason:
+        if not reason and not done:
             raise ModelError(f"{self.provider} ended the answer early.", retry=True)
         raw = [calls[i] for i in sorted(calls)]
         made = [
             {"id": c["id"], "name": c["function"]["name"], "args": arguments(c["function"]["arguments"])} for c in raw
         ]
-        yield Reply("".join(text), made, usage, raw, reason == "length")
+        back = {**({"tool_calls": raw} if raw else {}), **(thoughts if raw or self._wants_thoughts else {})}
+        yield Reply("".join(text), made, usage, back or None, reason == "length")
+
+    async def _ask(self, request: Request) -> AsyncIterator[dict[str, Any]]:
+        """Send the request. A server that refuses the way to ask for JSON is asked in a simpler way."""
+        while True:
+            try:
+                async for event in self.events("/chat/completions", self.body(request)):
+                    yield event
+                return
+            except ModelError as error:
+                about_json = any(w in str(error).lower() for w in ("response_format", "json_schema", "json_object"))
+                if not (request.schema and error.status in (400, 422) and about_json and self._form != "words"):
+                    raise
+                self._form = "object" if self._form == "schema" else "words"
 
     @staticmethod
     def _merge(calls: dict[int, dict[str, Any]], part: dict[str, Any]) -> None:

@@ -95,6 +95,9 @@ def _client() -> httpx.AsyncClient:
     return _clients[loop]
 
 
+DONE = "surefoot.done"  # the server said that nothing more comes
+
+
 class HttpModel(Model):
     """A model behind an HTTP API that streams server-sent events."""
 
@@ -131,6 +134,7 @@ class HttpModel(Model):
                     if line.startswith("data:"):
                         data = line[5:].strip()
                         if data == "[DONE]":
+                            yield {DONE: True}
                             return
                         yield json.loads(data)
         except httpx.TransportError as error:
@@ -146,8 +150,9 @@ class HttpModel(Model):
             detail = response.json()
             detail = detail[0] if isinstance(detail, list) else detail
             message = detail["error"]["message"] if isinstance(detail["error"], dict) else detail["error"]
+            slip = isinstance(detail["error"], dict) and detail["error"].get("code") == "tool_use_failed"
         except (ValueError, KeyError, TypeError, IndexError):
-            message = response.text[:300]
+            message, slip = response.text[:300], False
         else:
             if isinstance(detail["error"], dict) and isinstance(more := detail["error"].get("details"), list):
                 # Google puts the time to wait here, for example "7.3s".
@@ -161,7 +166,8 @@ class HttpModel(Model):
             wait = float(asked)
         except ValueError:
             wait = 0
-        retry = status in (408, 409, 429) or status >= 500
+        # Groq checks the calls of the model and refuses wrong ones, but the next try is often right.
+        retry = status in (408, 409, 429) or status >= 500 or slip
         return ModelError(f"{self.provider} answered {status}: {message}{hint}", status=status, retry=retry, wait=wait)
 
 
