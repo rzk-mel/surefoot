@@ -6,4 +6,5 @@ Versions follow [Semantic Versioning](https://semver.org). Before 1.0, minor ver
 
 First version.
 
-- `used()` counts costs that are not tokens, such as seconds, characters and images.
+- `used()` counts costs that are not tokens, such as seconds, characters and images. List prices of common services are built in.
+- `surefoot prices` prints all known prices.

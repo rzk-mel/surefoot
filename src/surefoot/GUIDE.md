@@ -56,13 +56,17 @@ from surefoot import tool, used
 def transcribe(file: str) -> str:
     """Write down what is said in a recording."""
     text, seconds = speech_to_text(file)
-    used("my-speech-model", seconds, "second", price=0.006 / 60)  # dollars for one unit
+    used("gpt-transcribe", seconds, "second")
     return text
 ```
 
 - The amount is part of `result.cost`, `max_cost` and the record. Totals are in `result.usage.units`, here `{"second": 90}`.
-- Leave out `price` to take it from `surefoot.toml`: `[prices."my-speech-model"]` with `minute = 0.006`.
-- Minutes and hours are counted in seconds. Every other unit is free text: `image`, `megapixel`, `character`, `search`.
+- surefoot knows the list prices of common image, video, speech and search services. `surefoot prices` prints the names
+  and units to use, `surefoot prices flux` only some.
+- For anything else, or your own terms: `price=0.03` in dollars for one unit, or `[prices."my-model"]` with
+  `minute = 0.006` in `surefoot.toml`.
+- Minutes and hours are counted in seconds. Image prices often depend on the size, so the unit is for example `2k image`.
+  FLUX bills by `megapixel`: call `used()` once for each image. 1024 x 1024 is one megapixel.
 - With no price at all, the cost of the run is unknown, and a run with `max_cost` stops. Use `price=0` for free things.
 
 ## Ways to run
