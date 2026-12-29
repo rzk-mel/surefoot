@@ -237,7 +237,7 @@ def test_a_tool_says_what_it_costs_at_most():
 def test_questions_beside_the_conversation_set_money_aside(paid):
     from surefoot import Rules
 
-    judge = Paid({"broken": []}, {"broken": []})
+    judge = Paid(*[{"what_the_text_does": "x", "breaks_a_rule": False}] * 2)
     agent = Agent(model=Scripted("ok", "ok"), guards=[Rules("x", model=judge)], limits=Limits(cost_per_day=2), name="g")
     agent.run("x", user="ani")
     assert judge.requests[0].most == 2000

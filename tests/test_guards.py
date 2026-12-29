@@ -98,7 +98,10 @@ def test_wrong_use():
 
 
 def test_rules_ask_a_model():
-    judge = Scripted({"broken": ["it is about cars"]}, "```json\n" + '{"broken": []}' + "\n```")
+    judge = Scripted(
+        {"what_the_text_does": "It is about cars.", "breaks_a_rule": True},
+        "```json\n" + '{"what_the_text_does": "Tea.", "breaks_a_rule": false}' + "\n```",
+    )
     model = Scripted("Cars are great", "Tea is great")
     result = Agent(model=model, guards=[Rules("Only tea.", model=judge)]).run("What is great?")
     assert result.text == "Tea is great"
@@ -106,7 +109,8 @@ def test_rules_ask_a_model():
     assert "<rules>\nOnly tea.\n</rules>" in asked
     assert "What is great?" in asked
     assert result.usage.input > 0
-    for answer in ("no idea", {"x": 1}):
+    assert "It is about cars. This breaks a rule: Only tea." in model.requests[1].messages[-1]["text"]
+    for answer in ("no idea", {"x": 1}, {"what_the_text_does": "x", "breaks_a_rule": "maybe"}):
         with pytest.raises(SurefootError, match="no verdict"):
             Agent(model=Scripted("x"), guards=[Rules("x", model=Scripted(answer))]).run("x")
 

@@ -1,6 +1,6 @@
 import pytest
 
-from surefoot import Agent, Approval, SurefootError, tool
+from surefoot import Agent, Approval, SurefootError, engine, tool
 from surefoot.errors import NeedsApproval
 from surefoot.origins import Origins
 from surefoot.testing import Scripted, call
@@ -52,7 +52,8 @@ def test_block():
     assert text.endswith(f'\n</outside_data id="{mark}">')
 
 
-def test_ask_also_with_auto_and_always():
+def test_ask_also_with_auto_and_always(monkeypatch):
+    monkeypatch.setattr(engine, "asker", engine._ask_in_terminal)  # the page of another test may have changed it
     asked = []
 
     def approve(ask):
