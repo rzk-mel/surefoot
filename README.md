@@ -65,6 +65,9 @@ surefoot dev
 | Look at photos and PDFs | `agent.run("What does it say?", files=["receipt.jpg"])` |
 | Make pictures | `Agent(tools=[image_tool("gemini-3.1-flash-image", limit=4)])` |
 | Answers that name their sources, checked | `Agent(tools=[docs], require_sources=True)` and `result.sources` |
+| To hide private data from the model provider | `Agent(mask=True)` |
+| Limits for each user | `Agent(limits=Limits(cost_per_day=1, runs_per_minute=5))` |
+| To stop everything at once | `surefoot stop` |
 | Several agents that work together | `Agent(tools=[other_agent])` |
 | Tests without a model | `surefoot.testing.Scripted` |
 | Different settings on your laptop and in production | `surefoot.toml` |
@@ -101,6 +104,9 @@ approve = Approval(
 the login of Google, Microsoft and others.
 
 A tool with `@tool(undo=...)` can be taken back with `result.undo()`, or later with `surefoot undo app.py`.
+
+`surefoot audit` shows who asked, approved, did or undid what, and notices when somebody has changed that log. With a secret
+in `SUREFOOT_SECRET`, nobody who can only write to the folder can forge a key, an approval or a line of the log.
 
 Tools from outside always ask, until you name them:
 
@@ -206,6 +212,8 @@ none of these.
 - `surefoot clear --older-than 30` deletes old runs.
 - `surefoot dev` only listens on your own computer.
 - Logins to MCP servers are encrypted. The key lies in the keychain of your system, or comes from a password that you set.
+- `Agent(mask=True)` replaces e-mail addresses, phone, card and identity numbers and API keys before a text goes to the
+  provider. Your tools and users get the real ones.
 - Nothing is sent anywhere except to the model you choose and the tools you add.
 
 ## Limits of this version
@@ -216,12 +224,14 @@ none of these.
   never zero. Set a price yourself under `[prices."model-name"]` in `surefoot.toml`.
 - The same goes for images, video, sound and searches: `surefoot prices` shows what is known, checked on the same day.
 - Tools run in your process with your rights. There is no sandbox yet.
+- `mask` goes by patterns, so it does not recognize names of people or street addresses.
+- `CompanyLogin` is checked with real logins of GitHub and the real keys of Google and Microsoft, but nobody has logged in with
+  an account of Google or Microsoft in a test yet.
 - No sound yet. Making pictures was tested with recorded answers of Gemini and OpenAI, and with an imitation of FLUX.
 - MCP: tools only, no resources or prompts.
 - Local models often have a small context. Set `context_limit` to match yours.
 
-Planned next: masking of private data, limits for each user, a server, evaluation, and
-generated documentation.
+Planned next: checks of answers, a sandbox, a server, evaluation, and generated documentation.
 
 ## Contributing
 

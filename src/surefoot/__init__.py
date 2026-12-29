@@ -26,6 +26,8 @@ if TYPE_CHECKING:
     from .knowledge import Knowledge as Knowledge
     from .knowledge import Passage as Passage
     from .langchain import from_langchain as from_langchain
+    from .limits import Limits as Limits
+    from .mask import Mask as Mask
     from .mcp import MCP as MCP
     from .memory import Memory as Memory
     from .models import OpenAICompatible as OpenAICompatible
@@ -51,7 +53,9 @@ _HOME = {
     "Flow": "flow",
     "Keys": "identity",
     "Knowledge": "knowledge",
+    "Limits": "limits",
     "MCP": "mcp",
+    "Mask": "mask",
     "Memory": "memory",
     "NoSources": "sources",
     "OpenAICompatible": "models",

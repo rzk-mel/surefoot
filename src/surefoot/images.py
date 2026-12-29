@@ -259,6 +259,10 @@ class _ImageTool(Tool):
     async def _make(
         self, prompt: str, shape: str, size: str, quality: str, source: File | None, run: engine.Run | None
     ) -> bytes:
+        if run and run.masking:
+            if source and not run.masking.mask.files:
+                raise SurefootError("Private data in pictures cannot be hidden. Mask(files=True) allows to send them.")
+            prompt = run.masking.hide(prompt)
         for turn, model in enumerate(self.models, 1):
             try:
                 return await model.make(prompt, shape, size, quality, source)

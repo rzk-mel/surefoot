@@ -22,12 +22,15 @@ from .auto import hand_over_tool
 from .context import Gauge, shrink, size
 from .errors import BadValue, LimitReached, ModelError, NeedsApproval, SurefootError
 from .files import PDF, File, Handed, handed, light, pack, smaller, unpack
+from .limits import Limits
 from .loop import check_outside, submit
+from .mask import RULE, Masking, Restorer
 from .models import Message, Model, Reply, Request, Usage, bill
 from .record import Recorder, new_id, recorder, run_row
 from .schema import convert, schema_of, to_text
 from .settings import settings
 from .sources import RULES, NoSources, Source, SourceList, clean, judge, packed
+from .switch import LOOK, Stopped, stopped
 from .tools import Tool
 
 if TYPE_CHECKING:
@@ -132,6 +135,8 @@ class Run:
         self.input, self.shown_output = given, None
         self.root: str = parent.root if parent else self.id
         self.known: dict[str, Tool] = {}  # tools with undo= that were used
+        self.masking: Masking | None = parent.masking if parent else None  # agents inside hide the same data
+        self.limits: Limits | None = None
         self.sources: SourceList | None = None  # set if every answer has to name its sources
         self.started = time.time()
         self.ended: float | None = None
@@ -173,13 +178,52 @@ class Run:
     def halted(self) -> bool:
         return self.stopping or (self.above is not None and self.above.halted)
 
+    async def enter(self) -> None:
+        """Whether this run may begin: nobody has stopped it, and the user has something left."""
+        if why := stopped(self.name):
+            raise Stopped(f"{self.name or self.kind} does not run, because {why}. `surefoot start` lets it go on.")
+        if self.limits:
+            await asyncio.to_thread(self.limits.begin, self.id, self.user, self.name)
+
+    async def watch(self) -> None:
+        """End the run when somebody uses `surefoot stop` while it waits for something."""
+        while not self.stopping:
+            await asyncio.sleep(LOOK)
+            if why := stopped(self.name):
+                self.note("stop", data={"reason": why}, line=f"  {why}")
+                self.stop()
+
+    def spent(self) -> float | None:
+        """What it has cost so far, with the runs inside it that are not over yet."""
+        parts = [self.cost, *(r.spent() for r in list(self.inside))]
+        return None if None in parts else sum(p for p in parts if p is not None)
+
+    async def count(self, go_on: bool = True) -> None:
+        """Tell the limits of this run and of those around it what was used."""
+        run: Run | None = self
+        while run:
+            if run.limits:
+                await asyncio.to_thread(run.limits.spend, run.id, run.user, run.spent(), run.name, go_on)
+            run = run.above
+
+    async def leave(self) -> None:
+        """Count the last costs, also if the run was cancelled or has failed."""
+        try:
+            await asyncio.shield(self.count(False))
+        except (OSError, sqlite3.Error) as error:
+            self.note("error", "limits", {"error": f"the costs could not be counted: {error}"})
+
     # -- recording ---------------------------------------------------------
 
     def tell(self, kind: str, text: str = "", name: str = "", data: Any = None) -> None:
+        if self.masking:
+            text = self.masking.show(text)
         if self.emit:
             self.emit(Event(kind, text, name, data, self.id))
 
     def note(self, kind: str, name: str = "", data: Any = None, seconds: float = 0, line: str = "") -> None:
+        if self.masking:
+            line, data = self.masking.hide(line), self.masking.data(data)
         if line:
             self.log.append(line)
         if self.recorder:
@@ -188,16 +232,20 @@ class Run:
 
     def keep(self, files: Iterable[File]) -> None:
         """Store files next to the record."""
-        if self.recorder and self.full:
+        if self.recorder and self.full and (self.masking is None or self.masking.mask.files):
             for file in files:
                 self.recorder.queue.put(("file", (file.key, file.data)))
 
     def begin(self) -> None:
         self.loop = asyncio.get_running_loop()
+        if self.masking:
+            self.input = self.masking.data(self.input)
         if self.recorder:
             self.recorder.queue.put(run_row(self))
 
     def end(self, status: str, output: Any = None, error: str = "") -> None:
+        if self.masking:
+            output, error = self.masking.data(output), self.masking.hide(error)
         self.status, self.shown_output, self.error, self.ended = status, output, error, time.time()
         if self.above:
             with self.above.lock:
@@ -270,7 +318,9 @@ async def run_agent(agent: Agent, given: Message, history: list[Message], run: R
     token = current.set(run)
     run.begin()
     started = time.perf_counter()
+    watch = asyncio.ensure_future(run.watch())
     try:
+        await run.enter()
         await agent.load()
         result = await _Loop(agent, run).go(given, history)
         run.end("stopped" if result.stopped else "done", result.output)
@@ -282,7 +332,13 @@ async def run_agent(agent: Agent, given: Message, history: list[Message], run: R
         run.end("failed", error=f"{type(error).__name__}: {error}")
         raise
     finally:
+        watch.cancel()
         current.reset(token)
+        await run.leave()
+    if run.masking:
+        show = run.masking.show
+        result.text, result.output = show(result.text), run.masking.each(result.output, show)
+        result.messages = [run.masking.real(m) for m in result.messages]
     result.usage, result.cost, result.saved, result.files = run.usage, run.cost, run.saved, run.files
     result.tools = run.known.get
     result.seconds = time.perf_counter() - started
@@ -324,12 +380,13 @@ class _Loop:
 
     async def go(self, given: Message, history: list[Message]) -> Result:
         agent, run = self.agent, self.run
-        messages = run.messages = [*history, given]
+        mask = run.masking
+        messages = run.messages = [*map(mask.hidden, history), mask.hidden(given)] if mask else [*history, given]
         run.keep(unpack(f) for f in given.get("files", ()))
+        own = len(self.instructions)
         if agent.memory:
             notes = await agent.memory.recall(given["text"], run.user)
             self.instructions += notes
-            self.fixed += len(notes)
         if agent.auto:
             hard, why = await agent.auto.is_hard(given["text"])
             if hard:
@@ -338,9 +395,13 @@ class _Loop:
         if agent.require_sources:
             run.sources = SourceList(history)
             self.instructions += RULES
-            self.fixed += len(RULES)
+        if mask:
+            self.instructions = mask.hide(self.instructions) + RULE
+        self.fixed += len(self.instructions) - own
         mistakes = 0
-        for _ in range(agent.max_steps):
+        for turn in range(agent.max_steps):
+            if turn:
+                await run.count()
             self._hear(messages)
             if run.halted:
                 return self._stopped(messages)
@@ -406,7 +467,8 @@ class _Loop:
     def _hear(self, messages: list[Message]) -> None:
         while self.run.inbox:
             text = self.run.inbox.popleft()
-            messages.append({"role": "user", "text": text})
+            hidden = self.run.masking.hide(text) if self.run.masking else text
+            messages.append({"role": "user", "text": hidden})
             self.run.note("say", data={"text": text}, line=f"  user added: {text[:80]}")
             self.run.tell("say", text)
 
@@ -424,6 +486,8 @@ class _Loop:
             value = json.loads(text)
         except ValueError as error:
             raise BadValue(f"it is not JSON ({error})") from None
+        if self.run.masking:
+            value = self.run.masking.each(value, self.run.masking.show)
         if self.wrap:
             if not isinstance(value, dict) or "value" not in value:
                 raise BadValue('it needs the form {"value": ...}')
@@ -495,15 +559,21 @@ class _Loop:
     async def _listen(
         self, model: Model, request: Request, pieces: list[str], started: float, first: list[float]
     ) -> Reply:
+        restorer = Restorer(self.run.masking) if self.run.masking else None
+
+        def show(text: str) -> None:
+            # An answer that has to name its sources is only shown after it was checked.
+            if text and self.run.emit and self.run.sources is None:
+                self.run.emit(Event("text", text, run=self.run.id))
+
         async for item in model.stream(request):
             if isinstance(item, Reply):
+                show(restorer.end() if restorer else "")
                 return item
             if not first:
                 first.append(time.perf_counter() - started)
             pieces.append(item)
-            # An answer that has to name its sources is only shown after it was checked.
-            if self.run.emit and self.run.sources is None:
-                self.run.emit(Event("text", item, run=self.run.id))
+            show(restorer.add(item) if restorer else item)
         raise ModelError(f"{model.name} gave no complete answer.", retry=True)
 
     def _account(self, model: Model, messages: list[Message], reply: Reply, seconds: float, first: list[float]) -> None:
@@ -567,6 +637,9 @@ class _Loop:
 
     async def _use(self, call: dict[str, Any]) -> Message:
         run, name, args = self.run, call["name"], call["args"]
+        mask = run.masking
+        if mask:
+            args = mask.each(args, mask.show)
         started = time.perf_counter()
         ok, value, text = False, None, ""
         got: Handed | None = None
@@ -577,6 +650,8 @@ class _Loop:
         try:
             if run.halted:
                 raise _Refused("The user stopped the run before this tool started.")
+            if why := stopped(self.agent.name, name):
+                raise _Refused(f"This tool must not run now, because {why}.")
             tool = self.help if self.help and name == self.help.name else self.agent.tools.get(name)
             if tool is None:
                 raise BadValue(f"there is no tool {name!r}; available: {', '.join(self.agent.tools) or 'none'}")
@@ -609,6 +684,9 @@ class _Loop:
                     self.step_up("two tool calls were wrong")
             else:
                 run.note("error", name, {"error": text, "trace": traceback.format_exc()})
+        real = text
+        if mask:
+            text = mask.hide(text)  # before it is cut, because half a number cannot be recognized
         if len(text) > RESULT_LIMIT:
             text = f"{text[:RESULT_LIMIT]}\n[cut: {len(text) - RESULT_LIMIT} more characters]"
         seconds = time.perf_counter() - started
@@ -618,10 +696,18 @@ class _Loop:
         run.keep(files)
         kept = {"files": [{"name": f.name, "type": f.type, "key": f.key} for f in files]} if files else {}
         run.note("tool_end", name, {"id": call["id"], "result": text, "ok": ok, **kept}, seconds, line)
-        run.tell("tool_end", text, name, {"ok": ok, "value": value, "seconds": seconds, "action": action})
+        run.tell(
+            "tool_end",
+            text if mask is None else real[:RESULT_LIMIT],
+            name,
+            {"ok": ok, "value": value, "seconds": seconds, "action": action},
+        )
         message = {"role": "tool", "id": call["id"], "name": name, "text": text, "error": not ok}
         if got and got.look and (shown := [pack(smaller(f)) for f in files if f.is_image or f.type == PDF]):
-            message["files"] = shown
+            if mask and not mask.mask.files:
+                message["text"] = text + mask.no_files(f["name"] for f in shown)
+            else:
+                message["files"] = shown
         if named:
             message["sources"] = packed(named)
         return message
