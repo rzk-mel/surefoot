@@ -102,6 +102,7 @@ const get=async p=>{const r=await fetch(p,{headers});const d=await r.json();if(!
 const post=(p,b)=>fetch(p,{method:"POST",headers,body:JSON.stringify(b)});
 const secs=s=>s==null?"":s<1?Math.round(s*1000)+" ms":s.toFixed(s<10?2:1)+" s";
 const money=c=>c==null?"unknown":"$"+(c<.01?c.toFixed(5):c.toFixed(3));
+const amount=(q,u)=>`${+q.toFixed(4)} x ${u}`;
 const cache=x=>(x.tokens_cached?`, ${x.tokens_cached} read from cache`:"")+(x.tokens_written?`, ${x.tokens_written} written to cache`:"");
 const show=v=>typeof v==="string"?v:JSON.stringify(v,null,2);
 const app=()=>apps.find(a=>a.name===$("app").value);
@@ -198,6 +199,7 @@ async function select(id){
   const fact=(k,v)=>{const d=el("div");d.append(el("span","",k+" "),v);facts.append(d)};
   fact("Time",secs(end-r.started));fact("Cost",money(r.cost));if(Math.abs(r.saved||0)>=.00001)fact(r.saved>0?"Cache saved":"Cache cost extra",money(Math.abs(r.saved)));
   fact("Tokens",r.tokens_in+" in, "+r.tokens_out+" out"+cache(r));
+  const units=Object.entries(r.units||{});if(units.length)fact("Also used",units.map(([u,q])=>amount(q,u)).join(", "));
   if(r.env!=="default")fact("Environment",r.env);
   const out=[facts];if(r.error)out.push(Object.assign(el("div","problem",r.error),{style:"margin:12px 16px"}));
   const span=Math.max(end-r.started,.001),rows=[];walk(r,0,r.started,span,rows);
@@ -218,6 +220,7 @@ function walk(r,deep,start,span,rows){
       rows.push(row("tool"+(d.ok===false?" bad":""),e.name,e.at,e.seconds,[["Arguments",s?.data.args],["Result",d.result]],deep,start,span))}
     else if(e.kind==="tool_start"&&!finished.has(d.id))rows.push(row("tool bad",e.name+" (not finished)",e.at,0,[["Arguments",d.args]],deep,start,span));
     else if(e.kind==="step_end")rows.push(row("step",e.name,e.at,e.seconds,[["Output",d.output]],deep,start,span));
+    else if(e.kind==="use")rows.push(row("","used "+e.name,e.at,0,[["Amount",amount(d.quantity,d.unit)],["Cost",money(d.cost)]],deep,start,span));
     else if(e.kind==="error")rows.push(row("bad",e.name,e.at,0,[["Error",d.error],["Where",d.trace]],deep,start,span));
     else if(!["tool_start","step_start"].includes(e.kind)){const names={say:"user added",answer:"permission: "+d.answer,shrink:"shortened context",summary:"summary",retry:"retry"};
       rows.push(row("",names[e.kind]||e.kind,e.at,e.seconds,[["Details",d]],deep,start,span))}

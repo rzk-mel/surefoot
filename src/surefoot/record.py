@@ -26,14 +26,14 @@ _TABLES = """
 create table if not exists runs (
   id text primary key, parent text, kind text, name text, env text, model text, status text, started real, ended real,
   input text, output text, tokens_in integer, tokens_out integer, tokens_cached integer, cost real, error text,
-  tokens_written integer, saved real);
+  tokens_written integer, saved real, units text);
 create table if not exists events (
   id integer primary key, run text, at real, seconds real, kind text, name text, data text);
 create index if not exists events_run on events (run);
 create index if not exists runs_parent on runs (parent, started);
 """
 Item = tuple[str, tuple[Any, ...]]
-_RUN_COLUMNS = 18
+_RUN_COLUMNS = 19
 _INSERT_RUN = f"insert or replace into runs values ({','.join('?' * _RUN_COLUMNS)})"  # noqa: S608
 _INSERT_EVENT = "insert into events (run, at, seconds, kind, name, data) values (?,?,?,?,?,?)"
 _listeners: list[Callable[[dict[str, Any]], None]] = []
@@ -76,7 +76,7 @@ class Recorder:
         db.execute("pragma synchronous=normal")
         db.executescript(_TABLES)
         have = {row[1] for row in db.execute("pragma table_info(runs)")}
-        for name, kind in (("tokens_written", "integer"), ("saved", "real")):  # added after the first version
+        for name, kind in (("tokens_written", "integer"), ("saved", "real"), ("units", "text")):  # added later
             if name not in have:
                 db.execute(f"alter table runs add column {name} {kind}")
         return db
@@ -168,6 +168,12 @@ def connect() -> sqlite3.Connection | None:
     return db
 
 
+def _run(row: sqlite3.Row) -> dict[str, Any]:
+    made = dict(row)
+    made["units"] = json.loads(made.get("units") or "{}")
+    return made
+
+
 def list_runs(limit: int = 50, before: str = "", search: str = "", parent: str = "") -> list[dict[str, Any]]:
     """Newest first. Only top-level runs, unless a parent is given."""
     db = connect()
@@ -179,7 +185,7 @@ def list_runs(limit: int = 50, before: str = "", search: str = "", parent: str =
         query += " and (instr(lower(input), ?) or instr(lower(output), ?) or instr(lower(name), ?))"
         values += [search.lower()] * 3
     try:
-        return [dict(r) for r in db.execute(f"{query} order by id desc limit ?", [*values, limit])]
+        return [_run(r) for r in db.execute(f"{query} order by id desc limit ?", [*values, limit])]
     finally:
         db.close()
 
@@ -191,7 +197,7 @@ def get_run(run_id: str) -> dict[str, Any] | None:
         return None
     try:
         rows = db.execute("select * from runs where substr(id, 1, ?) = ? limit 2", (len(run_id), run_id)).fetchall()
-        return _tree(db, dict(rows[0])) if len(rows) == 1 else None
+        return _tree(db, _run(rows[0])) if len(rows) == 1 else None
     finally:
         db.close()
 
@@ -200,7 +206,7 @@ def _tree(db: sqlite3.Connection, run: dict[str, Any]) -> dict[str, Any]:
     events = db.execute("select * from events where run = ? order by id", (run["id"],))
     run["events"] = [{**dict(e), "data": json.loads(e["data"])} for e in events]
     children = db.execute("select * from runs where parent = ? order by id", (run["id"],)).fetchall()
-    run["runs"] = [_tree(db, dict(c)) for c in children]
+    run["runs"] = [_tree(db, _run(c)) for c in children]
     return run
 
 
@@ -229,5 +235,5 @@ def run_row(run: Any) -> Item:
     return "run", (
         run.id, run.parent, run.kind, run.name, environment(), run.model_name, run.status, run.started, run.ended,
         run.input if keep else None, run.shown_output if keep else None, u.input, u.output, u.cached,
-        run.cost, run.error, u.cache_write + u.cache_write_long, run.saved,
+        run.cost, run.error, u.cache_write + u.cache_write_long, run.saved, json.dumps(u.units) if u.units else None,
     )  # fmt: skip

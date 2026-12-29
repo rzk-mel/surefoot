@@ -5,3 +5,5 @@ Versions follow [Semantic Versioning](https://semver.org). Before 1.0, minor ver
 ## 0.1.0 - unreleased
 
 First version.
+
+- `used()` counts costs that are not tokens, such as seconds, characters and images.

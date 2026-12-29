@@ -19,6 +19,7 @@ if TYPE_CHECKING:
     from .flow import Flow as Flow
     from .models import OpenAICompatible as OpenAICompatible
     from .tools import tool as tool
+    from .units import used as used
 
 # Loaded on first use, so that `import surefoot` stays fast.
 _HOME = {
@@ -33,6 +34,7 @@ _HOME = {
     "Flow": "flow",
     "OpenAICompatible": "models",
     "tool": "tools",
+    "used": "units",
 }
 __all__ = [*_HOME, "__version__"]
 

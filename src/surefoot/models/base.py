@@ -27,13 +27,14 @@ Message = dict[str, Any]
 
 @dataclass(slots=True)
 class Usage:
-    """Tokens. ``input`` includes tokens read from the cache and written to it."""
+    """Mostly tokens. ``input`` includes tokens read from the cache and written to it."""
 
     input: int = 0
     output: int = 0
     cached: int = 0
     cache_write: int = 0
     cache_write_long: int = 0  # written for the longer, more expensive time
+    units: dict[str, float] = field(default_factory=dict)  # everything else, such as {"image": 2}; see used()
 
     def add(self, other: Usage) -> None:
         self.input += other.input
@@ -41,6 +42,8 @@ class Usage:
         self.cached += other.cached
         self.cache_write += other.cache_write
         self.cache_write_long += other.cache_write_long
+        for unit, quantity in other.units.items():
+            self.units[unit] = self.units.get(unit, 0) + quantity
 
 
 @dataclass(slots=True)

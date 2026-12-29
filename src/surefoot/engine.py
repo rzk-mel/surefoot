@@ -8,6 +8,7 @@ import inspect
 import json
 import random
 import sys
+import threading
 import time
 import traceback
 from collections import deque
@@ -102,6 +103,7 @@ class Run:
         self.ended: float | None = None
         self.status, self.error = "running", ""
         self.usage = Usage()
+        self.lock = threading.Lock()  # tools count what they use from their own threads
         self.cost: float | None = 0.0
         self.saved: float | None = 0.0
         self.inbox: deque[str] = deque()
@@ -155,15 +157,31 @@ class Run:
     def end(self, status: str, output: Any = None, error: str = "") -> None:
         self.status, self.shown_output, self.error, self.ended = status, output, error, time.time()
         if self.above:
-            self.above.usage.add(self.usage)
+            with self.above.lock:
+                self.above.usage.add(self.usage)
             self.above.charge(self.cost, self.saved)
             self.above.inside.remove(self)
         if self.recorder:
             self.recorder.queue.put(run_row(self))
 
     def charge(self, amount: float | None, saved: float | None) -> None:
-        self.cost = None if amount is None or self.cost is None else self.cost + amount
-        self.saved = None if saved is None or self.saved is None else self.saved + saved
+        with self.lock:
+            self.cost = None if amount is None or self.cost is None else self.cost + amount
+            self.saved = None if saved is None or self.saved is None else self.saved + saved
+
+    def use(self, what: str, quantity: float, unit: str, price: float | None) -> None:
+        """Count something that is not a token. ``price`` is for one unit, None if it is not known."""
+        cost = None if price is None else quantity * price
+        with self.lock:
+            self.usage.add(Usage(units={unit: quantity}))
+        self.charge(cost, 0)
+        shown = "cost unknown" if cost is None else f"${cost:.4f}"
+        data = {"unit": unit, "quantity": quantity, "price": price, "cost": cost}
+        self.note("use", what, data, line=f"           used {what}: {amounts({unit: quantity})}, {shown}")
+
+
+def amounts(units: dict[str, float]) -> str:
+    return ", ".join(f"{q:,.10g} x {unit}" for unit, q in units.items())
 
 
 # Safe to keep when record = "metadata".
@@ -180,6 +198,9 @@ _HARMLESS = frozenset(
         "ok",
         "answer",
         "action",
+        "unit",
+        "quantity",
+        "price",
     )
 )
 
@@ -427,7 +448,11 @@ class _Loop:
 
     def _within_budget(self) -> None:
         limit = self.agent.max_cost
-        if limit is not None and self.run.cost is not None and self.run.cost > limit:
+        if limit is None:
+            return
+        if self.run.cost is None:  # every model was checked at the start, so this came from a tool
+            raise LimitReached("max_cost needs every price, but a tool used something without one. See run.trace().")
+        if self.run.cost > limit:
             raise LimitReached(f"The run has cost ${self.run.cost:.4f}, more than max_cost=${limit:.4f}.")
 
     # -- tools -------------------------------------------------------------
