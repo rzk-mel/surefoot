@@ -53,6 +53,9 @@ surefoot dev
 | A conversation | `agent.chat()` |
 | Thousands of inputs | `agent.bulk("in.csv", prompt="Classify: {text}", save="out.jsonl")` |
 | Costs of images, sound or searches in the total | `used("flux-2-pro", 1, "megapixel")` inside a tool |
+| Tools of an MCP server | `Agent(tools=[MCP("https://...")])`, or `MCP("npx -y some-server")` |
+| Tools from a web API or from LangChain | `from_openapi("api.yaml")`, `from_langchain(tool)` |
+| Your agent inside Claude Code or another program | `surefoot serve app.py --mcp` |
 | Your own order of steps, with branches and loops | `Flow()` |
 | Several agents that work together | `Agent(tools=[other_agent])` |
 | Tests without a model | `surefoot.testing.Scripted` |
@@ -74,6 +77,17 @@ def refund(order: str, amount: int) -> str:
 
 Agent(tools=[refund], approve=lambda ask: ask.arguments["amount"] < 50)  # or decide in code
 ```
+
+Tools from outside always ask, until you name them:
+
+```python
+from surefoot import MCP
+
+files = MCP("npx -y @modelcontextprotocol/server-filesystem ./docs", read=["read_text_file"])
+```
+
+`surefoot lock` remembers what outside tools look like. If a server changes one later, surefoot refuses it until you have
+looked at the difference. A started server does not get your environment variables, so it cannot read your other keys.
 
 ## Flows
 
@@ -131,9 +145,10 @@ none of these.
 - The same goes for images, video, sound and searches: `surefoot prices` shows what is known, checked on the same day.
 - Tools run in your process with your rights. There is no sandbox yet.
 - Text only: no images, sound or files.
+- MCP: tools only. Servers that need a login in the browser (OAuth), or that ask questions back, do not work yet.
 - Local models often have a small context. Set `context_limit` to match yours.
 
-Planned next: MCP and OpenAPI tools, documents and search with reranking, approvals for teams, a server, evaluation, and
+Planned next: documents and search with reranking, approvals for teams, a server, evaluation, and
 generated documentation.
 
 ## Contributing

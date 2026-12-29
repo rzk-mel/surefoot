@@ -81,6 +81,16 @@ def test_the_page_describes_the_file(page, project):
     assert "ZeroDivisionError" in page.chat("asks", "x")[0]["text"]
 
 
+def test_outside_tools_are_shown_before_they_are_fetched(page, project):
+    time.sleep(0.02)
+    (project / "app.py").write_text(
+        "from surefoot import MCP, Agent\nfrom surefoot.testing import Scripted\n"
+        "a = Agent(model=Scripted('x'), tools=[MCP('no-such-program', name='files')])\n"
+    )
+    tools = page.get("/api/apps")["apps"][0]["tools"]
+    assert [(t["name"], t["ask"]) for t in tools] == [("files", True)]
+
+
 def test_other_websites_get_nothing(page):
     assert page.ask("GET", "/api/runs", **{"X-Surefoot": "guess"}).status == 403
     assert page.ask("POST", "/api/chat", {}, **{"X-Surefoot": ""}).status == 403

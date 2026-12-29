@@ -12,6 +12,7 @@ from .errors import SurefootError
 from .loop import check_outside, submit
 from .models import Message, Model, bill, find
 from .models.base import Usage
+from .outside import Source
 from .schema import schema_of
 from .settings import settings
 from .tools import Tool, as_tools
@@ -57,7 +58,7 @@ class Agent(Runnable):
     Args:
         instructions: What the agent is and how it should behave. A function is called at the start of each run.
         model: A name such as ``claude-sonnet-5-6`` or ``ollama/qwen3``, or a list to fall back on.
-        tools: Functions, tools or other agents.
+        tools: Functions, tools, other agents, or sources of tools such as ``MCP(...)``.
         output: The type of the answer. Text by default.
         approve: ``"ask"`` asks in the terminal before a tool changes something, ``"auto"`` never asks, and a
             function decides itself. It returns True, False, ``"always"``, or a text with the reason for no.
@@ -89,7 +90,10 @@ class Agent(Runnable):
         self.models = [find(m) for m in (chosen if isinstance(chosen, list) else [chosen])]
         self.instructions, self.output = instructions, output
         self.name, self.description = name, description
-        self.tools: dict[str, Tool] = as_tools(tools)
+        given = list(tools)
+        self.sources = [t for t in given if isinstance(t, Source)]  # their tools are added by load()
+        self.tools: dict[str, Tool] = as_tools(t for t in given if not isinstance(t, Source))
+        self._own, self._loaded = list(self.tools.values()), not self.sources
         if approve not in ("ask", "auto") and not callable(approve):
             raise SurefootError('approve must be "ask", "auto" or a function.')
         self.approve = approve
@@ -106,6 +110,13 @@ class Agent(Runnable):
                         f"max_cost needs the price of {m.name}. Add it to surefoot.toml in dollars per million tokens: "
                         f'[prices."{m.name}"] input = ... output = ...'
                     )
+
+    async def load(self) -> None:
+        """Get the tools of all sources. A run does this by itself the first time."""
+        if not self._loaded:
+            found = await asyncio.gather(*(s.tools() for s in self.sources))
+            self.tools = as_tools([*self._own, *(t for tools in found for t in tools)])
+            self._loaded = True
 
     def __repr__(self) -> str:
         return f"Agent({self.name or 'unnamed'}, model={self.models[0].name}, tools={list(self.tools)})"
@@ -128,7 +139,7 @@ class Agent(Runnable):
     def copy(self, **changes: Any) -> Agent:
         """The same agent with some settings changed."""
         now: dict[str, Any] = {
-            "instructions": self.instructions, "model": self.models, "tools": self.tools.values(),
+            "instructions": self.instructions, "model": self.models, "tools": [*self._own, *self.sources],
             "output": self.output, "name": self.name, "description": self.description,
             "approve": self.approve, "max_steps": self.max_steps,
             "max_cost": self.max_cost, "context_limit": self.context_limit, "options": self.options,

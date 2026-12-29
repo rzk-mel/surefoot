@@ -11,7 +11,7 @@ from .models.base import Model, Reply, Request, Usage
 from .schema import to_text
 
 
-def call(name: str, **arguments: Any) -> dict[str, Any]:
+def call(name: str, /, **arguments: Any) -> dict[str, Any]:
     """Let the scripted model call a tool."""
     return {"name": name, "args": arguments}
 

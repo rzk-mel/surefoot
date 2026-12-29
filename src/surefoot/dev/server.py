@@ -79,9 +79,12 @@ class Studio:
 
 def _describe(name: str, app: Runnable) -> dict[str, Any]:
     if isinstance(app, Agent):
-        tools = [
+        tools: list[dict[str, Any]] = [
             {"name": t.name, "description": t.description, "effect": t.effect, "ask": t.ask} for t in app.tools.values()
         ]
+        if not app._loaded:
+            about = "Its tools are fetched with the first message."
+            tools += [{"name": s.label, "description": about, "effect": None, "ask": True} for s in app.sources]
         text = app.instructions() if callable(app.instructions) else app.instructions
         models = [m.name for m in app.models]
         return {"name": name, "kind": "agent", "models": models, "instructions": text, "tools": tools}

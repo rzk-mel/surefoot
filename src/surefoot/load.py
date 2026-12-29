@@ -8,6 +8,7 @@ from pathlib import Path
 
 from .agent import Runnable
 from .errors import SurefootError
+from .tools import Tool
 
 
 def load(file: Path) -> dict[str, Runnable]:
@@ -26,7 +27,8 @@ def load(file: Path) -> dict[str, Runnable]:
         raise SurefootError(f"{file} is not a Python file.")
     module = importlib.util.module_from_spec(spec)
     sys.modules["surefoot_app"] = module
-    spec.loader.exec_module(module)
+    # Not through the loader: its cache misses a change of equal length within one second.
+    exec(compile(file.read_bytes(), str(file), "exec"), module.__dict__)  # noqa: S102
     found: dict[str, Runnable] = {}
     for variable, value in vars(module).items():
         if isinstance(value, Runnable) and value not in found.values():
@@ -35,3 +37,8 @@ def load(file: Path) -> dict[str, Runnable]:
     if not found:
         raise SurefootError(f"{file} has no agent or flow. Add one at the top level: assistant = Agent(...)")
     return found
+
+
+def load_tools() -> list[Tool]:
+    """The tools that the file read by load() defines."""
+    return [v for v in vars(sys.modules["surefoot_app"]).values() if isinstance(v, Tool)]

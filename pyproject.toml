@@ -20,6 +20,9 @@ classifiers = [
 dependencies = ["httpx>=0.28"]
 dynamic = ["version"]
 
+[project.optional-dependencies]
+yaml = ["pyyaml>=6"]
+
 [project.urls]
 Repository = "https://github.com/rzk-mel/surefoot"
 Changelog = "https://github.com/rzk-mel/surefoot/blob/main/CHANGELOG.md"
@@ -28,7 +31,9 @@ Changelog = "https://github.com/rzk-mel/surefoot/blob/main/CHANGELOG.md"
 surefoot = "surefoot.cli:main"
 
 [dependency-groups]
-dev = ["mypy>=1.18", "pytest>=9", "pytest-cov>=6", "pydantic>=2.10", "ruff>=0.13"]
+dev = [
+  "langchain-core>=1", "mcp>=2.3", "mypy>=1.18", "pydantic>=2.10", "pytest>=9", "pytest-cov>=6", "pyyaml>=6", "ruff>=0.13",
+]
 
 [tool.hatch.version]
 path = "src/surefoot/__init__.py"

@@ -29,6 +29,12 @@ def _find() -> Path | None:
     return next((p / "surefoot.toml" for p in (here, *here.parents) if (p / "surefoot.toml").is_file()), None)
 
 
+def project() -> Path:
+    """The folder with surefoot.toml, or the current one."""
+    file = _find()
+    return file.parent if file else Path.cwd()
+
+
 def environment() -> str:
     return os.environ.get("SUREFOOT_ENV", "default")
 
@@ -59,5 +65,5 @@ def settings() -> Settings:
     if merged.get("record", "full") not in ("full", "metadata", "off"):
         raise SurefootError("record must be 'full', 'metadata' or 'off'.")
     # Fixed now, so that changing the folder later does not split the record.
-    merged["path"] = str((file.parent if file else Path.cwd()) / merged.get("path", ".surefoot"))
+    merged["path"] = str(project() / merged.get("path", ".surefoot"))
     return Settings(**merged)
