@@ -1,3 +1,4 @@
+import asyncio
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -99,6 +100,145 @@ def test_only_as_many_runs_as_there_are_places():
 
     with ThreadPoolExecutor(20) as pool:
         assert sorted(pool.map(one, range(40)))[-6:] == ["", *["ok"] * 5]
+
+
+# -- money is set aside before a step --------------------------------------
+
+
+class Paid(Scripted):
+    """One dollar for a thousand tokens of the answer, and nothing to read."""
+
+    name = "paid"
+
+
+@pytest.fixture
+def paid(project):
+    from surefoot.settings import settings
+
+    (project / "surefoot.toml").write_text("[prices.paid]\ninput = 0\noutput = 1000\n")
+    settings.cache_clear()
+    return lambda *answers, **more: Agent(model=Paid(*answers, **more), name="p")
+
+
+def test_an_answer_can_only_be_as_long_as_there_is_money(paid):
+    agent = paid("ok", "ok").copy(limits=Limits(cost_per_day=1))
+    agent.run("x", user="ani")
+    assert agent.models[0].requests[0].most == 1000
+    agent = paid("ok").copy(max_cost=0.5)
+    agent.run("x")
+    assert agent.models[0].requests[0].most == 500
+    agent = paid("ok").copy(limits=Limits(cost_per_day=1000))
+    agent.run("x", user="ani")
+    assert agent.models[0].requests[0].most == 32_000
+    agent = paid("ok")
+    agent.run("x")
+    assert agent.models[0].requests[0].most == 0  # nobody has set a limit
+
+
+def test_a_step_that_could_be_too_expensive_is_not_made(paid):
+    agent = paid("never").copy(limits=Limits(cost_per_day=0.1))
+    with pytest.raises(LimitReached, match=r"could cost more than what is left\. ani has used"):
+        agent.run("x", user="ani")
+    with pytest.raises(LimitReached, match="left of max_cost"):
+        paid("never").copy(max_cost=0.1).run("x")
+    assert agent.models[0].requests == []
+
+
+def test_an_answer_that_was_cut_is_not_given_out(paid):
+    from surefoot.models import Reply, Usage
+
+    agent = paid().copy(limits=Limits(cost_per_day=1))
+
+    async def stream(request):
+        yield Reply("half an ans", [], Usage(5, request.most), None, True)
+
+    agent.models[0].stream = stream
+    with pytest.raises(LimitReached, match="cut off"):
+        agent.run("x", user="ani")
+    assert agent.limits.usage("ani", "p")["cost_day"] == pytest.approx(1)
+
+
+def test_runs_at_the_same_time_cannot_spend_more_together(paid):
+    from surefoot.models import Reply, Usage
+
+    agent = paid().copy(limits=Limits(total_per_day=10))
+    spent = []
+
+    async def stream(request):
+        await asyncio.sleep(0.05)
+        count = min(request.most, 900)
+        spent.append(count / 1000)
+        yield Reply("ok", [], Usage(5, count))
+
+    agent.models[0].stream = stream
+
+    def one(_):
+        try:
+            return agent.run("x").text
+        except LimitReached:
+            return ""
+
+    with ThreadPoolExecutor(12) as pool:
+        answers = list(pool.map(one, range(30)))
+    assert 10 <= answers.count("ok") <= 12
+    assert sum(spent) <= 10
+
+
+def test_money_comes_back_after_a_failure_or_a_kill(paid, monkeypatch):
+    from surefoot.errors import ModelError
+
+    limits = Limits(cost_per_day=1)
+    failing = paid(ModelError("no"), "ok").copy(limits=limits)
+    with pytest.raises(ModelError):
+        failing.run("x", user="ani")
+    assert limits.hold("a", "ani", "p", 1, 0.2)[0] == 1  # and then this program is killed
+    monkeypatch.setattr("surefoot.engine.WAIT_FOR_MONEY", 0.2)
+    with pytest.raises(LimitReached):
+        failing.run("x", user="ani")
+    now = time.time()
+    monkeypatch.setattr(module.time, "time", lambda: now + 1000)
+    assert failing.run("x", user="ani").text == "ok"
+
+
+def test_agents_inside_set_money_aside_too(paid):
+    inner = paid("ok").copy(name="inner", description="x")
+    limits = Limits(cost_per_day=2)
+    Agent(model=Scripted(call("inner", task="x"), "ok"), tools=[inner], limits=limits, name="o").run("x", user="ani")
+    assert inner.models[0].requests[0].most == 2000
+
+
+def test_every_provider_gets_the_limit():
+    from surefoot.models import Request
+    from surefoot.models.anthropic import Anthropic
+    from surefoot.models.openai import OpenAI, OpenAICompatible
+
+    hello = [{"role": "user", "text": "x"}]
+    other = OpenAICompatible("m", "http://localhost:1/v1", key="")
+    for model, name, normal in (
+        (Anthropic("claude-x"), "max_tokens", 32_000),
+        (OpenAI("gpt-x"), "max_output_tokens", None),
+        (other, "max_tokens", None),
+    ):
+        assert model.body(Request("", hello)).get(name) == normal
+        assert model.body(Request("", hello, most=500))[name] == 500
+        assert model.body(Request("", hello, options={name: 100}, most=500))[name] == 100
+        assert model.body(Request("", hello, options={name: 900}, most=500))[name] == 500
+    body = other.body(Request("", hello, options={"max_completion_tokens": 900}, most=500))
+    assert (body["max_completion_tokens"], "max_tokens" in body) == (500, False)
+
+
+def test_old_rows_become_one_for_each_hour(monkeypatch):
+    limits = Limits(runs_per_day=1000, total_per_month=100)
+    now = 1_800_000_000.0
+    for n in range(30):
+        monkeypatch.setattr(module.time, "time", lambda n=n: now + n * 60)
+        limits.begin(f"r{n}", "ani", "a")
+        limits.spend(f"r{n}", "ani", 0.1, "a")
+    monkeypatch.setattr(module.time, "time", lambda: now + 3 * 86_400)
+    limits.begin("new", "ani", "a")
+    assert limits.usage("ani", "a") == {"runs_day": 1, "cost_day": 0, "runs_month": 31, "cost_month": pytest.approx(3)}
+    with limits._open("a") as db:
+        assert db.execute("select count(*) from used").fetchone()[0] == 4  # an old and a new one, for ani and for all
 
 
 def test_wrong_use():

@@ -21,6 +21,7 @@ from typing import Any
 from . import audit, engine
 from .database import open_database
 from .errors import SurefootError
+from .guard import Tampered
 from .identity import Identity, Person
 from .record import new_id
 from .settings import settings
@@ -258,7 +259,7 @@ class Approval:
         for id in ids:
             try:
                 case = self._look(id, False)
-            except audit.Tampered as error:  # it must not hide the others
+            except Tampered as error:  # it must not hide the others
                 warnings.warn(str(error), stacklevel=2)
                 continue
             if case.status == "waiting" and self._alive(case):

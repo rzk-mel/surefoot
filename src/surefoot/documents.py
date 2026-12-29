@@ -18,7 +18,7 @@ from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from html.parser import HTMLParser
 from pathlib import Path
-from typing import Any
+from typing import IO, Any
 
 from .errors import SurefootError
 
@@ -200,7 +200,7 @@ def table(rows: Iterable[tuple[int, list[str]]], name: str = "") -> Iterator[Sec
         yield done()
 
 
-def pdf_texts(path: Path) -> list[str]:
+def pdf_texts(path: Path | IO[bytes]) -> list[str]:
     """The text of every page. Empty for pages that are only pictures."""
     try:
         from pypdf import PdfReader

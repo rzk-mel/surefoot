@@ -119,7 +119,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "secret", help="make a secret for SUREFOOT_SECRET, so that nobody can forge the stored data"
     )
     secret.add_argument(
-        "--seal", action="store_true", help="trust what is in .surefoot now, with the secret that is set"
+        "--seal", nargs="*", metavar="FILE", help="trust what is in .surefoot now, with the secret that is set"
     )
     usage = sub.add_parser("usage", help="what was used of the limits")
     usage.add_argument("file", nargs="?", default="app.py")
@@ -339,25 +339,25 @@ def _start(args: argparse.Namespace) -> None:
 
 def _audit(args: argparse.Namespace) -> None:
     from . import audit
+    from .guard import SECRET
 
     for e in reversed(audit.entries(args.limit)):
         more = "  ".join(f"{k}={v}" for k, v in e.data.items() if v not in ("", None))
         print(f"{e.n:>6}  {datetime.fromtimestamp(e.at):%Y-%m-%d %H:%M:%S}  {e.what:<12} {e.who:<16} {more}")
     count, mark = audit.check(args.expect)
     print(f"{count} lines, none was changed. Mark: {mark[:16]}" if count else "Nothing has happened yet.")
-    if not os.environ.get(audit.SECRET):
-        print(
-            f"Without {audit.SECRET}, somebody could write the whole log anew. See `surefoot secret`.", file=sys.stderr
-        )
+    if not os.environ.get(SECRET):
+        print(f"Without {SECRET}, somebody could write the whole log anew. See `surefoot secret`.", file=sys.stderr)
 
 
 def _secret(args: argparse.Namespace) -> None:
     import secrets
 
-    from .audit import SECRET, reseal
+    from .audit import reseal
+    from .guard import SECRET
 
-    if args.seal:
-        print("Sealed " + ", ".join(f"{n} {what}" for what, n in reseal().items()) + ".")
+    if args.seal is not None:
+        print("Sealed " + ", ".join(f"{n} {what}" for what, n in reseal(args.seal).items()) + ".")
         return
     print(secrets.token_urlsafe(32))
     print(f"Keep it outside of .surefoot, and set it as {SECRET} for every program that uses the folder. If there are "

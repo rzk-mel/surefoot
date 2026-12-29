@@ -1,11 +1,11 @@
+import asyncio
 import json
-import time
 
 import pytest
 
 from surefoot import Agent, Flow, SurefootError, bulk, engine, tool
 from surefoot.errors import NeedsApproval
-from surefoot.testing import Scripted
+from surefoot.testing import Scripted, call
 
 
 def echo(request):
@@ -28,9 +28,20 @@ def test_order_is_kept_and_failures_stay_alone():
 
 
 def test_it_runs_in_parallel():
-    started = time.perf_counter()
-    many(delay=0.05).bulk([str(i) for i in range(40)], parallel=40)
-    assert time.perf_counter() - started < 1
+    together = asyncio.Barrier(40)  # nobody goes on before all are there
+
+    @tool(effect="read")
+    async def wait() -> str:
+        """Wait for the others."""
+        async with asyncio.timeout(20):
+            await together.wait()
+        return "ok"
+
+    def answer(request):
+        return request.messages[-1]["text"] if request.messages[-1]["role"] == "tool" else call("wait")
+
+    agent = Agent(model=Scripted(*[answer] * 80), tools=[wait])
+    assert agent.bulk([str(i) for i in range(40)], parallel=40).outputs == ["ok"] * 40
 
 
 def test_files_prompts_and_continuing(project):
@@ -75,13 +86,13 @@ def test_mistakes_are_found_before_spending_money():
     for work in (agent, Flow().step("a", agent)):
         with pytest.raises(NeedsApproval, match="bulk cannot ask"):
             work.bulk(["a"])
-    for call, message in (
+    for work, message in (
         (lambda: many().bulk("x.pdf"), "csv or .jsonl"),
         (lambda: many().bulk([{"a": 1}], prompt="{b}"), "a row has: a"),
         (lambda: many().bulk(["a"], parallel=0), "at least 1"),
     ):
         with pytest.raises(SurefootError, match=message):
-            call()
+            work()
     assert bulk.bulk(many(), []).outputs == []
 
 

@@ -6,7 +6,7 @@ from collections.abc import AsyncIterator
 from typing import Any
 
 from ..errors import ModelError
-from .base import HttpModel, Message, Reply, Request, Usage, answer_schema, arguments
+from .base import HttpModel, Message, Reply, Request, Usage, answer_schema, arguments, within
 
 
 class Anthropic(HttpModel):
@@ -38,7 +38,7 @@ class Anthropic(HttpModel):
         if request.schema:
             form = {"format": {"type": "json_schema", "schema": answer_schema(request.schema)}}
             body["output_config"] = form | options.pop("output_config", {})
-        return body | options
+        return within(body | options, request.most, "max_tokens")
 
     def _messages(self, messages: list[Message]) -> list[dict[str, Any]]:
         out: list[dict[str, Any]] = []

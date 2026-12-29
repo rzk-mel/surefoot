@@ -29,14 +29,23 @@ class Gauge:
     """Estimates tokens, and corrects itself with the counts that the provider reports."""
 
     def __init__(self) -> None:
-        self.per_char = 1 / 3
+        self.per_char, self.learned = 1 / 3, False
 
     def tokens(self, messages: list[Message], extra: int = 0) -> int:
         return int((size(messages) + extra) * self.per_char)
 
     def learn(self, characters: int, tokens: int) -> None:
         if characters > 2000 and tokens:
-            self.per_char = tokens / characters
+            self.per_char, self.learned = tokens / characters, True
+
+    def at_most(self, messages: list[Message], extra: str) -> int:
+        """Rather too many than too few, for money that is set aside."""
+        if self.learned:
+            return int(self.tokens(messages, len(extra)) * 1.1) + 200
+        texts = [extra, *(m["text"] + str(m.get("calls") or "") for m in messages)]
+        files = size(messages) - size([{k: v for k, v in m.items() if k != "files"} for m in messages])
+        # Three bytes for a Chinese or Thai character, which can be a token by itself.
+        return int(sum(len(t.encode("utf-8", "replace")) for t in texts) / 2.5 + files / 3) + 200
 
 
 async def shrink(

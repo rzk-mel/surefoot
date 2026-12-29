@@ -106,7 +106,7 @@ the login of Google, Microsoft and others.
 A tool with `@tool(undo=...)` can be taken back with `result.undo()`, or later with `surefoot undo app.py`.
 
 `surefoot audit` shows who asked, approved, did or undid what, and notices when somebody has changed that log. With a secret
-in `SUREFOOT_SECRET`, nobody who can only write to the folder can forge a key, an approval or a line of the log.
+in `SUREFOOT_SECRET`, whatever somebody has changed, deleted or replaced by an older copy in the folder is refused.
 
 Tools from outside always ask, until you name them:
 
@@ -213,7 +213,8 @@ none of these.
 - `surefoot dev` only listens on your own computer.
 - Logins to MCP servers are encrypted. The key lies in the keychain of your system, or comes from a password that you set.
 - `Agent(mask=True)` replaces e-mail addresses, phone, card and identity numbers and API keys before a text goes to the
-  provider. Your tools and users get the real ones.
+  provider. Your tools and users get the real ones. `Mask(names=...)` adds names that you know, and pictures and PDFs are
+  read on your computer first.
 - Nothing is sent anywhere except to the model you choose and the tools you add.
 
 ## Limits of this version
@@ -224,9 +225,9 @@ none of these.
   never zero. Set a price yourself under `[prices."model-name"]` in `surefoot.toml`.
 - The same goes for images, video, sound and searches: `surefoot prices` shows what is known, checked on the same day.
 - Tools run in your process with your rights. There is no sandbox yet.
-- `mask` goes by patterns, so it does not recognize names of people or street addresses.
-- `CompanyLogin` is checked with real logins of GitHub and the real keys of Google and Microsoft, but nobody has logged in with
-  an account of Google or Microsoft in a test yet.
+- `Mask(find=...)` finds names of people that are on no list, but not all of them. Names in `Mask(names=...)` are found, unless they are misspelled.
+- `CompanyLogin` is checked with real logins of GitHub and the real keys of Google and Microsoft. To try your own account:
+  `scripts/company_login.py`.
 - No sound yet. Making pictures was tested with recorded answers of Gemini and OpenAI, and with an imitation of FLUX.
 - MCP: tools only, no resources or prompts.
 - Local models often have a small context. Set `context_limit` to match yours.

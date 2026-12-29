@@ -1,11 +1,12 @@
 import io
 import json
 import random
+import sys
 import time
 
 import httpx
 import pytest
-from PIL import Image
+from PIL import Image, ImageDraw, ImageFont
 
 from surefoot import Agent, File, Flow, Mask, Memory, SurefootError, tool
 from surefoot.mask import KINDS, Restorer
@@ -168,16 +169,209 @@ def test_memory_keeps_real_values_and_the_model_gets_names():
     assert MAIL not in sent(model)
 
 
-def test_files_are_refused_unless_allowed():
+def picture(*lines):
+    image = Image.new("RGB", (900, 80 + 55 * len(lines)), "white")
+    for n, line in enumerate(lines):
+        ImageDraw.Draw(image).text((20, 20 + n * 55), line, fill="black", font=ImageFont.load_default(28))
     out = io.BytesIO()
-    Image.new("RGB", (8, 8)).save(out, "PNG")
-    png = File(out.getvalue(), "a.png")
-    agent = Agent(model=Scripted("ok"), mask=True)
-    with pytest.raises(SurefootError, match="files"):
-        agent.run("look", files=[png])
+    image.save(out, "PNG")
+    return File(out.getvalue(), "card.png")
+
+
+def test_files_can_be_refused_or_sent_as_they_are():
+    agent = Agent(model=Scripted("ok"), mask=Mask(files=False))
+    with pytest.raises(SurefootError, match="does not allow"):
+        agent.run("look", files=[picture()])
     model = Scripted("ok")
-    agent.copy(model=model, mask=Mask(files=True)).run("look", files=[png])
+    agent.copy(model=model, mask=Mask(files=True)).run("look", files=[picture()])
     assert model.requests[0].messages[0]["files"]
+    with pytest.raises(SurefootError, match="files must be"):
+        Mask(files="no")
+
+
+def test_the_words_in_a_picture_are_read_here_and_hidden():
+    pytest.importorskip("rapidocr")
+    card = picture("Order 4711", f"NIK {NIK}", f"Mail {MAIL}")
+    model = Scripted("ok", "ok")
+    agent = Agent(model=model, mask=True)
+    result = agent.run("What is this?", files=[card])
+    agent.run("And?", history=result.messages)
+    for request in model.requests:
+        first = request.messages[0]
+        assert "files" not in first
+        assert "Order 4711" in first["text"]
+        assert "<NIK_" in first["text"]
+        assert "<EMAIL_" in first["text"]
+    assert NIK not in sent(model)
+    assert MAIL not in sent(model)
+
+    @tool(effect="read")
+    def scan() -> File:
+        """Scan a card."""
+        return card
+
+    model = Scripted(call("scan"), "ok")
+    result = Agent(model=model, tools=[scan], mask=True).run("scan")
+    assert "Order 4711" in model.requests[1].messages[-1]["text"]
+    assert NIK not in sent(model)
+    assert result.files[0].data == card.data
+
+
+def test_the_words_in_a_pdf_are_read_here_and_hidden():
+    pages = [picture("Page with", "a scan 4711", f"Mail {MAIL}")]
+    images = [Image.open(io.BytesIO(p.data)) for p in pages]
+    out = io.BytesIO()
+    images[0].save(out, "PDF")
+    model = Scripted("ok")
+    pytest.importorskip("rapidocr")
+    Agent(model=model, mask=True).run("Read", files=[File(out.getvalue(), "scan.pdf")])
+    said = model.requests[0].messages[0]["text"]
+    assert "[page 1]" in said
+    assert "4711" in said
+    assert MAIL not in said
+
+
+def test_without_the_reader_nothing_is_sent(monkeypatch):
+    from surefoot import reading
+
+    monkeypatch.setitem(sys.modules, "rapidocr", None)
+    reading._reader.cache_clear()
+    model = Scripted("never")
+    with pytest.raises(SurefootError, match="pip install rapidocr"):
+        Agent(model=model, mask=True).run("look", files=[picture("x")])
+    assert model.requests == []
+
+    @tool(effect="read")
+    def scan() -> File:
+        """Scan a card."""
+        return picture("x")
+
+    model = Scripted(call("scan"), "ok")
+    Agent(model=model, tools=[scan], mask=True).run("look")
+    assert "cannot see these files" in model.requests[1].messages[-1]["text"]
+    assert "files" not in model.requests[1].messages[-1]
+
+
+@pytest.mark.parametrize(
+    ("text", "gone"),
+    [
+        ("Ani Wijaya called.", "Ani Wijaya"),
+        ("ani wijaya called", "ani wijaya"),
+        ("WIJAYA, ANI", "WIJAYA, ANI"),
+        ("Bu Wijaya called.", "Wijaya"),
+        ("Budi", "Budi"),
+        ("It is Ani Wijaya's.", "Ani Wijaya"),
+        ("ini Budi-nya", "Budi"),
+        ("for Dewi Ayu Lestari.", "Dewi Ayu Lestari"),
+        ("at Jl. Kebon Jeruk 12", "Jl. Kebon Jeruk 12"),
+        ("It is O'Brien-Smith.", "O'Brien-Smith"),
+    ],
+)
+def test_known_names(text, gone):
+    names = ["Ani Wijaya", "Budi", "Dewi Ayu Lestari", "Jl. Kebon Jeruk 12", "O'Brien-Smith"]
+    m = Mask(names=names).start()
+    found = m.hide(text)
+    assert gone not in found
+    assert found.count("<NAME_") == 1
+    assert m.show(found) == text
+
+
+def test_names_leave_other_words_alone():
+    m = Mask(names=["Bunga", "Ani Wijaya"]).start()
+    for text in ("the bunga is 5%", "animal", "wijayakusuma"):
+        assert m.hide(text) == text
+    assert m.hide(f"{MAIL} ani.wijaya@x.com").count("<EMAIL_") == 2
+
+
+def test_a_long_list_of_names_is_fast():
+    names = [f"First{i} Last{i}" for i in range(100_000)]
+    m = Mask(names=names).start()
+    text = "Some words about First500 Last500 and nobody else. " * 500
+    started = time.perf_counter()
+    assert "Last500" not in m.hide(text)
+    assert time.perf_counter() - started < 3
+
+
+def test_names_from_a_function_are_asked_for_every_run():
+    known = []
+    model = Scripted("ok", "ok")
+    agent = Agent(model=model, mask=Mask(names=lambda: known))
+    agent.run("Ani Wijaya")
+    known.append("Ani Wijaya")
+    agent.run("Ani Wijaya")
+    assert model.requests[0].messages[0]["text"] == "Ani Wijaya"
+    assert "Wijaya" not in model.requests[1].messages[0]["text"]
+    for wrong in ("Ani", [5]):
+        with pytest.raises(SurefootError, match="names must be"):
+            Mask(names=wrong)
+
+
+def test_a_finder_sees_every_text_before_the_model():
+    looked = []
+
+    def find(text):
+        looked.append(text)
+        return [n for n in ("Siti Rahma",) if n in text] + [("ADDRESS", a) for a in ("Jl. Melati 5",) if a in text]
+
+    @tool(effect="read")
+    def customer(name: str) -> str:
+        """Look up a customer."""
+        assert name == "Siti Rahma"
+        return "Siti Rahma lives at Jl. Melati 5"
+
+    model = Scripted(lambda r: call("customer", name=r.messages[0]["text"]), lambda r: r.messages[-1]["text"], "ok")
+    agent = Agent(model=model, tools=[customer], mask=Mask(find=find))
+    result = agent.run("Siti Rahma")
+    assert result.text == "Siti Rahma lives at Jl. Melati 5"
+    assert "<ADDRESS_" in model.requests[1].messages[-1]["text"]
+    agent.run("Go on", history=result.messages)
+    assert "Siti" not in sent(model)
+    assert "Melati" not in sent(model)
+
+    async def later(text):
+        return ["Siti Rahma"]
+
+    model = Scripted("ok")
+    agent.copy(model=model, mask=Mask(find=later)).run("Siti Rahma")
+    assert "Siti" not in sent(model)
+
+
+def test_a_finder_that_fails_ends_the_run():
+    def find(text):
+        raise RuntimeError("broken")
+
+    model = Scripted("never")
+    with pytest.raises(RuntimeError, match="broken"):
+        Agent(model=model, mask=Mask(find=find)).run("x yz")
+    assert model.requests == []
+    with pytest.raises(SurefootError, match="find must be"):
+        Mask(find="gpt-x")
+
+
+def test_a_model_as_finder(monkeypatch):
+    from types import SimpleNamespace
+
+    from surefoot import reading
+
+    class Fake:
+        @staticmethod
+        def from_pretrained(name):
+            assert name == "some/model"
+            return Fake()
+
+        def predict_entities(self, text, labels, threshold):
+            return [{"label": "person", "text": n} for n in ("Siti Rahma", "Joko") if n in text]
+
+    monkeypatch.setitem(sys.modules, "gliner", SimpleNamespace(GLiNER=Fake))
+    reading._gliner.cache_clear()
+    model = Scripted("ok")
+    Agent(model=model, mask=Mask(find="gliner/some/model")).run("Siti Rahma " + "and more words " * 200 + "Joko")
+    assert "Siti" not in sent(model)
+    assert "Joko" not in sent(model)
+    monkeypatch.setitem(sys.modules, "gliner", None)
+    reading._gliner.cache_clear()
+    with pytest.raises(SurefootError, match="pip install gliner"):
+        Agent(model=Scripted("x"), mask=Mask(find="gliner/some/model")).run("Siti")
 
 
 def test_questions_to_embedders_are_hidden(monkeypatch):
@@ -283,6 +477,7 @@ def test_questions_beside_the_conversation_are_hidden_too():
 
     assert asyncio.run(go()) == f"seen {MAIL}"
     assert MAIL not in sent(model)
+    run.masking.files = False
     with pytest.raises(ModelError, match="pictures"):
         asyncio.run(go(files=[{"name": "a.png", "type": "image/png", "data": ""}]))
 
@@ -306,7 +501,7 @@ def test_prompts_for_pictures_are_hidden():
     result = Agent(model=model, tools=[image_tool(paint, limit=3, ask=False, look=True)], mask=True).run(MAIL)
     assert prompts[0].startswith("A card for <EMAIL_")
     assert len(prompts) == 1
-    assert "cannot see these files" in result.messages[2]["text"]
+    assert not model.requests[1].messages[-1].get("files")
     assert "Mask(files=True)" in result.messages[4]["text"]
 
 

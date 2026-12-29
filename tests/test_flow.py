@@ -1,4 +1,5 @@
 import asyncio
+import threading
 import time
 
 import pytest
@@ -9,18 +10,18 @@ from surefoot.testing import Scripted, call
 
 
 def test_steps_get_what_they_ask_for_and_run_together():
+    together = threading.Barrier(2, timeout=20)  # nobody goes on before both are there
+
     def slow(value):
         def work(input):
-            time.sleep(0.3)
+            together.wait()
             return f"{input}{value}"
 
         return work
 
     flow = Flow().step("a", slow(1)).step("b", slow(2))
     flow.step("join", lambda a, b, state: [a, b, sorted(state)], after=["a", "b"])
-    started = time.perf_counter()
     result = flow.run("x")
-    assert time.perf_counter() - started < 0.58
     assert result.output == ["x1", "x2", ["a", "b", "input"]]
     assert result.state["a"] == "x1"
 
