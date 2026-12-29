@@ -385,9 +385,7 @@ def test_a_password_where_there_is_no_keychain(other, home, monkeypatch):
             raise keyring.errors.NoKeyringError("none")
 
     keyring.set_keyring(Nothing())
-    with pytest.raises(
-        SurefootError, match="Set a password of your own .* SUREFOOT_LOGIN_KEY"
-    ):
+    with pytest.raises(SurefootError, match=r"Set a password of your own .* SUREFOOT_LOGIN_KEY"):
         log_in(other)
     assert not any(p.startswith("/authorize") for p, _, _ in other.seen)  # found out before the browser opens
     monkeypatch.setenv("SUREFOOT_LOGIN_KEY", "long password")
