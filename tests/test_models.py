@@ -233,6 +233,21 @@ def test_errors_and_retries(fake, make):
         Agent(model=model).run("?")
 
 
+def test_the_time_to_wait_from_google(fake):
+    def limited(delay):
+        info = {"@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": delay}
+        return (429, {}, [{"error": {"message": "quota", "details": [{"@type": "other"}, info]}}])
+
+    model = OpenAICompatible("m", fake.url)
+    fake.replies = [limited("0.2s"), [chunk("stop", content="fine")]]
+    result = Agent(model=model).run("?")
+    assert result.text == "fine"
+    assert result.seconds >= 0.2
+    fake.replies = [limited("3600s")]  # nobody wants to wait for an hour
+    with pytest.raises(ModelError, match="quota"):
+        Agent(model=model).run("?")
+
+
 def test_errors_inside_a_stream(fake):
     overloaded = {"type": "error", "error": {"type": "overloaded_error", "message": "Overloaded"}}
     fake.replies = [[overloaded], claude(words("fine"))]

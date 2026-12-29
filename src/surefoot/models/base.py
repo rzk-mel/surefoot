@@ -138,18 +138,24 @@ class HttpModel(Model):
 
     def _refused(self, response: httpx.Response) -> ModelError:
         status = response.status_code
+        asked: Any = response.headers.get("retry-after", 0)
         try:
             detail = response.json()
             detail = detail[0] if isinstance(detail, list) else detail
             message = detail["error"]["message"] if isinstance(detail["error"], dict) else detail["error"]
         except (ValueError, KeyError, TypeError, IndexError):
             message = response.text[:300]
+        else:
+            if isinstance(detail["error"], dict) and isinstance(more := detail["error"].get("details"), list):
+                # Google puts the time to wait here, for example "7.3s".
+                delays = [d["retryDelay"] for d in more if isinstance(d, dict) and "retryDelay" in d]
+                asked = str(delays[0]).removesuffix("s") if delays else asked
         hint = {
             401: f" Check {self.key_name or 'the key'}.",
             404: f" Check the model name {self.model!r}.",
         }.get(status, "")
         try:
-            wait = float(response.headers.get("retry-after", 0))
+            wait = float(asked)
         except ValueError:
             wait = 0
         retry = status in (408, 409, 429) or status >= 500

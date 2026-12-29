@@ -1,5 +1,7 @@
 """Check surefoot against a real model. Costs a few cents at most.
 
+Free keys allow only a few requests per minute, so it can pause for up to a minute.
+
 export ANTHROPIC_API_KEY=...
 python scripts/live_check.py claude-sonnet-5-6
 """
@@ -7,7 +9,7 @@ python scripts/live_check.py claude-sonnet-5-6
 import sys
 from dataclasses import dataclass
 
-from surefoot import Agent, SurefootError, tool
+from surefoot import Agent, SurefootError, record, tool
 
 
 @tool(effect="read")
@@ -20,6 +22,12 @@ def stock(product: str) -> int:
 class Answer:
     product: str
     left: int
+
+
+@record.on_event
+def waiting(event: dict) -> None:
+    if event["kind"] == "retry":
+        print(f"      waiting for the model: {event['data'].get('action', '')}")
 
 
 def main(model: str) -> None:
