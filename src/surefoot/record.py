@@ -10,6 +10,7 @@ import atexit
 import json
 import os
 import queue
+import re
 import secrets
 import sqlite3
 import threading
@@ -102,6 +103,8 @@ class Recorder:
                 if kind == "run":
                     values = [*row[:9], *(None if v is None else _dump(v) for v in row[9:11]), *row[11:]]
                     db.execute(_INSERT_RUN, values)
+                elif kind == "file":
+                    self._store(*row)
                 else:
                     run, at, seconds, name, title, data = row
                     text = _dump(data)
@@ -120,6 +123,26 @@ class Recorder:
                             )
                         except Exception as error:
                             warnings.warn(f"an on_event listener failed: {error!r}", stacklevel=1)
+
+    def _store(self, key: str, data: bytes) -> None:
+        folder = self.folder / "files"
+        folder.mkdir(exist_ok=True)
+        file = folder / key
+        if file.exists():
+            file.touch()  # clear() goes by the time of the last use
+            return
+        file.write_bytes(data)
+        if os.name != "nt":
+            file.chmod(0o600)
+
+
+def stored_file(key: str) -> bytes | None:
+    """A picture or document that a run used."""
+    flush()
+    if not re.fullmatch(r"[0-9a-f]{32}\.[a-z]{3}", key):
+        return None
+    file = Path(settings().path) / "files" / key
+    return file.read_bytes() if file.is_file() else None
 
 
 _recorders: dict[tuple[int, str], Recorder] = {}
@@ -218,6 +241,9 @@ def clear(older_than_days: float = 0) -> int:
             db.execute("delete from events where run in (select id from runs where started <= ?)", (limit,))
             count = db.execute("delete from runs where started <= ?", (limit,)).rowcount
         db.execute("vacuum")
+        for file in (Path(settings().path) / "files").glob("*"):
+            if file.stat().st_mtime <= limit:
+                file.unlink()
         return count
     finally:
         db.close()

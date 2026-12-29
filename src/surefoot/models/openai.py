@@ -53,9 +53,10 @@ class OpenAI(HttpModel):
         out: list[dict[str, Any]] = []
         for m in messages:
             if m["role"] == "tool":
-                out.append({"type": "function_call_output", "call_id": m["id"], "output": m["text"]})
+                output = _parts(m) if m.get("files") else m["text"]
+                out.append({"type": "function_call_output", "call_id": m["id"], "output": output})
             elif m["role"] == "user":
-                out.append({"role": "user", "content": m["text"]})
+                out.append({"role": "user", "content": _parts(m) if m.get("files") else m["text"]})
             elif m.get("by") == self.name and m.get("raw"):
                 out += m["raw"]
             else:
@@ -94,6 +95,20 @@ class OpenAI(HttpModel):
                 retry = problem.get("code") in ("server_error", "rate_limit_exceeded")
                 raise ModelError(f"OpenAI: {problem.get('message', 'unknown error')}", retry=retry)
         raise ModelError("OpenAI ended the answer early.", retry=True)
+
+
+def _address(f: dict[str, str]) -> str:
+    return f"data:{f['type']};base64,{f['data']}"
+
+
+def _parts(m: Message) -> list[dict[str, Any]]:
+    parts: list[dict[str, Any]] = [{"type": "input_text", "text": m["text"]}] if m["text"].strip() else []
+    for f in m["files"]:
+        if f["type"] == "application/pdf":
+            parts.append({"type": "input_file", "filename": f["name"], "file_data": _address(f)})
+        else:
+            parts.append({"type": "input_image", "image_url": _address(f), "detail": "auto"})
+    return parts
 
 
 def _cache(details: dict[str, Any] | None, request: Request) -> tuple[int, int, int]:
@@ -164,7 +179,7 @@ class OpenAICompatible(HttpModel):
             "model": self.model,
             "stream": True,
             "stream_options": {"include_usage": True},
-            "messages": system + [self._message(m) for m in request.messages],
+            "messages": system + self._messages(request.messages),
         }
         if request.tools:
             body["tools"] = [
@@ -181,11 +196,40 @@ class OpenAICompatible(HttpModel):
             body["response_format"] = {"type": "json_schema", "json_schema": answer}
         return body | request.options
 
+    def _messages(self, messages: list[Message]) -> list[dict[str, Any]]:
+        out: list[dict[str, Any]] = []
+        shown: list[dict[str, Any]] = []  # files of tools; their messages can only have text
+        for m in messages:
+            if shown and m["role"] != "tool":
+                out.append({"role": "user", "content": shown})
+                shown = []
+            out.append(self._message(m))
+            if m["role"] == "tool" and m.get("files"):
+                shown += [{"type": "text", "text": f"What {m['name']} returned:"}, *self._parts(m["files"])]
+        return [*out, {"role": "user", "content": shown}] if shown else out
+
+    def _parts(self, files: list[dict[str, str]]) -> list[dict[str, Any]]:
+        parts: list[dict[str, Any]] = []
+        for f in files:
+            if f["type"] != "application/pdf":
+                parts.append({"type": "image_url", "image_url": {"url": _address(f)}})
+            elif "openrouter.ai" in self.base_url:
+                parts.append({"type": "file", "file": {"filename": f["name"], "file_data": _address(f)}})
+            else:  # most of these servers know no PDF
+                from ..files import pdf_parts
+
+                text, pages = pdf_parts(f["data"], f["name"])
+                parts += [{"type": "text", "text": text}, *self._parts(list(pages))]
+        return parts
+
     def _message(self, m: Message) -> dict[str, Any]:
         if m["role"] == "tool":
             return {"role": "tool", "tool_call_id": m["id"], "content": m["text"]}
         if m["role"] == "user":
-            return {"role": "user", "content": m["text"]}
+            if not m.get("files"):
+                return {"role": "user", "content": m["text"]}
+            words = [{"type": "text", "text": m["text"]}] if m["text"].strip() else []
+            return {"role": "user", "content": [*words, *self._parts(m["files"])]}
         out: dict[str, Any] = {"role": "assistant", "content": m["text"] or None}
         if m.get("by") == self.name and m.get("raw"):
             raw = m["raw"]

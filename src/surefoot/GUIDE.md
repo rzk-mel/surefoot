@@ -87,7 +87,7 @@ print(found.table())  # the order before and after the reranker
 
 - Reads .md .txt .rst .html .csv .tsv .json .jsonl .yaml .docx .pptx .xlsx, and .pdf with `pip install pypdf`. Others:
   `readers={".epub": function}`, which gets a path and returns text. `surefoot search app.py` lists all files, also those
-  that could not be used. Scanned PDFs without text cannot be read.
+  that could not be used. For pictures and scanned PDFs, see below.
 - New and changed files are noticed before each search. Only new passages are sent to the embedding model.
 - `search="words"` needs no model and is the default without `embed=`. `"meaning"` finds other words for the same thing.
   `"hybrid"` is both, and the default with `embed=`. Many documents are faster with `pip install numpy`.
@@ -104,6 +104,36 @@ print(found.table())  # the order before and after the reranker
   dicts with `text`, `source` and `place`. With a parameter `user`, it gets the user.
 - Two of them in one agent need different names: `name="search_contracts"`, and a `description=` that says what is inside.
 - In tests: `embed=` with a function, or words only. Both need no key.
+
+### Pictures
+
+```python
+from surefoot import Agent, File, image_tool, tool
+
+result = agent.run("What is on this receipt?", files=["receipt.jpg", "contract.pdf"])
+
+
+@tool(effect="read")
+def screenshot() -> File:
+    """Look at the screen."""
+    return File(png_bytes, "screen.png")  # or a list with texts and files
+
+
+painter = Agent("You make pictures.", tools=[image_tool("gemini-3.1-flash-image", limit=4)])
+result = painter.run("A tea house in the rain")
+result.files[0].save("tea.png")
+```
+
+- `files=` works in `run`, `arun`, `stream`, `astream` and in chats, and takes paths, bytes and `File` objects: PNG, JPEG,
+  GIF, WebP and PDF. Other documents that `Knowledge` reads become text. In the terminal: `surefoot run app.py "..." --file a.jpg`.
+- The model must be able to see. `pip install pillow` makes large photos smaller, which is cheaper. HEIC photos of iPhones
+  need `pillow-heif`. Servers that know no PDF get its text, and pictures of scanned pages with `pypdfium2`.
+- `image_tool(model)`: `gemini-3.1-flash-image`, `gpt-image-2.6-flare`, `flux-2-pro` (key in `BFL_API_KEY`), a function
+  that gets a description and returns bytes, or a list with spares. `limit=` counts all pictures of a run. More:
+  `folder="images"`, `size="2K"`, `quality="high"` (OpenAI), `look=True` shows the result to the agent, `ask=True`.
+- The agent can change a picture that the user gave or that it made before, by its name.
+- `Knowledge("docs/", read_images="gemini-3.5-flash-lite")` also finds pictures and scanned PDFs. The model reads each
+  page once, and that costs tokens.
 
 ### Costs that are not tokens
 

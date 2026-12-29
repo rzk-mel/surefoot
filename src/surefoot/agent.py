@@ -9,6 +9,7 @@ from typing import Any, Literal, Self
 
 from .engine import Ask, Event, Result, Run, run_agent
 from .errors import SurefootError
+from .files import attach
 from .loop import check_outside, submit
 from .models import Message, Model, bill, find
 from .models.base import Usage
@@ -123,7 +124,7 @@ class Agent(Runnable):
 
     def _start(self, given: Any, emit: Emit | None, **extra: Any) -> tuple[Run, Awaitable[Result]]:
         history: list[Message] | None = extra.pop("history", None)
-        user = extra.pop("user", None)
+        user, files = extra.pop("user", None), extra.pop("files", None)
         if extra:
             raise TypeError(f"unknown argument {next(iter(extra))!r}")
         if not isinstance(given, str):
@@ -133,7 +134,7 @@ class Agent(Runnable):
         run = Run("agent", self.name, self.models[0].name, given, emit, user)
         for t in self.tools.values():
             t.check(run.user)
-        return run, run_agent(self, given, list(history or ()), run)
+        return run, run_agent(self, attach(given, files), list(history or ()), run)
 
     def chat(self, messages: list[Message] | None = None, *, user: Any = None) -> Chat:
         """A conversation that remembers what was said."""
@@ -167,19 +168,19 @@ class Chat:
     def __init__(self, agent: Agent, messages: list[Message] | None = None, user: Any = None) -> None:
         self.agent, self.messages, self.user = agent, list(messages or ()), user
 
-    def run(self, text: str) -> Result:
-        return self._keep(self.agent.run(text, history=self.messages, user=self.user))
+    def run(self, text: str, files: Any = None) -> Result:
+        return self._keep(self.agent.run(text, history=self.messages, user=self.user, files=files))
 
-    async def arun(self, text: str) -> Result:
-        return self._keep(await self.agent.arun(text, history=self.messages, user=self.user))
+    async def arun(self, text: str, files: Any = None) -> Result:
+        return self._keep(await self.agent.arun(text, history=self.messages, user=self.user, files=files))
 
-    def stream(self, text: str) -> Stream:
-        made = self.agent.stream(text, history=self.messages, user=self.user)
+    def stream(self, text: str, files: Any = None) -> Stream:
+        made = self.agent.stream(text, history=self.messages, user=self.user, files=files)
         made.then = self._keep
         return made
 
-    def astream(self, text: str) -> AsyncStream:
-        made = self.agent.astream(text, history=self.messages, user=self.user)
+    def astream(self, text: str, files: Any = None) -> AsyncStream:
+        made = self.agent.astream(text, history=self.messages, user=self.user, files=files)
         made.then = self._keep
         return made
 

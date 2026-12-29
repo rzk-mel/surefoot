@@ -60,6 +60,8 @@ surefoot dev
 | Your agent inside Claude Code or another program | `surefoot serve app.py --mcp` |
 | Your own order of steps, with branches and loops | `Flow()` |
 | Answers from your documents | `Agent(tools=[Knowledge("docs/")])` |
+| Look at photos and PDFs | `agent.run("What does it say?", files=["receipt.jpg"])` |
+| Make pictures | `Agent(tools=[image_tool("gemini-3.1-flash-image", limit=4)])` |
 | Several agents that work together | `Agent(tools=[other_agent])` |
 | Tests without a model | `surefoot.testing.Scripted` |
 | Different settings on your laptop and in production | `surefoot.toml` |
@@ -147,7 +149,7 @@ is the common way to describe a web API, and `from_openapi()` turns such a descr
 | How | What |
 | --- | --- |
 | Live, with a key | Gemini 3.8 Flash, 3.6 Flash, 3.5 Flash-Lite and Gemini Embedding 2 |
-| Live, on the servers of GitHub, every week | Qwen and Granite through Ollama |
+| Live, on the servers of GitHub, every week | Qwen, Granite and Granite Vision through Ollama |
 | Real recorded answers, compared with the official packages | Claude, OpenAI, Mistral, DeepSeek, Z.ai, Groq, OpenRouter, Hugging Face, Cloudflare, Azure, Bedrock, Snowflake, GitHub Copilot, Meta, Crusoe |
 | Requests, checked against the types of the official packages | the formats of Claude and OpenAI, which all others use too |
 | Not tested yet | xAI, Moonshot, Cerebras, Together, Fireworks. They speak the same format. |
@@ -195,11 +197,11 @@ none of these.
   never zero. Set a price yourself under `[prices."model-name"]` in `surefoot.toml`.
 - The same goes for images, video, sound and searches: `surefoot prices` shows what is known, checked on the same day.
 - Tools run in your process with your rights. There is no sandbox yet.
-- Text only: no images, sound or files.
+- No sound yet. Making pictures was tested with recorded answers of Gemini and OpenAI, and with an imitation of FLUX.
 - MCP: tools only, no resources or prompts.
 - Local models often have a small context. Set `context_limit` to match yours.
 
-Planned next: reading and making images, memory, approvals for teams, a server, evaluation, and
+Planned next: memory, approvals for teams, a server, evaluation, and
 generated documentation.
 
 ## Contributing

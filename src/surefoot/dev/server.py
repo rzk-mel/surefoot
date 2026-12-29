@@ -7,6 +7,7 @@ a token that other websites cannot read.
 from __future__ import annotations
 
 import asyncio
+import base64
 import contextlib
 import json
 import os
@@ -26,12 +27,14 @@ from .. import engine, questions, record
 from ..agent import Agent, Runnable, Stream
 from ..engine import Ask, Event
 from ..errors import SurefootError
+from ..files import File, handed, pack, sniff
 from ..flow import Flow
 from ..load import load
 from ..questions import Answer, Question
 from ..schema import plain
 
 _BODY_LIMIT = 2_000_000
+_FILES_LIMIT = 40_000_000  # for messages, which can have pictures
 
 
 class Studio:
@@ -110,11 +113,18 @@ def _rules(agent: Agent) -> bool:
     return any(t.knowledge.access for t in agent.tools.values() if hasattr(t, "knowledge"))
 
 
+def packed(file: File) -> dict[str, str]:
+    return pack(file) if file.is_image else {"name": file.name, "type": file.type}
+
+
 def _event(event: Event) -> dict[str, Any]:
     data = event.data
     if event.type == "question":
         data = {**plain(data), "host": data.host, "choices": {n: list(questions.choices(s).items())
                                                              for n, s in data.fields.items()}}  # fmt: skip
+    if event.type == "tool_end":
+        got = handed(data["value"])
+        data = {"ok": data["ok"], "seconds": data["seconds"], "files": [packed(f) for f in got.files] if got else []}
     if event.type == "done":
         data = {"seconds": data.seconds, "cost": data.cost, "stopped": data.stopped, "in": data.usage.input,
                 "out": data.usage.output}  # fmt: skip
@@ -169,6 +179,13 @@ class _Handler(BaseHTTPRequestHandler):
             self._send(200, self.studio.describe())
         elif url.path == "/api/runs":
             self._send(200, record.list_runs(50, query.get("before", ""), query.get("q", "")))
+        elif url.path.startswith("/api/files/"):
+            data = record.stored_file(url.path.removeprefix("/api/files/"))
+            kind = sniff(data) if data else ""
+            if data and kind:
+                self._send(200, data, kind)
+            else:
+                self._send(404, {"error": "This file is not in the record."})
         elif url.path.startswith("/api/runs/"):
             run = record.get_run(url.path.removeprefix("/api/runs/"))
             self._send(200 if run else 404, run or {"error": "This run is not in the record."})
@@ -179,7 +196,7 @@ class _Handler(BaseHTTPRequestHandler):
         if not self._allowed():
             return
         length = int(self.headers.get("Content-Length") or 0)
-        if length > _BODY_LIMIT:
+        if length > (_FILES_LIMIT if self.path == "/api/chat" else _BODY_LIMIT):
             self.close_connection = True
             self._send(413, {"error": "too large"})
             return
@@ -211,7 +228,7 @@ class _Handler(BaseHTTPRequestHandler):
         page = files("surefoot.dev").joinpath("page.html").read_text("utf-8")
         page = page.replace("__NONCE__", nonce).replace("__TOKEN__", self.studio.token)
         own = f"style-src 'nonce-{nonce}'; script-src 'nonce-{nonce}'"
-        policy = f"default-src 'none'; connect-src 'self'; img-src data:; {own}"
+        policy = f"default-src 'none'; connect-src 'self'; img-src data: blob:; {own}"
         self._send(
             200, page.encode(), "text/html", {"Content-Security-Policy": policy, "Referrer-Policy": "no-referrer"}
         )
@@ -236,9 +253,10 @@ class _Handler(BaseHTTPRequestHandler):
             app = studio.apps[body["app"]]
             text, user = str(body["text"]), body.get("user") or None
             if isinstance(app, Agent):
+                files = [File(base64.b64decode(f["data"]), str(f["name"])) for f in body.get("files", ())]
                 changes = {k: body[k] for k in ("instructions", "model") if body.get(k)}
                 app = app.copy(**changes) if changes else app
-                stream = app.stream(text, history=studio.chats.get(chat, []), user=user)
+                stream = app.stream(text, history=studio.chats.get(chat, []), user=user, files=files)
             else:
                 stream = app.stream(text, user=user)
             studio.live[chat] = stream

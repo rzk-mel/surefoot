@@ -211,6 +211,7 @@ def test_an_own_search_function(docs):
 
 def test_files(docs, project):
     (docs / "photo.png").write_bytes(b"x")
+    (docs / "song.mp3").write_bytes(b"x")
     (docs / ".secret.md").write_text("hidden")
     (docs / ".git").mkdir()
     (docs / ".git" / "x.md").write_text("hidden")
@@ -221,7 +222,10 @@ def test_files(docs, project):
     know = Knowledge(docs, readers={"epub": lambda path: path.read_text().upper()})
     assert len(know.search("hidden")) == 0
     assert "CHAPTER" in str(know.search("chapter"))
-    assert asyncio.run(know.update()) == {"photo.png": "files that end in .png are not supported"}
+    problems = asyncio.run(know.update())
+    assert list(problems) == ["photo.png", "song.mp3"]
+    assert "read_images=" in problems["photo.png"]
+    assert problems["song.mp3"] == "files that end in .mp3 are not supported"
     two = Knowledge(docs, project / "private.md")
     assert {f["path"] for f in asyncio.run(two.overview())} >= {"docs/leave.md", "private.md"}
 
@@ -291,7 +295,7 @@ def test_command(docs, project, capsys):
     assert "leave.md, Leave > Annual" in capsys.readouterr().out
     assert main(["search", "app.py"]) == 0
     out = capsys.readouterr().out
-    assert "not used: files that end in .png" in out
+    assert "not used: pictures need a model" in out
     assert "4 files, 4 passages" in out
     assert main(["search", "app.py", "days"]) == 1
     assert "must know who asks" in capsys.readouterr().err

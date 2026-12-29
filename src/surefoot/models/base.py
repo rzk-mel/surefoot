@@ -22,6 +22,7 @@ if TYPE_CHECKING:
 #   {"role": "user", "text": ...}
 #   {"role": "assistant", "text": ..., "calls": [{"id", "name", "args"}], "raw": ..., "by": model}
 #   {"role": "tool", "id": ..., "name": ..., "text": ..., "error": bool}
+# Those of the user and of tools can have "files": [{"name", "type", "data": base64}], pictures and PDFs.
 Message = dict[str, Any]
 
 
@@ -154,6 +155,18 @@ class HttpModel(Model):
             return dict(response.json())
         except ValueError:
             raise ModelError(f"{self.provider} gave no valid answer.", retry=True) from None
+
+    async def fetch(self, address: str, with_key: bool) -> httpx.Response:
+        """Get something from a full address."""
+        import httpx
+
+        try:
+            response = await _client().get(address, headers=self.headers() if with_key else {})
+        except httpx.TransportError as error:
+            raise self._unreachable(error) from error
+        if response.status_code != 200:
+            raise self._refused(response)
+        return response
 
     def _unreachable(self, error: Exception) -> ModelError:
         local = "localhost" in self.base_url or "127.0.0.1" in self.base_url

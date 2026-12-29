@@ -69,6 +69,9 @@ pre{font:12.5px/1.55 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere;mar
 .rank th,.rank td{text-align:left;vertical-align:top;padding:5px 8px 5px 0;border-bottom:1px solid var(--line)}
 .rank th{color:var(--soft);font-weight:600}.rank td:first-child{white-space:nowrap}.rank td:last-child{overflow-wrap:anywhere;padding-right:0}.rank .out{color:var(--soft)}
 .rank .up{color:var(--accent)}.rank .down{color:var(--bad)}.rank td div{white-space:pre-wrap;max-height:6em;overflow:auto}
+.pics{display:flex;flex-wrap:wrap;gap:8px}.pics img{max-width:100%;max-height:260px;border-radius:9px;border:1px solid var(--line)}
+.pics.mine{align-self:flex-end;justify-content:flex-end;max-width:88%}.pics.mine img{max-height:150px}
+#picked{padding:10px 16px 0}#picked img{max-height:64px}.pics .doc{border:1px solid var(--line);border-radius:7px;padding:4px 10px;font-size:13px}
 .empty{padding:28px 20px;color:var(--soft);max-width:46ch}
 nav{display:none}
 @media (max-width:1020px){body{grid-template-columns:1fr;grid-template-rows:auto 1fr}
@@ -91,7 +94,8 @@ nav{display:flex;gap:6px;padding:8px 12px;border-bottom:1px solid var(--line)}na
     <label id="userset">User, for tools with rules about who may see what <input id="user" autocomplete="off"></label>
     <div id="tools"></div></details>
   <div class="scroll"><div id="talk" aria-live="polite"></div></div>
-  <form id="form"><textarea id="text" rows="1" class="grow" aria-label="Message"></textarea>
+  <div id="picked" class="pics" hidden></div>
+  <form id="form"><button type="button" id="add" aria-label="Add a picture or a PDF" title="Add a picture or a PDF">+</button><input type="file" id="files" accept="image/png,image/jpeg,image/gif,image/webp,application/pdf" multiple hidden><textarea id="text" rows="1" class="grow" aria-label="Message"></textarea>
   <button type="button" id="stop" hidden>Stop</button><button class="main" id="send">Send</button></form>
 </section>
 <section class="col" id="trace" aria-label="Trace">
@@ -124,7 +128,7 @@ async function loadApps(){
 }
 function about(){
   const a=app();if(!a)return;const flow=a.kind==="flow";
-  $("agentset").hidden=flow;$("userset").hidden=!a.rules;
+  $("agentset").hidden=flow;$("add").hidden=flow;$("userset").hidden=!a.rules;
   $("about").textContent=flow?a.steps.length+" steps":a.models[0]+", "+a.tools.length+(a.tools.length===1?" tool":" tools");
   $("instructions").value=a.instructions||"";$("model").value=flow?"":a.models[0];
   const ul=el("ul");
@@ -133,6 +137,22 @@ function about(){
   $("tools").replaceChildren(ul);
   $("text").placeholder="Message "+a.name;
 }
+// Pictures and documents. Data comes with the message; the record gives them by key.
+let picked=[];
+function pics(list,box=el("div","pics")){
+  for(const f of list||[]){
+    if(!(f.type||"").startsWith("image/")){box.append(el("span","doc",f.name));continue}
+    const i=el("img");i.alt=f.name;i.title=f.name;box.append(i);
+    if(f.data)i.src="data:"+f.type+";base64,"+f.data;
+    else if(f.key)fetch("/api/files/"+f.key,{headers}).then(r=>r.ok?r.blob():null).then(b=>{if(b)i.src=URL.createObjectURL(b);else i.replaceWith(el("span","doc",f.name+" (not kept)"))})}
+  return box;
+}
+function pick(list){picked=list;$("picked").replaceChildren();pics(list,$("picked"));$("picked").hidden=!list.length;
+  if(list.length){const x=el("button","","Remove");x.type="button";x.onclick=()=>pick([]);$("picked").append(x)}}
+const read=f=>new Promise((ok,no)=>{const r=new FileReader();r.onload=()=>ok({name:f.name,type:f.type,data:r.result.split(",")[1]});r.onerror=no;r.readAsDataURL(f)});
+$("add").onclick=()=>$("files").click();
+$("files").onchange=async()=>{pick([...picked,...await Promise.all([...$("files").files].map(read))]);$("files").value="";$("text").focus()};
+$("text").addEventListener("paste",async e=>{const f=[...e.clipboardData.files];if(f.length){e.preventDefault();pick([...picked,...await Promise.all(f.map(read))])}});
 function say(cls,text){const e=el("div",cls,text);$("talk").append(e);e.scrollIntoView({block:"end"});return e}
 function fresh(){chat=crypto.randomUUID();$("talk").replaceChildren();bubble=null;$("text").focus()}
 $("fresh").onclick=()=>{if(!busy)fresh()};
@@ -142,11 +162,11 @@ $("text").oninput=e=>{e.target.style.height="auto";e.target.style.height=e.targe
 $("text").onkeydown=e=>{if(e.key==="Enter"&&!e.shiftKey&&!e.isComposing){e.preventDefault();$("form").requestSubmit()}};
 
 $("form").onsubmit=async e=>{
-  e.preventDefault();const text=$("text").value.trim();if(!text)return;$("text").value="";$("text").style.height="";
+  e.preventDefault();const text=$("text").value.trim();if(!text&&!(picked.length&&!busy))return;$("text").value="";$("text").style.height="";
   if(busy){await post("/api/say",{chat,text});return}
   const a=app();if(!a)return;
-  say("said user",text);bubble=null;busy=true;$("stop").hidden=false;$("send").textContent="Add";
-  const body={app:a.name,text,chat};
+  if(text)say("said user",text);if(picked.length)$("talk").append(pics(picked,el("div","pics mine")));bubble=null;busy=true;$("stop").hidden=false;$("send").textContent="Add";
+  const body={app:a.name,text,chat};if(picked.length&&a.kind==="agent")body.files=picked;pick([]);
   if(a.kind==="agent"){if($("instructions").value!==a.instructions)body.instructions=$("instructions").value;
     if($("model").value.trim()!==a.models[0])body.model=$("model").value.trim()}
   if(a.rules&&$("user").value.trim())body.user=$("user").value.trim();
@@ -165,6 +185,7 @@ function handle(e){
   if(e.type!=="done")bubble=null;
   if(e.type==="tool_start")say("act",e.name+"("+Object.entries(e.data).map(([k,v])=>k+": "+show(v)).join(", ")+")");
   else if(e.type==="tool_end"&&!e.data.ok)say("act bad",e.text);
+  else if(e.type==="tool_end"&&e.data.files.length){const b=pics(e.data.files);$("talk").append(b);b.scrollIntoView({block:"end"})}
   else if(e.type==="step_start")say("act","step "+e.name);
   else if(e.type==="step_end"&&!app().tools){const t=e.text;if(t)say("said",t)}
   else if(e.type==="say")say("said user",e.text);
@@ -249,12 +270,12 @@ function walk(r,deep,start,span,rows){
   for(const{e,k}of items){
     if(k){rows.push(row("inner"+(k.status==="failed"?" bad":""),k.name||k.kind,k.started,(k.ended||Date.now()/1000)-k.started,[["Input",k.input],["Output",k.output],["Error",k.error]],deep,start,span));walk(k,deep+1,start,span,rows);continue}
     const d=e.data;
-    if(e.kind==="model"){const parts=[["Instructions",d.instructions],...(d.new||[]).map(m=>[m.role==="tool"?"Result of "+m.name:m.role==="user"?"User":"Assistant",m.text]),["Answer",d.text]];
+    if(e.kind==="model"){const parts=[["Instructions",d.instructions],...(d.new||[]).map(m=>[m.role==="tool"?"Result of "+m.name:m.role==="user"?"User":"Assistant",m.files?pics(m.files,el("div","pics")):"",m.text]).flatMap(([k,f,t])=>[[k,t],[k+", files",f]]),["Answer",d.text]];
       if(d.calls?.length)parts.push(["Tools it asked for",d.calls.map(c=>({[c.name]:c.args}))]);
       parts.push(["Numbers",`${d.tokens_in} tokens in, ${d.tokens_out} out${cache(d)}, cost ${money(d.cost)}`+(d.first_token!=null?`, first text after ${secs(d.first_token)}`:"")]);
       rows.push(row("model",e.name,e.at,e.seconds,parts,deep,start,span))}
     else if(e.kind==="tool_end"){const s=r.events.find(x=>x.kind==="tool_start"&&x.data.id===d.id);
-      rows.push(row("tool"+(d.ok===false?" bad":""),e.name,e.at,e.seconds,[["Arguments",s?.data.args],["Result",d.result]],deep,start,span))}
+      rows.push(row("tool"+(d.ok===false?" bad":""),e.name,e.at,e.seconds,[["Arguments",s?.data.args],["Result",d.result],["Files",d.files?pics(d.files):""]],deep,start,span))}
     else if(e.kind==="tool_start"&&!finished.has(d.id))rows.push(row("tool bad",e.name+" (not finished)",e.at,0,[["Arguments",d.args]],deep,start,span));
     else if(e.kind==="step_end")rows.push(row("step",e.name,e.at,e.seconds,[["Output",d.output]],deep,start,span));
     else if(e.kind==="use")rows.push(row("","used "+e.name,e.at,0,[["Amount",amount(d.quantity,d.unit)],["Cost",money(d.cost)]],deep,start,span));
