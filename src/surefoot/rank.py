@@ -22,11 +22,14 @@ from .units import used
 
 Embed = Callable[[list[str]], Any]
 Score = Callable[[str, list[str]], Any]
+_PATIENCE = 10.0  # a search can do without its reranker, so nobody waits long for it
 _SIZE = 768  # numbers for one passage, where the model lets us choose; more help little and take more space
 
 
 class Service(HttpModel):
     """An HTTP API that gives one JSON answer. It is asked again if it is busy."""
+
+    patience = float(engine.PATIENCE)  # the longest wait it may ask for
 
     def __init__(self, name: str, base_url: str, key: str, provider: str) -> None:
         super().__init__(name, base_url, key)
@@ -37,7 +40,7 @@ class Service(HttpModel):
             try:
                 return await self.post(path, {k: v for k, v in body.items() if v is not None})
             except ModelError as error:
-                if not error.retry or attempt == engine.RETRIES or error.wait > engine.PATIENCE:
+                if not error.retry or attempt == engine.RETRIES or error.wait > self.patience:
                     raise
                 wait = error.wait + engine.BACKOFF * 2**attempt * random.uniform(0.8, 1.2)  # noqa: S311
                 if run := engine.current.get():
@@ -230,6 +233,7 @@ class Reranker:
 class _RemoteReranker(Reranker):
     def __init__(self, service: Service) -> None:
         self.service, self.name = service, f"{service.provider.lower()}/{service.model}"
+        service.patience = _PATIENCE
 
     def check(self) -> None:
         self.service.check()
@@ -311,14 +315,21 @@ class _ModelReranker(Reranker):
 
 
 async def ask_model(model: Model, request: Request, kind: str) -> str:
-    """One question to a model beside the conversation. It counts for the run."""
-    started = time.perf_counter()
-    async for item in model.stream(request):
-        if isinstance(item, Reply):
-            if run := engine.current.get():
-                run.account(kind, model, item, time.perf_counter() - started)
-            return item.text
-    raise ModelError(f"{model.name} gave no complete answer.")
+    """One question to a model beside the conversation. It counts for the run. A busy model is asked twice more."""
+    for attempt in range(3):
+        started = time.perf_counter()
+        try:
+            async for item in model.stream(request):
+                if isinstance(item, Reply):
+                    if run := engine.current.get():
+                        run.account(kind, model, item, time.perf_counter() - started)
+                    return item.text
+            raise ModelError(f"{model.name} gave no complete answer.")
+        except ModelError as error:
+            if not error.retry or attempt == 2 or error.wait > _PATIENCE:
+                raise
+            await asyncio.sleep(error.wait + engine.BACKOFF * 2**attempt)
+    raise AssertionError("unreachable")
 
 
 def find_reranker(model: str | Model | Score) -> Reranker:
