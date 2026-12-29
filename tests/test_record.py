@@ -63,6 +63,11 @@ def test_a_broken_disk_does_not_stop_agents(project):
         _run_and_flush()
 
 
+def test_ids_keep_their_order():
+    ids = [record.new_id() for _ in range(3000)]
+    assert ids == sorted(set(ids))
+
+
 def test_failures_and_their_place():
     with pytest.raises(AssertionError):
         Agent(model=Scripted(), name="empty").run("?")

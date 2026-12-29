@@ -39,9 +39,17 @@ _INSERT_EVENT = "insert into events (run, at, seconds, kind, name, data) values 
 _listeners: list[Callable[[dict[str, Any]], None]] = []
 
 
+_last = (0, 0)  # the millisecond of the newest id, and how many ids it has had before
+_ids = threading.Lock()
+
+
 def new_id() -> str:
-    """Sorts by time."""
-    return f"{time.time_ns() // 1_000_000:011x}{secrets.token_hex(4)}"
+    """Sorts by time, and by order within one millisecond."""
+    global _last
+    with _ids:
+        now = max(time.time_ns() // 1_000_000, _last[0])  # a clock can be set back
+        _last = (now, _last[1] + 1 if now == _last[0] else 0)
+        return f"{now:011x}{_last[1]:03x}{secrets.token_hex(4)}"
 
 
 def on_event(listener: Callable[[dict[str, Any]], None]) -> Callable[[dict[str, Any]], None]:

@@ -8,7 +8,16 @@ from surefoot.errors import LimitReached
 from surefoot.testing import Scripted, call
 from surefoot.unit_prices import UNIT_CHANGES, UNIT_PRICES, list_prices
 
-PRICES = "[prices.voice]\nminute = 0.6\n[prices.art]\nimages = 0.03\n[prices.search]\nsearch = 0.01\n[prices.tavily]\nsearch = 0.02\n"
+PRICES = """
+[prices.voice]
+minute = 0.6
+[prices.art]
+images = 0.03
+[prices.search]
+search = 0.01
+[prices.tavily]
+search = 0.02
+"""
 
 
 def spend(*args, **options):
