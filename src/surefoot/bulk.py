@@ -75,6 +75,7 @@ def bulk(
     save: str | Path | None = None,
     max_cost: float | None = None,
     progress: bool | None = None,
+    user: Any = None,
 ) -> BulkResult:
     """Run many inputs. One failure does not stop the others.
 
@@ -90,7 +91,7 @@ def bulk(
     _nobody_to_ask(what)
     if progress is None:
         progress = sys.stderr.isatty()
-    return submit(_all(what, rows, parallel, Path(save) if save else None, max_cost, progress)).result()
+    return submit(_all(what, rows, parallel, Path(save) if save else None, max_cost, progress, user)).result()
 
 
 def _nobody_to_ask(what: Any) -> None:
@@ -108,7 +109,13 @@ def _nobody_to_ask(what: Any) -> None:
 
 
 async def _all(
-    what: Runnable, rows: list[Any], parallel: int, save: Path | None, max_cost: float | None, progress: bool
+    what: Runnable,
+    rows: list[Any],
+    parallel: int,
+    save: Path | None,
+    max_cost: float | None,
+    progress: bool,
+    user: Any,
 ) -> BulkResult:
     finished = _load(save)
     result = BulkResult([Item(r) for r in rows])
@@ -127,7 +134,7 @@ async def _all(
                 item.error = f"not started: max_cost of ${max_cost:.2f} was reached"
             else:
                 try:
-                    made = await what.arun(row)
+                    made = await what.arun(row, user=user)
                     item.output, item.cost, item.run = made.output, made.cost, made.id
                     if max_cost is not None and made.cost is None:
                         raise LimitReached("max_cost needs a known price. Add it under [prices] in surefoot.toml.")

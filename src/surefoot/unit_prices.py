@@ -10,6 +10,7 @@ https://deepgram.com/pricing
 https://api-dashboard.search.brave.com/documentation/pricing
 https://docs.tavily.com/documentation/api-credits
 https://exa.ai/blog/best-ai-search-apis
+https://docs.voyageai.com/docs/pricing
 
 Free allowances, batch prices, plans and short promotions are not included, except where noted.
 `surefoot prices` prints this list.
@@ -85,6 +86,19 @@ UNIT_PRICES: dict[str, dict[str, Rate]] = {
     # Deepgram shows these as reduced prices without an end date. The usual ones are 0.0077 and 0.0092.
     "nova-3": {"minute": 0.0048},
     "nova-3-multilingual": {"minute": 0.0058},
+    # Embeddings and rerankers. Cohere and Jina show no price for one request.
+    "gemini-embedding-2": {"token": 0.2 / _M},
+    "gemini-embedding-001": {"token": 0.15 / _M},
+    "text-embedding-3-small": {"token": 0.02 / _M},
+    "text-embedding-3-large": {"token": 0.13 / _M},
+    "voyage-4-large": {"token": 0.12 / _M},
+    "voyage-4": {"token": 0.06 / _M},
+    "voyage-4-lite": {"token": 0.02 / _M},
+    "voyage-code-4": {"token": 0.12 / _M},
+    "voyage-finance-2": {"token": 0.12 / _M},
+    "voyage-law-2": {"token": 0.12 / _M},
+    "rerank-3": {"token": 0.05 / _M},
+    "rerank-3-lite": {"token": 0.02 / _M},
     # Web search
     "claude-web-search": {"search": 10 / _K},
     "openai-web-search": {"search": 10 / _K},

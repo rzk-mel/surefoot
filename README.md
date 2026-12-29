@@ -59,6 +59,7 @@ surefoot dev
 | Tools from a web API or from LangChain | `from_openapi("api.yaml")`, `from_langchain(tool)` |
 | Your agent inside Claude Code or another program | `surefoot serve app.py --mcp` |
 | Your own order of steps, with branches and loops | `Flow()` |
+| Answers from your documents | `Agent(tools=[Knowledge("docs/")])` |
 | Several agents that work together | `Agent(tools=[other_agent])` |
 | Tests without a model | `surefoot.testing.Scripted` |
 | Different settings on your laptop and in production | `surefoot.toml` |
@@ -93,6 +94,30 @@ works, the question appears in the terminal or as a form in `surefoot dev`.
 
 `surefoot lock` remembers what outside tools look like. If a server changes one later, surefoot refuses it until you have
 looked at the difference. A started server does not get your environment variables, so it cannot read your other keys.
+
+## Your documents
+
+```python
+from surefoot import Agent, Knowledge
+
+docs = Knowledge("docs/")  # Word, Excel, PowerPoint, PDF, Markdown, web pages, tables
+agent = Agent("Answer from the handbook and name the source.", tools=[docs])
+```
+
+This searches by words and needs no other model. Two more words make it better:
+
+```python
+docs = Knowledge(
+    "docs/",
+    embed="gemini/gemini-embedding-2",  # also finds "holiday" if the text says "leave"
+    rerank="cohere/rerank-v5.0-fast",  # puts the best passages first: a service, a local model, a language model, a function
+    access=lambda user, path: user.department in path,  # who may see which file
+)
+```
+
+`surefoot dev` and `surefoot search app.py "a question"` show where every passage stood before and after the ranking. The
+index is a file next to your record, and only what changed is read again. If you already have a vector database, give
+`Knowledge` a function that asks it.
 
 ## Flows
 

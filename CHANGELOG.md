@@ -14,3 +14,6 @@ First version.
 - Short names for Mistral, DeepSeek, xAI, Moonshot, Z.ai, Groq, Cerebras, Together, Fireworks, Hugging Face and OpenRouter.
 - Thoughts of models such as DeepSeek and Kimi travel along with their tool calls, and structured answers work on servers without JSON schemas, also together with tools.
 - Real recorded answers of 15 services are part of the tests, and a weekly check runs local models on GitHub.
+- `Knowledge()` lets agents search your documents: by words, by meaning or both, with rerankers, rules about who may see what, and a view of the ranking.
+- `user=` on every way to run says who an agent works for.
+- `surefoot search` shows what a search finds and how it was ranked.

@@ -65,6 +65,10 @@ pre{font:12.5px/1.55 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere;mar
 .time{text-align:right;font-variant-numeric:tabular-nums;color:var(--soft)}
 .inside{padding:4px 16px 14px;background:var(--ground)}
 .inside h4{margin:10px 0 0;font-size:12px;font-weight:600;color:var(--soft)}
+.rank{border-collapse:collapse;width:100%;font-size:12.5px;margin:4px 0;font-variant-numeric:tabular-nums}
+.rank th,.rank td{text-align:left;vertical-align:top;padding:5px 8px 5px 0;border-bottom:1px solid var(--line)}
+.rank th{color:var(--soft);font-weight:600}.rank td:first-child{white-space:nowrap}.rank td:last-child{overflow-wrap:anywhere;padding-right:0}.rank .out{color:var(--soft)}
+.rank .up{color:var(--accent)}.rank .down{color:var(--bad)}.rank td div{white-space:pre-wrap;max-height:6em;overflow:auto}
 .empty{padding:28px 20px;color:var(--soft);max-width:46ch}
 nav{display:none}
 @media (max-width:1020px){body{grid-template-columns:1fr;grid-template-rows:auto 1fr}
@@ -84,6 +88,7 @@ nav{display:flex;gap:6px;padding:8px 12px;border-bottom:1px solid var(--line)}na
   <details class="set" id="setup"><summary id="about"></summary>
     <div id="agentset"><label>Instructions, for this page only <textarea id="instructions"></textarea></label>
     <label>Model, for this page only <input id="model"></label></div>
+    <label id="userset">User, for tools with rules about who may see what <input id="user" autocomplete="off"></label>
     <div id="tools"></div></details>
   <div class="scroll"><div id="talk" aria-live="polite"></div></div>
   <form id="form"><textarea id="text" rows="1" class="grow" aria-label="Message"></textarea>
@@ -119,7 +124,7 @@ async function loadApps(){
 }
 function about(){
   const a=app();if(!a)return;const flow=a.kind==="flow";
-  $("agentset").hidden=flow;
+  $("agentset").hidden=flow;$("userset").hidden=!a.rules;
   $("about").textContent=flow?a.steps.length+" steps":a.models[0]+", "+a.tools.length+(a.tools.length===1?" tool":" tools");
   $("instructions").value=a.instructions||"";$("model").value=flow?"":a.models[0];
   const ul=el("ul");
@@ -144,6 +149,7 @@ $("form").onsubmit=async e=>{
   const body={app:a.name,text,chat};
   if(a.kind==="agent"){if($("instructions").value!==a.instructions)body.instructions=$("instructions").value;
     if($("model").value.trim()!==a.models[0])body.model=$("model").value.trim()}
+  if(a.rules&&$("user").value.trim())body.user=$("user").value.trim();
   try{
     const r=await post("/api/chat",body);if(!r.ok)throw Error((await r.json()).error);
     const reader=r.body.pipeThrough(new TextDecoderStream()).getReader();let rest="";
@@ -252,10 +258,24 @@ function walk(r,deep,start,span,rows){
     else if(e.kind==="tool_start"&&!finished.has(d.id))rows.push(row("tool bad",e.name+" (not finished)",e.at,0,[["Arguments",d.args]],deep,start,span));
     else if(e.kind==="step_end")rows.push(row("step",e.name,e.at,e.seconds,[["Output",d.output]],deep,start,span));
     else if(e.kind==="use")rows.push(row("","used "+e.name,e.at,0,[["Amount",amount(d.quantity,d.unit)],["Cost",money(d.cost)]],deep,start,span));
+    else if(e.kind==="search"){const c=d.candidates||[],used=c.filter(x=>x.after).length;
+      rows.push(row("inner","ranked "+c.length+" passages",e.at,e.seconds,[["Question",d.question],["Passages, "+used+" of "+c.length+" used",ranking(c)],["Reranker",d.reranker||"none"],["Time",Object.entries(d.seconds||{}).map(([k,v])=>k+" "+secs(v)).join(", ")]],deep,start,span))}
     else if(e.kind==="error")rows.push(row("bad",e.name,e.at,0,[["Error",d.error],["Where",d.trace]],deep,start,span));
     else if(!["tool_start","step_start"].includes(e.kind)){const names={say:"user added",answer:"permission: "+d.answer,shrink:"shortened context",summary:"summary",retry:"retry",question:"question: "+d.answer};
       rows.push(row("",names[e.kind]||e.kind,e.at,e.seconds,[["Details",d]],deep,start,span))}
   }
+}
+// The order before and after the reranker, side by side.
+function ranking(list){
+  const t=el("table","rank"),h=el("tr");
+  for(const[n,about]of[["After","Position in the end"],["Before","Position before the reranker"],["Words","Position in the search by words"],["Meaning","Position in the search by meaning"],["Score","From the reranker"],["Passage",""]]){const c=el("th","",n);c.title=about;h.append(c)}
+  t.append(h);
+  for(const c of[...list].sort((a,b)=>(a.after||1e9)-(b.after||1e9)||a.before-b.before)){
+    const r=el("tr",c.after?"":"out"),move=c.after?c.before-c.after:0;
+    const now=el("td","",c.after??"left out");if(move)now.append(el("span",move>0?"up":"down",(move>0?" up ":" down ")+Math.abs(move)));
+    const p=el("td");p.append(el("b","",c.source),el("div","",c.text));
+    r.append(now,el("td","",c.before),el("td","",c.words??""),el("td","",c.meaning??""),el("td","",c.score==null?"":c.score.toFixed(3)),p);t.append(r)}
+  return t;
 }
 function row(cls,name,at,seconds,parts,deep,start,span){
   const d=el("details","item "+cls),s=el("summary"),n=el("span","name",name),lane=el("span","lane"),bar=el("span","bar");
@@ -263,7 +283,7 @@ function row(cls,name,at,seconds,parts,deep,start,span){
   bar.style.left=Math.min(99,Math.max(0,(at-start)/span*100))+"%";bar.style.width=Math.min(100,seconds/span*100)+"%";
   lane.append(bar);s.append(n,lane,el("span","time",seconds?secs(seconds):""));d.append(s);
   const box=el("div","inside");
-  for(const[k,v]of parts){if(v===undefined||v===null||v==="")continue;box.append(el("h4","",k),el("pre","",show(v)))}
+  for(const[k,v]of parts){if(v===undefined||v===null||v==="")continue;box.append(el("h4","",k),v instanceof Node?v:el("pre","",show(v)))}
   d.append(box);return d;
 }
 $("detail").append(el("div","empty","Send a message, or pick a run on the left. You see every step here: what the model read, which tools it used, how long it took and what it cost."));

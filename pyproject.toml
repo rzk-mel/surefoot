@@ -23,6 +23,7 @@ dynamic = ["version"]
 [project.optional-dependencies]
 login = ["cryptography>=42", "keyring>=25"]
 yaml = ["pyyaml>=6"]
+documents = ["pypdf>=6", "numpy>=2"]
 
 [project.urls]
 Repository = "https://github.com/rzk-mel/surefoot"
@@ -34,7 +35,8 @@ surefoot = "surefoot.cli:main"
 [dependency-groups]
 dev = [
   "anthropic>=2.20", "cryptography>=42", "keyring>=25", "langchain-core>=1", "mcp>=2.3",
-  "mypy>=1.18", "openai>=3.70", "pydantic>=2.10", "pytest>=9", "pytest-cov>=6", "pyyaml>=6", "ruff>=0.13",
+  "mypy>=1.18", "numpy>=2", "openai>=3.70", "openpyxl>=3.1", "pydantic>=2.10", "pypdf>=6",
+  "pytest>=9", "pytest-cov>=6", "python-docx>=1.1", "python-pptx>=1", "pyyaml>=6", "ruff>=0.13",
 ]
 
 [tool.hatch.version]
@@ -66,6 +68,10 @@ skip_covered = true
 [tool.mypy]
 strict = true
 files = ["src"]
+
+[[tool.mypy.overrides]]
+module = "sentence_transformers.*"
+ignore_missing_imports = true
 
 [tool.ruff]
 line-length = 120
