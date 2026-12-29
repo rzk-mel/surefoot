@@ -31,7 +31,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        model: ["qwen3:4b", "granite4:3b"]
+        # Qwen thinks for a long time on a machine without a graphics card, so it does not hold up pull requests.
+        model: ${{ fromJSON(github.event_name == 'pull_request' && '["granite4:3b"]' || '["granite4:3b", "qwen3:4b"]') }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
