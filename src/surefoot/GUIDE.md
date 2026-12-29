@@ -22,7 +22,8 @@ print(result.trace())
 
 `Agent(instructions, *, model, tools, output, name, description, approve, max_steps, max_cost, context_limit, options)`
 
-- `model`: `claude-...`, `gpt-...`, `gemini-...`, `ollama/<name>`, a list to fall back on, or
+- `model`: `claude-...`, `gpt-...`, `gemini-...`, `ollama/<name>`, `mistral/<name>` (also deepseek, xai, moonshot,
+  zai, groq, cerebras, together, fireworks, huggingface, openrouter), a list to fall back on, or
   `OpenAICompatible(name, base_url, key="NAME_OF_ENV_VARIABLE")`. Without it, `surefoot.toml` or `SUREFOOT_MODEL` decides.
 - `output`: a dataclass, TypedDict, pydantic model, or a type like `int` or `list[str]`. `result.output` has that type.
 - `options`: extra fields for the provider's API, unchanged.

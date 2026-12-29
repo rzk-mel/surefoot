@@ -11,3 +11,6 @@ First version.
 - Tools from outside: `MCP()`, `from_openapi()` and `from_langchain()`, with `surefoot tools` and `surefoot lock`.
 - `surefoot login` for MCP servers that need a login in the browser, stored encrypted, and forms for servers that ask questions.
 - `surefoot serve --mcp` lets other programs use your agents.
+- Short names for Mistral, DeepSeek, xAI, Moonshot, Z.ai, Groq, Cerebras, Together, Fireworks, Hugging Face and OpenRouter.
+- Thoughts of models such as DeepSeek and Kimi travel along with their tool calls, and structured answers work on servers without JSON schemas.
+- Real recorded answers of 15 services are part of the tests, and a weekly check runs local models on GitHub.

@@ -46,6 +46,8 @@ surefoot dev
 | --- | --- |
 | An agent with tools | `Agent(tools=[...])` and `@tool` |
 | Claude, GPT, Gemini, or a local model | `model="claude-..."`, `"gpt-..."`, `"gemini-..."`, `"ollama/..."` |
+| Another service | `"mistral/..."`, `"deepseek/..."`, `"xai/..."`, `"moonshot/..."`, `"zai/..."`, `"groq/..."`, `"cerebras/..."`, `"together/..."`, `"fireworks/..."`, `"huggingface/..."`, `"openrouter/..."` |
+| Any other server that speaks the format of OpenAI | `OpenAICompatible("name", "https://...", key="NAME_OF_THE_VARIABLE")` |
 | A second model if the first one fails | `model=["claude-...", "gpt-..."]` |
 | Answers with a fixed form | `Agent(output=MyDataclass)` |
 | Text while it is written | `for event in agent.stream(text)` |
@@ -114,6 +116,20 @@ run at the same time. `flow.mermaid()` draws the picture.
 No. surefoot stands on its own, and its only dependency is an HTTP client. `from_langchain()` is there for people who
 already have tools written for LangChain and do not want to write them again. OpenAPI has nothing to do with OpenAI: it
 is the common way to describe a web API, and `from_openapi()` turns such a description into tools.
+
+## Which models are tested, and how
+
+| How | What |
+| --- | --- |
+| Live, with a key | Gemini 3.8 Flash, 3.6 Flash and 3.5 Flash-Lite |
+| Live, on the servers of GitHub, every week | Qwen and Granite through Ollama |
+| Real recorded answers, compared with the official packages | Claude, OpenAI, Mistral, DeepSeek, Z.ai, Groq, OpenRouter, Hugging Face, Cloudflare, Azure, Bedrock, Snowflake, GitHub Copilot, Meta, Crusoe |
+| Requests, checked against the types of the official packages | the formats of Claude and OpenAI, which all others use too |
+| Not tested yet | xAI, Moonshot, Cerebras, Together, Fireworks. They speak the same format. |
+
+The recordings come from the tests of [Pydantic AI](https://github.com/pydantic/pydantic-ai). A recording shows that
+answers are read correctly. It cannot show whether a service accepts every request, so run
+`python scripts/live_check.py <model>` once if you have a key.
 
 ## Light and fast
 

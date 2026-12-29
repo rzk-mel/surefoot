@@ -1,0 +1,11 @@
+data: {"choices":[{"index":0,"delta":{"content":null,"tool_calls":[{"function":{"name":"get_weather"},"id":"toolu_016kCMMwHkP9BEEFZwuKBF8V","index":0,"type":"function"}]}}],"created":1788538002,"id":"msg_011CeigkxwJdSzyj2bwhymMM","model":"claude-haiku-4.5"}
+
+data: {"choices":[{"index":0,"delta":{"content":null,"tool_calls":[{"function":{"arguments":""},"index":0}]}}],"created":1788538002,"id":"msg_011CeigkxwJdSzyj2bwhymMM","model":"claude-haiku-4.5"}
+
+data: {"choices":[{"index":0,"delta":{"content":null,"tool_calls":[{"function":{"arguments":"{\"city\": "},"index":0}]}}],"created":1788538002,"id":"msg_011CeigkxwJdSzyj2bwhymMM","model":"claude-haiku-4.5"}
+
+data: {"choices":[{"index":0,"delta":{"content":null,"tool_calls":[{"function":{"arguments":"\"Paris\"}"},"index":0}]}}],"created":1788538002,"id":"msg_011CeigkxwJdSzyj2bwhymMM","model":"claude-haiku-4.5"}
+
+data: {"choices":[{"finish_reason":"tool_calls","index":0,"delta":{"content":null}}],"created":1788538002,"id":"msg_011CeigkxwJdSzyj2bwhymMM","usage":{"completion_tokens":54,"prompt_tokens":569,"prompt_tokens_details":{"cached_tokens":0},"total_tokens":623},"model":"claude-haiku-4.5","copilot_usage":{"token_details":[{"batch_size":1000000,"cost_per_batch":100000000000,"model":"claude-haiku-4.5","token_count":569,"token_type":"input"},{"batch_size":1000000,"cost_per_batch":10000000000,"model":"claude-haiku-4.5","token_count":0,"token_type":"cache_read"},{"batch_size":1000000,"cost_per_batch":125000000000,"model":"claude-haiku-4.5","token_count":0,"token_type":"cache_write"},{"batch_size":1000000,"cost_per_batch":500000000000,"model":"claude-haiku-4.5","token_count":54,"token_type":"output"}],"total_nano_aiu":83900000}}
+
+data: [DONE]

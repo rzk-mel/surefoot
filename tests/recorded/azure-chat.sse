@@ -1,0 +1,11 @@
+data: {"choices":[],"created":0,"id":"","model":"","object":"","prompt_filter_results":[{"prompt_index":0,"content_filter_results":{"hate":{"filtered":false,"severity":"safe"},"jailbreak":{"detected":false,"filtered":false},"self_harm":{"filtered":false,"severity":"safe"},"sexual":{"filtered":false,"severity":"safe"},"violence":{"filtered":false,"severity":"safe"}}}]}
+
+data: {"choices":[{"content_filter_results":{},"delta":{"content":"","refusal":null,"role":"assistant"},"finish_reason":null,"index":0,"logprobs":null}],"created":1793217758,"id":"chatcmpl-Ee4906wNxSPEllPb7SgWj4gMbp18L","model":"gpt-6-sol-2026-09-22","obfuscation":"9kZZFW","object":"chat.completion.chunk","service_tier":"default","system_fingerprint":null,"usage":null}
+
+data: {"choices":[{"content_filter_results":{"protected_material_text":{"detected":false,"filtered":false}},"delta":{"content":"OK"},"finish_reason":null,"index":0,"logprobs":null}],"created":1793217758,"id":"chatcmpl-Ee4906wNxSPEllPb7SgWj4gMbp18L","model":"gpt-6-sol-2026-09-22","obfuscation":"Gxzfdz","object":"chat.completion.chunk","service_tier":"default","system_fingerprint":null,"usage":null}
+
+data: {"choices":[{"content_filter_results":{},"delta":{},"finish_reason":"stop","index":0,"logprobs":null}],"created":1793217758,"id":"chatcmpl-Ee4906wNxSPEllPb7SgWj4gMbp18L","model":"gpt-6-sol-2026-09-22","obfuscation":"QE","object":"chat.completion.chunk","service_tier":"default","system_fingerprint":null,"usage":null}
+
+data: {"choices":[],"created":1793217758,"id":"chatcmpl-Ee4906wNxSPEllPb7SgWj4gMbp18L","latency_checkpoint":{"engine_tbt_ms":8,"engine_ttft_ms":198,"engine_ttlt_ms":238,"pre_inference_ms":84,"service_tbt_ms":13,"service_ttft_ms":905,"service_ttlt_ms":957,"user_visible_ttft_ms":821},"model":"gpt-6-sol-2026-09-22","obfuscation":"N","object":"chat.completion.chunk","routing":{"serving_pipereplica":"d20261024102238-369b91c5-prefill-r17-dp0-prefill"},"service_tier":"default","system_fingerprint":null,"usage":{"completion_tokens":4,"completion_tokens_details":{"accepted_prediction_tokens":0,"audio_tokens":0,"reasoning_tokens":0,"rejected_prediction_tokens":0},"prompt_tokens":4520,"prompt_tokens_details":{"audio_tokens":0,"cache_write_tokens":0,"cached_tokens":4032},"total_tokens":4524,"logfire_ai_gateway":{"cost":"0.0018224"},"pydantic_ai_gateway":{"cost_estimate":"0.0018224"}}}
+
+data: [DONE]

@@ -5,12 +5,13 @@ import datetime as dt
 import json
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import TypedDict
 
 import pytest
 
 from surefoot import Agent, OpenAICompatible, SurefootError, record, tool
 from surefoot.errors import ModelError
-from surefoot.models import Request, Usage, bill, find
+from surefoot.models import _OTHERS, Request, Usage, bill, find
 from surefoot.models.anthropic import Anthropic
 from surefoot.models.openai import OpenAI
 from surefoot.models.prices import CHANGES, PRICES
@@ -398,3 +399,88 @@ def test_long_caches_are_told_apart(fake):
         events[-1]["response"]["usage"]["input_tokens_details"]["cache_write_tokens"] = 9
         fake.replies = [events]
         assert Agent(model=OpenAI("gpt-6-luna", fake.url), options=options).run("?").usage == expected
+
+
+class Shop(TypedDict):
+    left: int
+
+
+def test_a_server_without_schemas_is_asked_in_words(fake):
+    def refuse(what):
+        return (400, {}, {"error": {"message": f"This {what} type is unavailable now"}})
+
+    done = [{"choices": [{"delta": {"content": '```json\n{"left": 12}\n```'}, "finish_reason": "stop"}]}]
+    fake.replies = [refuse("response_format"), refuse("json_object"), done, done]
+    agent = Agent("Help.", model=OpenAICompatible("m", fake.url), output=Shop)
+    assert agent.run("tea?").output == agent.run("tea?").output == {"left": 12}
+    forms = [body.get("response_format", {}).get("type") for _, _, body in fake.seen]
+    assert forms == ["json_schema", "json_object", None, None]  # and it remembers
+    assert '"left"' in fake.seen[1][2]["messages"][0]["content"]
+    assert fake.seen[0][2]["messages"][0]["content"] == "Help."
+    fake.replies = [(400, {}, {"error": {"message": "no such product"}})]
+    with pytest.raises(ModelError, match="no such product"):
+        agent.run("tea?")
+
+
+@pytest.mark.parametrize(
+    ("pieces", "back"),
+    [
+        ([{"reasoning_content": "h"}, {"reasoning_content": "m"}], {"reasoning_content": "hm"}),
+        ([{"reasoning": "h"}, {"reasoning": "m"}], {"reasoning": "hm"}),
+        (
+            [
+                {"reasoning": "h", "reasoning_details": [{"type": "reasoning.text", "index": 0, "text": "h"}]},
+                {"reasoning": "m", "reasoning_details": [{"type": "reasoning.text", "index": 0, "text": "m"}]},
+                {"reasoning_details": [{"type": "reasoning.text", "index": 0, "signature": "s"}]},
+                {"reasoning_details": [{"type": "reasoning.encrypted", "index": 1, "data": "x"}]},
+            ],
+            {
+                "reasoning_details": [
+                    {"type": "reasoning.text", "index": 0, "text": "hm", "signature": "s"},
+                    {"type": "reasoning.encrypted", "index": 1, "data": "x"},
+                ]
+            },
+        ),
+    ],
+)
+def test_thoughts_go_back_with_the_calls(fake, pieces, back):
+    call = {"index": 0, "id": "c", "type": "function", "function": {"name": "stock", "arguments": '{"product": "tea"}'}}
+    asked = [{"choices": [{"delta": d}]} for d in [*pieces, {"tool_calls": [call]}]]
+    fake.replies = [[*asked, "[DONE]"], [{"choices": [{"delta": {"content": "12"}, "finish_reason": "stop"}]}]]
+    result = Agent(model=OpenAICompatible("m", fake.url), tools=[stock]).run("tea?")
+    sent = fake.seen[1][2]["messages"][1]
+    assert {k: v for k, v in sent.items() if k not in ("role", "content", "tool_calls")} == back
+    assert result.text == "12"
+    # Another model must not get them.
+    other = OpenAICompatible("n", fake.url)._message(result.messages[1])
+    assert set(other) == {"role", "content", "tool_calls"}
+
+
+def test_deepseek_gets_all_thoughts_back(fake, monkeypatch):
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "secret")
+    model = find("deepseek/deepseek-flash")
+    assert model.body(Request("", [], schema={"type": "object"}))["response_format"] == {"type": "json_object"}
+    model.base_url = fake.url
+    delta = {"reasoning_content": "hm", "content": "hi"}
+    fake.replies = [[{"choices": [{"delta": delta, "finish_reason": "stop"}]}]]
+    answer = Agent(model=model).run("hello").messages[-1]
+    assert model._message(answer) == {"role": "assistant", "content": "hi", "reasoning_content": "hm"}
+    call = {"id": "c", "name": "stock", "args": {}}
+    foreign = {"role": "assistant", "text": "", "calls": [call], "raw": ["?"], "by": "gpt"}
+    assert model._message(foreign)["reasoning_content"] == ""
+
+
+def test_a_wrong_call_that_the_server_refuses_is_tried_again(fake):
+    refused = {"error": {"message": "Tool call validation failed", "code": "tool_use_failed"}}
+    fake.replies = [(400, {}, refused), [{"choices": [{"delta": {"content": "ok"}, "finish_reason": "stop"}]}]]
+    assert Agent(model=OpenAICompatible("m", fake.url)).run("hi").text == "ok"
+
+
+@pytest.mark.parametrize("prefix", _OTHERS)
+def test_short_names(prefix, monkeypatch):
+    address, key, _ = _OTHERS[prefix]
+    monkeypatch.delenv(key, raising=False)
+    model = find(f"{prefix}/some/model")
+    assert (model.model, model.base_url, model.name) == ("some/model", address, f"{prefix}/some/model")
+    with pytest.raises(SurefootError, match=key):
+        model.check()

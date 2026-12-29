@@ -1,0 +1,508 @@
+{
+ "cloudflare": {
+  "format": "chat",
+  "from": "test_cloudflare/test_chat[@cf-meta-llama-4-scout-17b-16e-instruct-True].yaml",
+  "text": "Hi",
+  "calls": [],
+  "usage": [
+   22,
+   2
+  ],
+  "cut": false,
+  "back": []
+ },
+ "deepseek-tool": {
+  "format": "chat",
+  "from": "test_deepseek_chat_web_tools/test_web_fetch_with_output_tool[streamed].yaml",
+  "text": "",
+  "calls": [
+   [
+    "call_01_CNCKhpCtgKjOwP9ukZNx6811",
+    "final_result",
+    {
+     "title": "Sample Slide Show"
+    }
+   ]
+  ],
+  "usage": [
+   738,
+   39
+  ],
+  "cut": false,
+  "back": []
+ },
+ "deepseek-responses-tool": {
+  "format": "responses",
+  "from": "test_deepseek_responses/test_deepseek_responses[function_tool_stream].yaml",
+  "text": "",
+  "calls": [
+   [
+    "call_00_xjY8Z2BvSlzgEmmw0DtH0464",
+    "get_temperature",
+    {
+     "city": "Tokyo"
+    }
+   ]
+  ],
+  "usage": [
+   366,
+   59
+  ],
+  "cut": false,
+  "back": []
+ },
+ "copilot-tool": {
+  "format": "chat",
+  "from": "test_github_copilot/test_github_copilot_claude_stream_tool_call.yaml",
+  "text": "",
+  "calls": [
+   [
+    "toolu_016kCMMwHkP9BEEFZwuKBF8V",
+    "get_weather",
+    {
+     "city": "Paris"
+    }
+   ]
+  ],
+  "usage": [
+   569,
+   54
+  ],
+  "cut": false,
+  "back": []
+ },
+ "copilot-gemini-thinking": {
+  "format": "chat",
+  "from": "test_github_copilot/test_github_copilot_gemini_thinking_stream.yaml",
+  "text": "120",
+  "calls": [],
+  "usage": [
+   19,
+   3
+  ],
+  "cut": false,
+  "back": []
+ },
+ "groq-tool": {
+  "format": "chat",
+  "from": "test_groq/test_tool_use_failed_error_streaming.yaml",
+  "text": "",
+  "calls": [
+   [
+    "fc_bfb39741-3748-4def-9886-a93fc9c64a90",
+    "get_something_by_name",
+    {
+     "name": "example"
+    }
+   ]
+  ],
+  "usage": [
+   304,
+   49
+  ],
+  "cut": false,
+  "back": [
+   "reasoning"
+  ]
+ },
+ "groq-refused-tool": {
+  "format": "chat",
+  "from": "test_groq/test_tool_use_failed_error_streaming.yaml",
+  "error": "Tool call validation failed: tool call validation failed: parameters for tool get_something_by_name did not match schema: errors: [missing properties: 'name', additionalProperties 'invalid_param' not allowed]"
+ },
+ "crusoe-glm": {
+  "format": "chat",
+  "from": "test_crusoe/test_crusoe_model_streaming.yaml",
+  "text": "1, 2, 3, 4, 5",
+  "calls": [],
+  "usage": [
+   46,
+   14
+  ],
+  "cut": false,
+  "back": []
+ },
+ "mistral-tools": {
+  "format": "chat",
+  "from": "test_mistral/test_mistral_stream_parallel_tool_calls[mistral-small-latest].yaml",
+  "text": "",
+  "calls": [
+   [
+    "Fi65w8Plu",
+    "get_weather",
+    {
+     "city": "Paris"
+    }
+   ],
+   [
+    "NpJQUR1bV",
+    "get_weather",
+    {
+     "city": "London"
+    }
+   ],
+   [
+    "lPaisIfGU",
+    "get_time",
+    {
+     "tz": "UTC"
+    }
+   ]
+  ],
+  "usage": [
+   155,
+   33
+  ],
+  "cut": false,
+  "back": []
+ },
+ "mistral-thinking-tools": {
+  "format": "chat",
+  "from": "test_mistral/test_mistral_stream_parallel_tool_calls[zai-glm-5-3].yaml",
+  "text": "I'll make all three calls at once since they're independent of each other.",
+  "calls": [
+   [
+    "chatcmpl-tool-a3e7e88e93ca0b08",
+    "get_weather",
+    {
+     "city": "Paris"
+    }
+   ],
+   [
+    "chatcmpl-tool-9c49fd171e27c24f",
+    "get_weather",
+    {
+     "city": "London"
+    }
+   ],
+   [
+    "chatcmpl-tool-9a5a1060e45bc189",
+    "get_time",
+    {
+     "tz": "UTC"
+    }
+   ]
+  ],
+  "usage": [
+   222,
+   94
+  ],
+  "cut": false,
+  "back": []
+ },
+ "mistral": {
+  "format": "chat",
+  "from": "test_mistral/test_mistral_stream_parallel_tool_calls[mistral-small-latest].yaml",
+  "text": "Here are the results:\n\n- **Paris**: Sunny in Paris.\n- **London**: Sunny in London.\n- **UTC Time**: 12:00 in UTC.",
+  "calls": [],
+  "usage": [
+   212,
+   36
+  ],
+  "cut": false,
+  "back": []
+ },
+ "openai-chat-tool": {
+  "format": "chat",
+  "from": "test_openai/test_run_stream_sync_streams_real_model.yaml",
+  "text": "",
+  "calls": [
+   [
+    "call_ZR5UUuTt3pf61kjwAJIYdVMj",
+    "get_capital",
+    {
+     "country": "UK"
+    }
+   ]
+  ],
+  "usage": [
+   53,
+   15
+  ],
+  "cut": false,
+  "back": []
+ },
+ "openai-chat-cut": {
+  "format": "chat",
+  "from": "test_openai/test_openai_chat_cut_off_response_with_model_fallback[True].yaml",
+  "text": "Paris, the capital of",
+  "calls": [],
+  "usage": [
+   16,
+   5
+  ],
+  "cut": true,
+  "back": []
+ },
+ "zai-tool": {
+  "format": "chat",
+  "from": "test_zai/test_zai_tool_stream_streams_tool_call_arguments[function-tool].yaml",
+  "text": "",
+  "calls": [
+   [
+    "call_ba5762f87a9e4c01bea0e6e0",
+    "weather",
+    {
+     "city": "Paris"
+    }
+   ]
+  ],
+  "usage": [
+   164,
+   26
+  ],
+  "cut": false,
+  "back": [
+   "reasoning_content"
+  ]
+ },
+ "azure-chat": {
+  "format": "chat",
+  "from": "test_openai_prompt_cache/test_azure_chat_prompt_cache_e2e[gpt-6-sol-stream].yaml",
+  "text": "OK",
+  "calls": [],
+  "usage": [
+   4520,
+   4
+  ],
+  "cut": false,
+  "back": []
+ },
+ "gemini-tool": {
+  "format": "chat",
+  "from": "test_openai/test_compatible_api_gemini_3_tool_call_thought_signature[True].yaml",
+  "text": "",
+  "calls": [
+   [
+    "call_108766",
+    "get_weather",
+    {
+     "city": "Taipei"
+    }
+   ],
+   [
+    "call_108772",
+    "get_weather",
+    {
+     "city": "Kaohsiung"
+    }
+   ]
+  ],
+  "usage": [
+   74,
+   36
+  ],
+  "cut": false,
+  "back": []
+ },
+ "gemini": {
+  "format": "chat",
+  "from": "test_openai/test_compatible_api_gemini_3_tool_call_thought_signature[True].yaml",
+  "text": "The weather is currently sunny and 28°C in both Taipei and Kaohsiung.",
+  "calls": [],
+  "usage": [
+   149,
+   20
+  ],
+  "cut": false,
+  "back": []
+ },
+ "snowflake": {
+  "format": "chat",
+  "from": "test_snowflake/test_snowflake_model_streaming.yaml",
+  "text": "4",
+  "calls": [],
+  "usage": [
+   22,
+   5
+  ],
+  "cut": false,
+  "back": []
+ },
+ "snowflake-thinking": {
+  "format": "chat",
+  "from": "test_snowflake/test_snowflake_thinking_streaming.yaml",
+  "text": "15 × 27 = **405**\n\nHere's the breakdown:\n- 15 × 20 = 300\n- 15 × 7 = 105\n- 300 + 105 = **405**",
+  "calls": [],
+  "usage": [
+   45,
+   73
+  ],
+  "cut": false,
+  "back": []
+ },
+ "openrouter-tool": {
+  "format": "chat",
+  "from": "test_instruction_updates/test_instruction_updates_after_tool_mutation[True-openrouter-fallback].yaml",
+  "text": "",
+  "calls": [
+   [
+    "call_56e9ff0cff124f67906d20a7",
+    "finish_todo",
+    {}
+   ]
+  ],
+  "usage": [
+   366,
+   17
+  ],
+  "cut": false,
+  "back": []
+ },
+ "openrouter-error": {
+  "format": "chat",
+  "from": "test_openrouter/test_openrouter_stream_error.yaml",
+  "error": "Token limit reached"
+ },
+ "openrouter-thinking": {
+  "format": "chat",
+  "from": "test_openrouter/test_openrouter_streaming_reasoning.yaml",
+  "text": "10",
+  "calls": [],
+  "usage": [
+   31,
+   52
+  ],
+  "cut": false,
+  "back": []
+ },
+ "huggingface": {
+  "format": "chat",
+  "from": "test_huggingface/test_default_route_reports_the_router[stream].yaml",
+  "text": "Paris",
+  "calls": [],
+  "usage": [
+   23,
+   2
+  ],
+  "cut": false,
+  "back": []
+ },
+ "claude-tool": {
+  "format": "claude",
+  "from": "test_anthropic/test_anthropic_tool_output_cut_off_by_max_tokens[True].yaml",
+  "text": "",
+  "calls": [
+   [
+    "toolu_01J9EatHVGP7grn1KJrVj9uT",
+    "final_result",
+    {}
+   ]
+  ],
+  "usage": [
+   579,
+   40
+  ],
+  "cut": true,
+  "back": []
+ },
+ "bedrock-claude": {
+  "format": "claude",
+  "from": "test_model_settings_delta/test_anthropic_bedrock_messages_api_takes_an_effort_change.yaml",
+  "text": "Blue is another primary color.",
+  "calls": [],
+  "usage": [
+   42,
+   70
+  ],
+  "cut": false,
+  "back": []
+ },
+ "openai-responses-tool": {
+  "format": "responses",
+  "from": "test_instruction_updates/test_instruction_updates_after_tool_mutation[True-responses].yaml",
+  "text": "",
+  "calls": [
+   [
+    "call_PKqZQnTbTZ9ueX7ldkTrg1cf",
+    "finish_todo",
+    {}
+   ]
+  ],
+  "usage": [
+   114,
+   15
+  ],
+  "cut": false,
+  "back": []
+ },
+ "bedrock-responses-tool": {
+  "format": "responses",
+  "from": "test_bedrock_mantle/test_reused_tool_call_ids[stream].yaml",
+  "text": "",
+  "calls": [
+   [
+    "call_0",
+    "first_tool",
+    {}
+   ]
+  ],
+  "usage": [
+   88,
+   14
+  ],
+  "cut": false,
+  "back": []
+ },
+ "azure-responses": {
+  "format": "responses",
+  "from": "test_openai_prompt_cache/test_azure_responses_prompt_cache_e2e[gpt-6-sol-stream].yaml",
+  "text": "OK",
+  "calls": [],
+  "usage": [
+   4520,
+   5
+  ],
+  "cut": false,
+  "back": []
+ },
+ "openrouter-responses": {
+  "format": "responses",
+  "from": "test_openai_responses/test_openai_responses_raw_cot_stream_openrouter.yaml",
+  "text": "4",
+  "calls": [],
+  "usage": [
+   78,
+   37
+  ],
+  "cut": false,
+  "back": []
+ },
+ "meta-responses": {
+  "format": "responses",
+  "from": "test_meta/test_meta_stream.yaml",
+  "text": "1, 2, 3, 4, 5",
+  "calls": [],
+  "usage": [
+   19,
+   348
+  ],
+  "cut": false,
+  "back": []
+ },
+ "claude-thinking-tools": {
+  "format": "claude",
+  "from": "test_anthropic_deferred_tools_placeholder/test_anthropic_deferred_capability_tool_added_mid_run_follows_the_placeholder.yaml",
+  "text": "",
+  "calls": [
+   [
+    "toolu_014e2Uvpq7cC8wDp5eKhprSR",
+    "add_tool",
+    {}
+   ],
+   [
+    "toolu_01XmxHL7pNPxN46f5eNqnUYw",
+    "load_capability",
+    {
+     "id": "notes"
+    }
+   ]
+  ],
+  "usage": [
+   11929,
+   148
+  ],
+  "cut": false,
+  "back": []
+ }
+}

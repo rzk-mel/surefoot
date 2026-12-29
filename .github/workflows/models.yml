@@ -1,0 +1,47 @@
+name: Models
+# Checks against real models and real recorded answers. Needs no keys and costs nothing.
+on:
+  pull_request:
+    paths: ["src/surefoot/models/**", "src/surefoot/engine.py", "scripts/**", ".github/workflows/models.yml"]
+  schedule:
+    - cron: "41 5 * * 2"
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  recorded:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.15"
+      - run: python -m pip install -U "pip>=25.1"
+      - run: python -m pip install -e . --group dev
+      - name: Get the newest recordings
+        run: |
+          git clone --quiet --depth 1 --filter=blob:none --sparse https://github.com/pydantic/pydantic-ai "$RUNNER_TEMP/recordings"
+          git -C "$RUNNER_TEMP/recordings" sparse-checkout set tests/cassettes tests/models/cassettes
+      - run: python scripts/compare_recordings.py "$RUNNER_TEMP/recordings/tests"
+  local:
+    strategy:
+      fail-fast: false
+      matrix:
+        model: ["qwen3:4b", "granite4:3b"]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      OLLAMA_CONTEXT_LENGTH: "8192"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.15"
+      - run: python -m pip install -e .
+      - run: curl -fsSL https://ollama.com/install.sh | sh
+      - run: ollama pull ${{ matrix.model }}
+      - run: python scripts/live_check.py ollama/${{ matrix.model }}
