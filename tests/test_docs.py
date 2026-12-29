@@ -32,7 +32,7 @@ def test_the_guide_uses_real_parameters_for_outside_tools():
 
 def test_the_guide_lists_the_real_events():
     listed = re.search(r"Event types: (.*?)\.\n", GUIDE)[1]
-    source = inspect.getsource(engine) + inspect.getsource(inspect.getmodule(Flow))
+    source = "".join(inspect.getsource(m) for m in (engine, inspect.getmodule(Flow), inspect.getmodule(MCP)))
     for name in re.findall(r"`(\w+)`", listed):
         assert f'"{name}"' in source
 

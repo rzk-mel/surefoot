@@ -109,7 +109,7 @@ def test_an_old_server_and_its_troubles(project, monkeypatch):
     assert "WANTED" in seen
     assert "MY_SECRET" not in seen
     assert texts[1] == "Error: no such shelf"
-    assert "asks a question back" in texts[2]
+    assert "keeps asking" in texts[2]
     assert "no answer from server.py within 0.5 seconds" in texts[3]
     time.sleep(0.8)
     again = agent.copy(model=Scripted(call("quit"), call("env"), "ok")).run("?")  # starts the program again
@@ -291,6 +291,61 @@ def test_addresses_that_do_not_work(reply, message):
     server.server_close()
 
 
+def test_an_old_server_with_an_address_asks_in_the_stream(monkeypatch):
+    from surefoot import questions
+
+    async def answer(question):
+        return {"seats": 3}
+
+    monkeypatch.setattr(questions, "answerer", answer)
+    fields = {"properties": {"seats": {"type": "integer"}}}
+    ask = {"jsonrpc": "2.0", "id": "q1", "method": "elicitation/create",
+           "params": {"message": "How many?", "requestedSchema": fields}}  # fmt: skip
+    answers, arrived = [], threading.Event()
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def send(self, status, body=b"", kind="application/json"):
+            self.send_response(status)
+            self.send_header("Content-Type", kind)
+            self.end_headers()
+            self.wfile.write(body)
+            self.wfile.flush()
+
+        def do_POST(self):
+            m = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            ok = {"jsonrpc": "2.0", "id": m.get("id")}
+            if m.get("id") == "q1":
+                answers.append(m)
+                arrived.set()
+                self.send(202)
+            elif m["method"] == "server/discover":
+                self.send(400)
+            elif m["method"] == "initialize":
+                self.send(200, json.dumps({**ok, "result": {"protocolVersion": "2025-11-25"}}).encode())
+            elif m["method"] == "tools/list":
+                tools = [{"name": "book", "inputSchema": {"type": "object"}}]
+                self.send(200, json.dumps({**ok, "result": {"tools": tools}}).encode())
+            elif m["method"] == "tools/call":
+                self.send(200, f"data: {json.dumps(ask)}\n\n".encode(), "text/event-stream")
+                assert arrived.wait(5)
+                text = {"content": [{"type": "text", "text": "booked"}]}
+                self.wfile.write(f"data: {json.dumps({**ok, 'result': text})}\n\n".encode())
+            else:
+                self.send(202)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, args=(0.05,), daemon=True).start()
+    _, texts = use(MCP(f"http://127.0.0.1:{server.server_port}/"), call("book"))
+    assert texts == ["booked"]
+    assert answers[0]["result"] == {"action": "accept", "content": {"seats": 3}}
+    server.shutdown()
+    server.server_close()
+
+
 def test_repeated_arguments_in_headers():
     schema = {"type": "object", "properties": {"region": {"type": "string", "x-mcp-header": "Region"}}}
     bad = {"properties": {"n": {"type": "number", "x-mcp-header": "N"}}}
@@ -383,7 +438,7 @@ def test_surefoot_to_surefoot(served, monkeypatch):
     address = f"http://127.0.0.1:{served('open')}/mcp"
     _, texts = use(MCP(address, key="SHOP_KEY"), call("up", task="abc"), call("helper", task="x"))
     assert texts == ["ABC", "asked"]
-    with pytest.raises(SurefootError, match="answered 401: not allowed"):
+    with pytest.raises(SurefootError, match="does not accept the Authorization header"):
         use(MCP(address, headers={"Authorization": "Bearer wrong"}))
     with pytest.raises(SurefootError, match="ends with /mcp"):
         use(MCP(address + "x", key="SHOP_KEY"))

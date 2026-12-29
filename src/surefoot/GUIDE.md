@@ -62,6 +62,11 @@ agent = Agent("You help customers.", tools=[files, issues, shop, from_langchain(
 - `name=` goes in front of the tool names. Needed when two sources have tools with equal names.
 - `key=` is the name of an environment variable, sent as `Authorization: Bearer`. Others: `headers={"X-Key": "$MY_KEY"}`.
 - A started program does not see your environment variables. Pass those it needs: `env=["GITHUB_TOKEN"]`.
+- A server that needs a login in the browser: run `surefoot login app.py` once, or `surefoot login https://...`. Runs use
+  and renew the login by themselves and never open a browser. `surefoot logout` forgets it. If the server only knows
+  programs that were registered by hand, pass `client_id=` and `client_secret="NAME_OF_ENV_VARIABLE"`.
+- A server can ask the user something while its tool runs, or want a page to be opened. The question appears in the
+  terminal or as a form in `surefoot dev`. Where nobody is there, the server gets no answer.
 - `from_openapi`: `only=` and `read=` also take tags, and `"GET"` for all GET requests. YAML needs `pip install pyyaml`.
 - `surefoot lock app.py` writes `surefoot.lock`. From then on a tool that changes its description or parameters is refused
   until somebody runs the command again. Keep the file in git.
@@ -113,7 +118,7 @@ agent.bulk("in.csv", prompt="Classify: {review}", save="out.jsonl", max_cost=5) 
 In async code: `await agent.arun(text)`, `agent.astream(text)` with `async for`, `await stream.result()`.
 Never call `run()` inside `async def`.
 
-Event types: `text`, `tool_start`, `tool_end`, `ask`, `say`, `shrink`, `retry`, `step_start`, `step_end`, `done`.
+Event types: `text`, `tool_start`, `tool_end`, `ask`, `question`, `say`, `shrink`, `retry`, `step_start`, `step_end`, `done`.
 
 ## Flow
 
