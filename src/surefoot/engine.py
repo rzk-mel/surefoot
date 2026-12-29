@@ -1,0 +1,512 @@
+"""The loop that runs an agent: ask the model, run its tools, repeat."""
+
+from __future__ import annotations
+
+import asyncio
+import contextvars
+import inspect
+import json
+import random
+import sys
+import time
+import traceback
+from collections import deque
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Any
+
+from .context import Gauge, shrink, size
+from .errors import BadValue, LimitReached, ModelError, NeedsApproval, SurefootError
+from .models import Message, Model, Reply, Request, Usage, bill
+from .record import Recorder, new_id, recorder, run_row
+from .schema import convert, schema_of, to_text
+from .settings import settings
+from .tools import Tool
+
+if TYPE_CHECKING:
+    from .agent import Agent
+
+RETRIES = 3
+BACKOFF = 0.5  # seconds before the first retry, doubled every time
+RESULT_LIMIT = 60_000  # characters of one tool result
+current: contextvars.ContextVar[Run | None] = contextvars.ContextVar("surefoot_run", default=None)
+
+
+@dataclass(slots=True)
+class Event:
+    """Something that happened during a run.
+
+    ``type`` is ``text``, ``tool_start``, ``tool_end``, ``ask``, ``say``,
+    ``shrink``, ``retry``, ``step_start``, ``step_end`` or ``done``.
+    """
+
+    type: str
+    text: str = ""
+    name: str = ""
+    data: Any = None
+    run: str = ""
+
+
+@dataclass(slots=True)
+class Ask:
+    """A question to a person: may this tool run?"""
+
+    tool: str
+    arguments: dict[str, Any]
+    agent: str
+    run: str
+    declared: bool  # False if the tool never said whether it changes something
+    id: str = field(default_factory=new_id)
+
+
+@dataclass
+class Result:
+    """The outcome of a run."""
+
+    output: Any
+    text: str
+    id: str
+    messages: list[Message] = field(repr=False, default_factory=list)
+    usage: Usage = field(default_factory=Usage)
+    cost: float | None = None
+    saved: float | None = None  # what the provider's cache saved; negative if it did not pay off
+    seconds: float = 0
+    stopped: bool = False
+    log: list[str] = field(repr=False, default_factory=list)
+
+    def __str__(self) -> str:
+        return self.text
+
+    def trace(self) -> str:
+        """The steps of this run as text."""
+        return "\n".join(self.log)
+
+
+class Run:
+    """The state of one run. Shared by agents and flows."""
+
+    def __init__(self, kind: str, name: str, model_name: str, given: Any, emit: Callable[[Event], None] | None) -> None:
+        parent = current.get()
+        self.id, self.kind, self.name, self.model_name = new_id(), kind, name, model_name
+        self.parent = parent.id if parent else ""
+        self.above = parent
+        self.inside: list[Run] = []
+        if parent:
+            parent.inside.append(self)
+        # A nested run reports to whoever watches the outer one.
+        self.emit: Callable[[Event], None] | None = emit or (parent.emit if parent else None)
+        self.input, self.shown_output = given, None
+        self.started = time.time()
+        self.ended: float | None = None
+        self.status, self.error = "running", ""
+        self.usage = Usage()
+        self.cost: float | None = 0.0
+        self.saved: float | None = 0.0
+        self.inbox: deque[str] = deque()
+        self.stopping = False
+        self.asking: asyncio.Task[Any] | None = None
+        self.loop: asyncio.AbstractEventLoop | None = None
+        self.log: list[str] = []
+        self.recorder: Recorder | None = recorder()
+        self.full = settings().record == "full"
+
+    # -- what the outside can do -------------------------------------------
+
+    def stop(self) -> None:
+        """Stop as soon as it is safe: at once while the model writes, after the current tool otherwise."""
+        self.stopping = True
+        for run in list(self.inside):
+            run.stop()
+        if self.loop and self.asking:
+            self.loop.call_soon_threadsafe(self._cancel)
+
+    def _cancel(self) -> None:
+        if self.asking:
+            self.asking.cancel()
+
+    def say(self, text: str) -> None:
+        """Add a message. The model sees it on its next turn."""
+        self.inbox.append(text)
+
+    @property
+    def halted(self) -> bool:
+        return self.stopping or (self.above is not None and self.above.halted)
+
+    # -- recording ---------------------------------------------------------
+
+    def tell(self, kind: str, text: str = "", name: str = "", data: Any = None) -> None:
+        if self.emit:
+            self.emit(Event(kind, text, name, data, self.id))
+
+    def note(self, kind: str, name: str = "", data: Any = None, seconds: float = 0, line: str = "") -> None:
+        if line:
+            self.log.append(line)
+        if self.recorder:
+            keep = data if self.full or kind == "error" else {k: v for k, v in (data or {}).items() if k in _HARMLESS}
+            self.recorder.queue.put(("event", (self.id, time.time() - seconds, seconds, kind, name, keep or {})))
+
+    def begin(self) -> None:
+        self.loop = asyncio.get_running_loop()
+        if self.recorder:
+            self.recorder.queue.put(run_row(self))
+
+    def end(self, status: str, output: Any = None, error: str = "") -> None:
+        self.status, self.shown_output, self.error, self.ended = status, output, error, time.time()
+        if self.above:
+            self.above.usage.add(self.usage)
+            self.above.charge(self.cost, self.saved)
+            self.above.inside.remove(self)
+        if self.recorder:
+            self.recorder.queue.put(run_row(self))
+
+    def charge(self, amount: float | None, saved: float | None) -> None:
+        self.cost = None if amount is None or self.cost is None else self.cost + amount
+        self.saved = None if saved is None or self.saved is None else self.saved + saved
+
+
+# Safe to keep when record = "metadata".
+_HARMLESS = frozenset(
+    (
+        "tokens_in",
+        "tokens_out",
+        "tokens_cached",
+        "tokens_written",
+        "cost",
+        "saved",
+        "first_token",
+        "model",
+        "ok",
+        "answer",
+        "action",
+    )
+)
+
+
+async def run_agent(agent: Agent, given: str, history: list[Message], run: Run) -> Result:
+    """Run an agent to the end."""
+    token = current.set(run)
+    run.begin()
+    started = time.perf_counter()
+    try:
+        result = await _Loop(agent, run).go(given, history)
+        run.end("stopped" if result.stopped else "done", result.output)
+    except asyncio.CancelledError:
+        run.end("stopped", error="cancelled")
+        raise
+    except BaseException as error:
+        run.note("error", type(error).__name__, {"error": str(error), "trace": traceback.format_exc()})
+        run.end("failed", error=f"{type(error).__name__}: {error}")
+        raise
+    finally:
+        current.reset(token)
+    result.usage, result.cost, result.saved = run.usage, run.cost, run.saved
+    result.seconds = time.perf_counter() - started
+    result.log = [f"{agent.name or 'agent'} ({result.seconds:.2f}s, {_money(run)})", *run.log]
+    run.tell("done", result.text, data=result)
+    return result
+
+
+def _money(run: Run) -> str:
+    if run.cost is None:
+        return "cost unknown"
+    return f"${run.cost:.4f}" + (f", cache saved ${run.saved:.4f}" if run.saved and run.saved >= 0.00005 else "")
+
+
+def _cache(usage: Usage) -> dict[str, int]:
+    return {"tokens_cached": usage.cached, "tokens_written": usage.cache_write + usage.cache_write_long}
+
+
+class _Loop:
+    def __init__(self, agent: Agent, run: Run) -> None:
+        self.agent, self.run, self.gauge = agent, run, Gauge()
+        self.instructions = agent.instructions() if callable(agent.instructions) else agent.instructions
+        self.wrap, self.schema = False, None
+        if agent.output is not str:
+            schema = schema_of(agent.output)
+            self.wrap = "properties" not in schema  # providers want an object at the top
+            self.schema = (
+                {"type": "object", "properties": {"value": schema}, "required": ["value"]} if self.wrap else schema
+            )
+        self.tools = list(agent.tools.values())
+        self.fixed = len(self.instructions) + sum(len(t.description) + len(str(t.schema)) for t in self.tools)
+        self.sent = 0  # messages that are already in the record
+        self.shown = False
+        self.always: set[str] = set()
+
+    async def go(self, given: str, history: list[Message]) -> Result:
+        agent, run = self.agent, self.run
+        messages = [*history, {"role": "user", "text": given}]
+        self.sent = len(history)
+        mistakes = 0
+        for _ in range(agent.max_steps):
+            self._hear(messages)
+            if run.halted:
+                return self._stopped(messages)
+            if shorter := await shrink(messages, agent.context_limit, self.gauge, self.fixed, self._summarize):
+                messages, action = shorter
+                self.sent = min(self.sent, len(messages))
+                run.note("shrink", data={"action": action}, line=f"  {action}")
+                run.tell("shrink", action)
+            reply, model, partial = await self._ask(messages)
+            if reply is None:
+                if partial.strip():
+                    messages.append({"role": "assistant", "text": partial})
+                return self._stopped(messages, partial)
+            answer: Message = {
+                "role": "assistant",
+                "text": reply.text,
+                "calls": reply.calls,
+                "raw": reply.raw,
+                "by": model,
+            }
+            messages.append(answer)
+            if reply.calls:
+                messages += await self._use_tools(reply)
+                self._within_budget()
+                continue
+            if run.inbox:
+                continue
+            if self.schema is None:
+                return Result(reply.text, reply.text, run.id, messages)
+            try:
+                return Result(self._parse(reply), reply.text, run.id, messages)
+            except BadValue as error:
+                mistakes += 1
+                if mistakes > 2:
+                    raise SurefootError(f"The model did not give a valid answer after 3 tries: {error}") from None
+                run.note("retry", data={"error": str(error)}, line=f"  answer rejected: {error}")
+                messages.append({"role": "user", "text": f"That answer is not valid: {error}. Answer again."})
+        raise LimitReached(
+            f"{agent.name or 'The agent'} was not done after {agent.max_steps} steps. "
+            "Look at the trace with `surefoot dev`, or raise max_steps."
+        )
+
+    def _hear(self, messages: list[Message]) -> None:
+        while self.run.inbox:
+            text = self.run.inbox.popleft()
+            messages.append({"role": "user", "text": text})
+            self.run.note("say", data={"text": text}, line=f"  user added: {text[:80]}")
+            self.run.tell("say", text)
+
+    def _stopped(self, messages: list[Message], text: str = "") -> Result:
+        self.run.log.append("  stopped")
+        return Result(text if self.schema is None else None, text, self.run.id, messages, stopped=True)
+
+    def _parse(self, reply: Reply) -> Any:
+        if reply.cut:
+            raise BadValue("it was cut off at the output limit")
+        text = reply.text.strip()
+        if text.startswith("```"):  # some models wrap JSON in a code block
+            text = text.partition("\n")[2].rpartition("```")[0]
+        try:
+            value = json.loads(text)
+        except ValueError as error:
+            raise BadValue(f"it is not JSON ({error})") from None
+        if self.wrap:
+            if not isinstance(value, dict) or "value" not in value:
+                raise BadValue('it needs the form {"value": ...}')
+            value = value["value"]
+        return convert(value, self.agent.output, "answer")
+
+    # -- model -------------------------------------------------------------
+
+    async def _ask(self, messages: list[Message]) -> tuple[Reply | None, str, str]:
+        """Ask the models in order until one answers. The last item is unfinished text after a stop."""
+        run = self.run
+        request = Request(self.instructions, list(messages), self.tools, self.schema, self.agent.options)
+        pieces: list[str] = []
+        last = self.agent.models[-1]
+        for model in self.agent.models:
+            for attempt in range(RETRIES + 1):
+                started = time.perf_counter()
+                first: list[float] = []
+                run.asking = asyncio.ensure_future(self._listen(model, request, pieces, started, first))
+                try:
+                    if run.halted:
+                        run.asking.cancel()
+                    reply = await run.asking
+                except asyncio.CancelledError:
+                    if not run.halted:
+                        raise
+                    return None, model.name, "".join(pieces)
+                except ModelError as error:
+                    # After visible text, a second try would show it twice.
+                    again = error.retry and not pieces and attempt < RETRIES
+                    if not again and (model is last or pieces):
+                        raise
+                    wait = max(error.wait, BACKOFF * 2**attempt * random.uniform(0.8, 1.2)) if again else 0  # noqa: S311
+                    what = f"retry in {wait:.1f}s" if again else "next model"
+                    run.note("retry", model.name, {"error": str(error), "action": what}, line=f"  {error} -> {what}")
+                    run.tell("retry", str(error), model.name)
+                    if not again:
+                        break
+                    await asyncio.sleep(wait)
+                    continue
+                finally:
+                    run.asking = None
+                self._account(model, messages, reply, time.perf_counter() - started, first)
+                return reply, model.name, ""
+        raise AssertionError("unreachable")
+
+    async def _listen(
+        self, model: Model, request: Request, pieces: list[str], started: float, first: list[float]
+    ) -> Reply:
+        async for item in model.stream(request):
+            if isinstance(item, Reply):
+                return item
+            if not first:
+                first.append(time.perf_counter() - started)
+            pieces.append(item)
+            if self.run.emit:
+                self.run.emit(Event("text", item, run=self.run.id))
+        raise ModelError(f"{model.name} gave no complete answer.", retry=True)
+
+    def _account(self, model: Model, messages: list[Message], reply: Reply, seconds: float, first: list[float]) -> None:
+        price, saved = bill(model.name, reply.usage)
+        self.run.usage.add(reply.usage)
+        self.run.charge(price, saved)
+        self.gauge.learn(size(messages) + self.fixed, reply.usage.input)
+        data = {
+            "model": model.name,
+            "new": [{k: v for k, v in m.items() if k != "raw"} for m in messages[self.sent :]],
+            "text": reply.text,
+            "calls": reply.calls,
+            "tokens_in": reply.usage.input,
+            "tokens_out": reply.usage.output,
+            **_cache(reply.usage),
+            "cost": price,
+            "saved": saved,
+            "first_token": first[0] if first else None,
+        }
+        if not self.shown:
+            data["instructions"], self.shown = self.instructions, True
+        self.sent = len(messages) + 1  # the answer itself is already recorded here
+        what = ", ".join(c["name"] for c in reply.calls) or reply.text[:60].replace("\n", " ")
+        self.run.note("model", model.name, data, seconds, f"  {seconds:6.2f}s  {model.name} -> {what}")
+
+    async def _summarize(self, text: str) -> str:
+        model = self.agent.models[0]
+        started = time.perf_counter()
+        async for item in model.stream(Request("", [{"role": "user", "text": text}])):
+            if isinstance(item, Reply):
+                price, saved = bill(model.name, item.usage)
+                self.run.usage.add(item.usage)
+                self.run.charge(price, saved)
+                data = {
+                    "model": model.name,
+                    "text": item.text,
+                    "tokens_in": item.usage.input,
+                    "tokens_out": item.usage.output,
+                    **_cache(item.usage),
+                    "cost": price,
+                    "saved": saved,
+                }
+                self.run.note("summary", model.name, data, time.perf_counter() - started)
+                return item.text
+        raise ModelError(f"{model.name} gave no summary.")
+
+    def _within_budget(self) -> None:
+        limit = self.agent.max_cost
+        if limit is not None and self.run.cost is not None and self.run.cost > limit:
+            raise LimitReached(f"The run has cost ${self.run.cost:.4f}, more than max_cost=${limit:.4f}.")
+
+    # -- tools -------------------------------------------------------------
+
+    async def _use_tools(self, reply: Reply) -> list[Message]:
+        """Lookups that follow each other run at the same time. Everything else keeps its order."""
+        done: list[Message] = []
+        group: list[dict[str, Any]] = []
+        for call in [*reply.calls, None]:
+            known = self.agent.tools.get(call["name"]) if call else None
+            if call and known and known.effect == "read" and not known.ask:
+                group.append(call)
+                continue
+            if group:
+                done += await asyncio.gather(*(self._use(c) for c in group))
+                group = []
+            if call:
+                done.append(await self._use(call))
+        return done
+
+    async def _use(self, call: dict[str, Any]) -> Message:
+        run, name, args = self.run, call["name"], call["args"]
+        started = time.perf_counter()
+        ok, value, text = False, None, ""
+        run.tell("tool_start", name=name, data=args)
+        run.note("tool_start", name, {"id": call["id"], "args": args})
+        try:
+            if run.halted:
+                raise _Refused("The user stopped the run before this tool started.")
+            tool = self.agent.tools.get(name)
+            if tool is None:
+                raise BadValue(f"there is no tool {name!r}; available: {', '.join(self.agent.tools) or 'none'}")
+            if "__broken__" in args:
+                raise BadValue("the arguments are not a JSON object")
+            if tool.ask and name not in self.always:
+                await self._permission(tool, args)
+                started = time.perf_counter()  # waiting for a person is not the tool's time
+            value = await tool.call(args)
+            text, ok = to_text(value), True
+        except (NeedsApproval, LimitReached, asyncio.CancelledError):
+            raise
+        except _Refused as error:
+            text = str(error)
+        except Exception as error:
+            text = f"Error: {error}" if isinstance(error, BadValue) else f"Error: {type(error).__name__}: {error}"
+            if not isinstance(error, BadValue):
+                run.note("error", name, {"error": text, "trace": traceback.format_exc()})
+        if len(text) > RESULT_LIMIT:
+            text = f"{text[:RESULT_LIMIT]}\n[cut: {len(text) - RESULT_LIMIT} more characters]"
+        seconds = time.perf_counter() - started
+        line = f"  {seconds:6.2f}s  {name}({_short(args)}) -> {text[:60]!r}"
+        run.note("tool_end", name, {"id": call["id"], "result": text, "ok": ok}, seconds, line)
+        run.tell("tool_end", text, name, {"ok": ok, "value": value, "seconds": seconds})
+        return {"role": "tool", "id": call["id"], "name": name, "text": text, "error": not ok}
+
+    async def _permission(self, tool: Tool, args: dict[str, Any]) -> None:
+        run, how = self.run, self.agent.approve
+        if how == "auto":
+            return
+        ask = Ask(tool.name, args, self.agent.name, run.id, tool.effect is not None)
+        run.tell("ask", name=tool.name, data=ask)
+        if callable(how):
+            answer = how(ask)
+            answer = await answer if inspect.isawaitable(answer) else answer
+        else:
+            answer = await asker(ask)
+        if answer == "always":
+            self.always.add(tool.name)
+        said = answer if isinstance(answer, str) and answer != "always" else ""
+        run.note("answer", tool.name, {"answer": "yes" if answer and not said else "no", "reason": said})
+        if said or not answer:
+            raise _Refused(f"The user did not allow this.{f' Reason: {said}' if said else ''}")
+
+
+class _Refused(Exception):
+    pass
+
+
+def _short(args: dict[str, Any]) -> str:
+    return ", ".join(f"{k}={str(v)[:30]!r}" if isinstance(v, str) else f"{k}={str(v)[:30]}" for k, v in args.items())
+
+
+_terminal = asyncio.Lock()
+
+
+async def _ask_in_terminal(ask: Ask) -> bool | str:
+    if not (sys.stdin and sys.stdin.isatty()):
+        fix = f'If it only looks things up, write @tool(effect="read") above {ask.tool}. Otherwise pass approve='
+        raise NeedsApproval(
+            f"{ask.tool} may change something and needs a yes, but there is nobody to ask here. {fix}"
+            '"auto" or your own function to the agent.'
+        )
+    hint = "" if ask.declared else '\n  (To stop this question for a tool that only reads: @tool(effect="read"))'
+    what = f"{ask.agent or 'The agent'} wants to run {ask.tool}({_short(ask.arguments)})"
+    question = f"\n{what}{hint}\n  Allow? [y]es, [a]lways in this run, [n]o: "
+    async with _terminal:
+        answer = (await asyncio.to_thread(input, question)).strip().lower()
+    return "always" if answer in ("a", "always") else answer in ("y", "yes")
+
+
+# Who answers when approve="ask". The dev server puts itself here.
+asker: Callable[[Ask], Awaitable[bool | str]] = _ask_in_terminal

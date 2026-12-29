@@ -1,0 +1,276 @@
+"""Agents: a model with instructions and tools."""
+
+from __future__ import annotations
+
+import asyncio
+import queue
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Iterator
+from typing import Any, Literal, Self
+
+from .engine import Ask, Event, Result, Run, run_agent
+from .errors import SurefootError
+from .loop import check_outside, submit
+from .models import Message, Model, bill, find
+from .models.base import Usage
+from .schema import schema_of
+from .settings import settings
+from .tools import Tool, as_tools
+
+Approve = Literal["ask", "auto"] | Callable[[Ask], bool | str | Awaitable[bool | str]]
+Emit = Callable[[Event], None]
+
+
+class Runnable:
+    """The ways to run something. Agents and flows share them."""
+
+    name: str
+
+    def _start(self, given: Any, emit: Emit | None, **extra: Any) -> tuple[Run, Awaitable[Any]]:
+        raise NotImplementedError
+
+    def run(self, given: Any, **extra: Any) -> Any:
+        """Run to the end and return the result."""
+        return self.stream(given, _watch=False, **extra).result()
+
+    async def arun(self, given: Any, **extra: Any) -> Any:
+        """Like run, for async code."""
+        return await self._start(given, None, **extra)[1]
+
+    def stream(self, given: Any, _watch: bool = True, **extra: Any) -> Stream:
+        """Start running and get events while it happens."""
+        return Stream(self, given, _watch, extra)
+
+    def astream(self, given: Any, **extra: Any) -> AsyncStream:
+        """Like stream, for async code."""
+        return AsyncStream(self, given, extra)
+
+    def bulk(self, inputs: Any, **options: Any) -> Any:
+        """Run many inputs at the same time. See surefoot.bulk."""
+        from .bulk import bulk
+
+        return bulk(self, inputs, **options)
+
+
+class Agent(Runnable):
+    """A model with instructions and tools.
+
+    Args:
+        instructions: What the agent is and how it should behave. A function is called at the start of each run.
+        model: A name such as ``claude-sonnet-5-6`` or ``ollama/qwen3``, or a list to fall back on.
+        tools: Functions, tools or other agents.
+        output: The type of the answer. Text by default.
+        approve: ``"ask"`` asks in the terminal before a tool changes something, ``"auto"`` never asks, and a
+            function decides itself. It returns True, False, ``"always"``, or a text with the reason for no.
+        options: Extra fields for the model's API, passed on unchanged.
+    """
+
+    def __init__(
+        self,
+        instructions: str | Callable[[], str] = "",
+        *,
+        model: str | Model | list[str | Model] = "",
+        tools: Iterable[Any] = (),
+        output: Any = str,
+        name: str = "",
+        description: str = "",
+        approve: Approve = "ask",
+        max_steps: int | None = None,
+        max_cost: float | None = None,
+        context_limit: int | None = None,
+        options: dict[str, Any] | None = None,
+    ) -> None:
+        s = settings()
+        chosen = model or s.model
+        if not chosen:
+            raise SurefootError(
+                'Which model? Pass model="claude-sonnet-5-6" (or gpt-..., gemini-..., ollama/<name>), '
+                "or set SUREFOOT_MODEL. To try surefoot without a key, run `surefoot demo`."
+            )
+        self.models = [find(m) for m in (chosen if isinstance(chosen, list) else [chosen])]
+        self.instructions, self.output = instructions, output
+        self.name, self.description = name, description
+        self.tools: dict[str, Tool] = as_tools(tools)
+        if approve not in ("ask", "auto") and not callable(approve):
+            raise SurefootError('approve must be "ask", "auto" or a function.')
+        self.approve = approve
+        self.max_steps = max_steps or s.max_steps
+        self.max_cost = s.max_cost if max_cost is None else max_cost
+        self.context_limit = context_limit or s.context_limit
+        self.options = options or {}
+        if output is not str:
+            schema_of(output)  # report an unsupported type now, not during a run
+        if self.max_cost is not None:
+            for m in self.models:
+                if bill(m.name, Usage())[0] is None:
+                    raise SurefootError(
+                        f"max_cost needs the price of {m.name}. Add it to surefoot.toml in dollars per million tokens: "
+                        f'[prices."{m.name}"] input = ... output = ...'
+                    )
+
+    def __repr__(self) -> str:
+        return f"Agent({self.name or 'unnamed'}, model={self.models[0].name}, tools={list(self.tools)})"
+
+    def _start(self, given: Any, emit: Emit | None, **extra: Any) -> tuple[Run, Awaitable[Result]]:
+        history: list[Message] | None = extra.pop("history", None)
+        if extra:
+            raise TypeError(f"unknown argument {next(iter(extra))!r}")
+        if not isinstance(given, str):
+            raise SurefootError(f"An agent takes text, not {type(given).__name__}.")
+        for m in self.models:
+            m.check()
+        run = Run("agent", self.name, self.models[0].name, given, emit)
+        return run, run_agent(self, given, list(history or ()), run)
+
+    def chat(self, messages: list[Message] | None = None) -> Chat:
+        """A conversation that remembers what was said."""
+        return Chat(self, messages)
+
+    def copy(self, **changes: Any) -> Agent:
+        """The same agent with some settings changed."""
+        now: dict[str, Any] = {
+            "instructions": self.instructions, "model": self.models, "tools": self.tools.values(),
+            "output": self.output, "name": self.name, "description": self.description,
+            "approve": self.approve, "max_steps": self.max_steps,
+            "max_cost": self.max_cost, "context_limit": self.context_limit, "options": self.options,
+        }  # fmt: skip
+        return Agent(**(now | changes))
+
+    def as_tool(self) -> Tool:
+        """Let another agent hand work to this one."""
+        if not self.name or not self.description:
+            raise SurefootError("An agent that is used as a tool needs a name and a description of what it is good at.")
+
+        async def ask(task: str) -> Any:
+            return (await self.arun(task)).output
+
+        # Its own tools still ask, so the hand-over itself does not have to.
+        return Tool(ask, name=self.name, description=self.description, effect="write", ask=False)
+
+
+class Chat:
+    """A conversation with an agent. ``messages`` can be saved as JSON and passed back later."""
+
+    def __init__(self, agent: Agent, messages: list[Message] | None = None) -> None:
+        self.agent, self.messages = agent, list(messages or ())
+
+    def run(self, text: str) -> Result:
+        return self._keep(self.agent.run(text, history=self.messages))
+
+    async def arun(self, text: str) -> Result:
+        return self._keep(await self.agent.arun(text, history=self.messages))
+
+    def stream(self, text: str) -> Stream:
+        made = self.agent.stream(text, history=self.messages)
+        made.then = self._keep
+        return made
+
+    def astream(self, text: str) -> AsyncStream:
+        made = self.agent.astream(text, history=self.messages)
+        made.then = self._keep
+        return made
+
+    def _keep(self, result: Result) -> Result:
+        self.messages = result.messages
+        return result
+
+
+class _Live:
+    """A run that is going on."""
+
+    active: Run
+    then: Callable[[Any], Any] | None = None
+
+    def stop(self) -> None:
+        """Stop early. Text so far is kept, and a tool that has started is allowed to finish."""
+        self.active.stop()
+
+    def say(self, text: str) -> None:
+        """Add a message while the agent works."""
+        self.active.say(text)
+
+    def _finish(self, result: Any) -> Any:
+        return self.then(result) if self.then else result
+
+
+class Stream(_Live):
+    """Events of a run, for normal code. Loop over it, then call ``result()``."""
+
+    def __init__(self, what: Runnable, given: Any, watch: bool, extra: dict[str, Any]) -> None:
+        check_outside()
+        self._events: queue.SimpleQueue[Event | None] = queue.SimpleQueue()
+        self.active, work = what._start(given, self._events.put if watch else None, **extra)
+        self._future = submit(_await(work))
+        self._future.add_done_callback(lambda _: self._events.put(None))
+        self._over, self._result = False, None
+
+    def __iter__(self) -> Iterator[Event]:
+        try:
+            while (event := self._events.get()) is not None:
+                yield event
+            self._over = True
+        finally:
+            if not self._over:  # the caller left the loop early
+                self.stop()
+        self.result()  # raise what went wrong
+
+    def result(self) -> Any:
+        """Wait for the end and return the result."""
+        if self._result is None:
+            try:
+                self._result = self._finish(self._future.result())
+            except KeyboardInterrupt:
+                self.stop()
+                raise
+        return self._result
+
+
+async def _await(work: Awaitable[Any]) -> Any:
+    return await work
+
+
+class AsyncStream(_Live):
+    """Events of a run, for async code."""
+
+    def __init__(self, what: Runnable, given: Any, extra: dict[str, Any]) -> None:
+        self._events: asyncio.Queue[Event | None] = asyncio.Queue()
+        self._loop = asyncio.get_running_loop()
+        self.active, work = what._start(given, self._emit, **extra)
+        self._task = asyncio.ensure_future(work)
+        self._task.add_done_callback(lambda _: self._events.put_nowait(None))
+        self._result: Any = None
+
+    def _emit(self, event: Event) -> None:
+        # A tool in a thread may run another agent, whose events come from outside this loop.
+        try:
+            here = asyncio.get_running_loop() is self._loop
+        except RuntimeError:
+            here = False
+        if here:
+            self._events.put_nowait(event)
+        else:
+            self._loop.call_soon_threadsafe(self._events.put_nowait, event)
+
+    async def __aiter__(self) -> AsyncIterator[Event]:
+        over = False
+        try:
+            while (event := await self._events.get()) is not None:
+                yield event
+            over = True
+        finally:
+            if not over:
+                self.stop()
+        await self.result()
+
+    async def result(self) -> Any:
+        """Wait for the end and return the result."""
+        if self._result is None:
+            self._result = self._finish(await self._task)
+        return self._result
+
+    async def __aenter__(self) -> Self:
+        return self
+
+    async def __aexit__(self, *_: object) -> None:
+        if not self._task.done():
+            self.stop()
+            await asyncio.wait([self._task])

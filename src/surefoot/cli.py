@@ -1,0 +1,194 @@
+"""The surefoot command."""
+
+from __future__ import annotations
+
+import argparse
+import os
+import sys
+from collections.abc import Sequence
+from datetime import datetime
+from importlib.resources import files
+from pathlib import Path
+
+from . import __version__
+from .errors import SurefootError
+
+_APP = '''"""Start with: surefoot dev"""
+
+from surefoot import Agent, tool
+
+
+@tool(effect="read")
+def count_letters(word: str) -> int:
+    """Count the letters of a word."""
+    return len(word)
+
+
+assistant = Agent(
+    "You are a friendly assistant. Keep answers short.",
+    tools=[count_letters],
+)
+'''
+_TOML = """# Used by every environment.
+[default]
+model = "claude-sonnet-5-6"   # or gpt-..., gemini-..., ollama/<name>
+
+# Used when SUREFOOT_ENV=production.
+[production]
+record = "metadata"           # keep times and costs, but no texts
+max_steps = 15
+"""
+_TEST = """from app import assistant
+from surefoot.testing import Scripted, call
+
+
+def test_it_uses_the_tool():
+    model = Scripted(call("count_letters", word="tree"), "It has 4 letters.")
+    result = assistant.copy(model=model).run("How long is the word tree?")
+    assert result.text == "It has 4 letters."
+    assert model.requests[1].messages[-1]["text"] == "4"
+"""
+_AGENTS = """# For coding agents
+
+This project uses surefoot. Run `surefoot guide` and read it before you write or change agents.
+Run `pytest` after every change. Tests use `surefoot.testing.Scripted`, so they need no key and cost nothing.
+"""
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="backslashreplace")  # Windows consoles cannot show every character
+    parser = argparse.ArgumentParser(prog="surefoot", description="Build, run, watch and test AI agents.")
+    parser.add_argument("--version", action="version", version=__version__)
+    sub = parser.add_subparsers(dest="command", required=True)
+    new = sub.add_parser("new", help="create a project")
+    new.add_argument("name")
+    dev = sub.add_parser("dev", help="open the playground and the traces in your browser")
+    demo = sub.add_parser("demo", help="try the playground without a key")
+    dev.add_argument("file", nargs="?", default="app.py")
+    for p in (dev, demo):
+        p.add_argument("--port", type=int, default=4100)
+        p.add_argument("--no-browser", action="store_true")
+    run = sub.add_parser("run", help="ask once in the terminal")
+    run.add_argument("file")
+    run.add_argument("text")
+    run.add_argument("--name", help="which agent or flow, if the file has several")
+    runs = sub.add_parser("runs", help="list recorded runs")
+    runs.add_argument("--limit", type=int, default=20)
+    show = sub.add_parser("show", help="show one recorded run")
+    show.add_argument("id")
+    clear = sub.add_parser("clear", help="delete recorded runs")
+    clear.add_argument("--older-than", type=float, default=0, metavar="DAYS")
+    sub.add_parser("guide", help="print the guide for coding agents")
+    args = parser.parse_args(argv)
+    try:
+        return int(globals()[f"_{args.command}"](args) or 0)
+    except SurefootError as error:
+        print(f"surefoot: {error}", file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        return 130
+    except BrokenPipeError:  # for example `surefoot runs | head`
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        return 0
+
+
+def _new(args: argparse.Namespace) -> None:
+    folder = Path(args.name)
+    if folder.exists():
+        raise SurefootError(f"{folder} already exists.")
+    folder.mkdir(parents=True)
+    contents = {
+        "app.py": _APP,
+        "surefoot.toml": _TOML,
+        "test_app.py": _TEST,
+        "AGENTS.md": _AGENTS,
+        ".gitignore": ".surefoot/\n",
+    }
+    for name, text in contents.items():
+        (folder / name).write_text(text, "utf-8")
+    print(f"Created {folder}. Next:\n\n  cd {folder}\n  export ANTHROPIC_API_KEY=...\n  surefoot dev")
+
+
+def _dev(args: argparse.Namespace) -> None:
+    from .dev.server import serve
+
+    try:
+        serve(Path(args.file), args.port, not args.no_browser)
+    except OSError as error:
+        raise SurefootError(f"Port {args.port} cannot be used ({error}). Try --port {args.port + 1}.") from None
+
+
+def _demo(args: argparse.Namespace) -> None:
+    args.file = str(Path(__file__).parent / "demo" / "app.py")
+    _dev(args)
+
+
+def _run(args: argparse.Namespace) -> None:
+    from .load import load
+
+    found = load(Path(args.file))
+    name = args.name or next(iter(found))
+    if name not in found or (len(found) > 1 and not args.name):
+        raise SurefootError(f"Choose one with --name: {', '.join(found)}.")
+    stream = found[name].stream(args.text)
+    streamed = False
+    for event in stream:
+        if event.type == "text":
+            print(event.text, end="", flush=True)
+            streamed = True
+        elif event.type == "tool_start":
+            print(f"{chr(10) if streamed else ''}[{event.name}]", file=sys.stderr)
+            streamed = False
+    print("" if streamed else stream.result().text)
+
+
+def _runs(args: argparse.Namespace) -> None:
+    from .record import list_runs
+
+    for r in list_runs(args.limit):
+        when = datetime.fromtimestamp(r["started"]).strftime("%Y-%m-%d %H:%M:%S")
+        took = f"{r['ended'] - r['started']:.1f}s" if r["ended"] else ""
+        cost = "?" if r["cost"] is None else f"${r['cost']:.4f}"
+        print(
+            f"{r['id']}  {when}  {r['status']:<8} {took:>7} {cost:>9}  {r['name']:<14.14} {(r['input'] or '')[:50]!r}"
+        )
+
+
+def _show(args: argparse.Namespace) -> int:
+    from .record import get_run
+
+    run = get_run(args.id)
+    if run is None:
+        raise SurefootError(f"No single run starts with {args.id!r}. See `surefoot runs`.")
+
+    def tree(r: dict, deep: int) -> None:  # type: ignore[type-arg]
+        pad = "  " * deep
+        print(f"{pad}{r['name'] or r['kind']}  {r['status']}  {r['input'] or ''!r:.80}")
+        inside = [(e["at"], e) for e in r["events"]] + [(c["started"], c) for c in r["runs"]]
+        for _, item in sorted(inside, key=lambda pair: pair[0]):
+            if "events" in item:
+                tree(item, deep + 1)
+            elif item["kind"] not in ("tool_start", "step_start"):
+                d = item["data"]
+                text = d.get("result") or d.get("text") or d.get("output") or d.get("error") or d.get("answer") or ""
+                if not text and d.get("calls"):
+                    text = "calls " + ", ".join(c["name"] for c in d["calls"])
+                text = " ".join(str(text).split())[:90]
+                print(f"{pad}  {item['seconds']:7.2f}s  {item['kind']:<9} {item['name']:<24.24} {text}")
+        if r["output"]:
+            print(f"{pad}  => {r['output'][:300]}")
+
+    tree(run, 0)
+    return 0
+
+
+def _clear(args: argparse.Namespace) -> None:
+    from .record import clear
+
+    print(f"Deleted {clear(args.older_than)} runs.")
+
+
+def _guide(_: argparse.Namespace) -> None:
+    print(files("surefoot").joinpath("GUIDE.md").read_text("utf-8"))

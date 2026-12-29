@@ -1,0 +1,240 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>surefoot dev</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath d='M3 27h8v-7h8v-7h10' fill='none' stroke='%232c7a57' stroke-width='5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+<style nonce="__NONCE__">
+:root{--ground:#f4f6f5;--panel:#fff;--ink:#18211d;--soft:#5b6962;--line:#dde3e0;--accent:#256b4b;--accent-soft:#e3f0e9;
+--tool:#8a5a12;--tool-soft:#f7ecd9;--bad:#a8321f;--bad-soft:#fae5e1;--model:#3a5f9e;--model-soft:#e4ebf7;
+--mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color-scheme:light dark}
+@media (prefers-color-scheme:dark){:root{--ground:#111614;--panel:#181f1c;--ink:#e5ebe8;--soft:#95a39c;--line:#2a3430;
+--accent:#6cc79b;--accent-soft:#1d3329;--tool:#e0ae62;--tool-soft:#352a17;--bad:#f08a76;--bad-soft:#3c211c;--model:#93b4ec;--model-soft:#1f2a3f}}
+*{box-sizing:border-box}
+body{margin:0;height:100dvh;display:grid;grid-template-columns:270px minmax(320px,1fr) minmax(340px,1.1fr);
+grid-template-rows:100%;background:var(--ground);color:var(--ink);font:15px/1.5 system-ui,sans-serif}
+button,input,textarea,select{font:inherit;color:inherit}
+button{background:var(--panel);border:1px solid var(--line);border-radius:7px;padding:5px 12px;cursor:pointer}
+button:hover{border-color:var(--accent)}
+button.main{background:var(--accent);border-color:var(--accent);color:var(--panel);font-weight:600}
+:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+input,textarea,select{background:var(--panel);border:1px solid var(--line);border-radius:7px;padding:7px 10px;width:100%}
+[hidden]{display:none!important}
+.col{display:flex;flex-direction:column;min-width:0;min-height:0;border-right:1px solid var(--line)}
+.col:last-child{border:0}
+.top{padding:12px 16px;border-bottom:1px solid var(--line);display:flex;gap:10px;align-items:center;min-height:58px}
+.grow{flex:1;min-width:0}
+.scroll{overflow:auto;flex:1;min-height:0}
+.brand{font-weight:700;letter-spacing:-.01em}
+.muted{color:var(--soft);font-size:13px}
+.run{display:block;width:100%;text-align:left;background:none;border:0;border-bottom:1px solid var(--line);border-radius:0;padding:10px 16px}
+.run:hover{background:var(--accent-soft)}
+.run[aria-current=true]{background:var(--accent-soft);box-shadow:inset 3px 0 var(--accent)}
+.run b{display:block;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.run .failed{color:var(--bad)}
+#talk{padding:18px 16px;display:flex;flex-direction:column;gap:12px}
+.said{white-space:pre-wrap;overflow-wrap:anywhere;max-width:88%}
+.said.user{align-self:flex-end;background:var(--accent-soft);padding:8px 13px;border-radius:14px 14px 3px 14px}
+.act{font:13px/1.5 var(--mono);color:var(--tool);overflow-wrap:anywhere}
+.act.bad{color:var(--bad)}
+.box{border:1px solid var(--tool);background:var(--tool-soft);border-radius:9px;padding:12px 14px}
+.box pre{margin:6px 0 10px}
+.box .row{display:flex;gap:8px;flex-wrap:wrap}
+.problem{background:var(--bad-soft);color:var(--bad);border-radius:9px;padding:12px 14px;white-space:pre-wrap;overflow-wrap:anywhere}
+form{padding:12px 16px;border-top:1px solid var(--line);display:flex;gap:8px;align-items:flex-end}
+form textarea{resize:none;max-height:180px}
+details.set{border-bottom:1px solid var(--line);padding:9px 16px}
+details.set summary{cursor:pointer;color:var(--soft);font-size:13px}
+details.set label{display:block;margin:10px 0 0;font-size:13px;color:var(--soft)}
+details.set textarea{min-height:110px;resize:vertical;margin-top:4px}
+details.set ul{margin:4px 0 6px;padding-left:18px;font-size:13px}
+pre{font:12.5px/1.55 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere;margin:4px 0;max-height:420px;overflow:auto}
+.facts{display:flex;flex-wrap:wrap;gap:4px 18px;padding:12px 16px;border-bottom:1px solid var(--line);font-size:13px;font-variant-numeric:tabular-nums}
+.facts span{color:var(--soft)}
+.item{border-bottom:1px solid var(--line)}
+.item>summary{display:grid;grid-template-columns:minmax(110px,170px) 1fr 58px;gap:10px;align-items:center;padding:7px 16px;cursor:pointer;list-style:none;font-size:13px}
+.item>summary::-webkit-details-marker{display:none}
+.item>summary:hover{background:var(--accent-soft)}
+.name{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding-left:calc(var(--deep,0)*14px)}
+.lane{height:12px;position:relative;background:linear-gradient(var(--line),var(--line)) center/100% 1px no-repeat}
+.bar{position:absolute;top:0;height:12px;min-width:3px;border-radius:3px;background:var(--soft)}
+.model .bar{background:var(--model)}.tool .bar{background:var(--tool)}.step .bar,.inner .bar{background:var(--accent)}.bad .bar{background:var(--bad)}
+.bad .name{color:var(--bad)}
+.time{text-align:right;font-variant-numeric:tabular-nums;color:var(--soft)}
+.inside{padding:4px 16px 14px;background:var(--ground)}
+.inside h4{margin:10px 0 0;font-size:12px;font-weight:600;color:var(--soft)}
+.empty{padding:28px 20px;color:var(--soft);max-width:46ch}
+nav{display:none}
+@media (max-width:1020px){body{grid-template-columns:1fr;grid-template-rows:auto 1fr}
+nav{display:flex;gap:6px;padding:8px 12px;border-bottom:1px solid var(--line)}nav button[aria-pressed=true]{background:var(--accent-soft);border-color:var(--accent)}
+.col{border:0;display:none}body[data-view=runs] #runs,body[data-view=chat] #chat,body[data-view=trace] #trace{display:flex}}
+</style>
+</head>
+<body data-view="chat">
+<nav aria-label="Views"><button data-go="runs">Runs</button><button data-go="chat">Chat</button><button data-go="trace">Trace</button></nav>
+<section class="col" id="runs" aria-label="Runs">
+  <div class="top"><span class="brand">surefoot</span><span class="muted" id="file"></span></div>
+  <div class="top"><input id="search" type="search" placeholder="Search runs" aria-label="Search runs"></div>
+  <div class="scroll" id="list"></div>
+</section>
+<section class="col" id="chat" aria-label="Chat">
+  <div class="top"><select id="app" class="grow" aria-label="Agent or flow"></select><button id="fresh">New chat</button></div>
+  <details class="set" id="setup"><summary id="about"></summary>
+    <div id="agentset"><label>Instructions, for this page only <textarea id="instructions"></textarea></label>
+    <label>Model, for this page only <input id="model"></label></div>
+    <div id="tools"></div></details>
+  <div class="scroll"><div id="talk" aria-live="polite"></div></div>
+  <form id="form"><textarea id="text" rows="1" class="grow" aria-label="Message"></textarea>
+  <button type="button" id="stop" hidden>Stop</button><button class="main" id="send">Send</button></form>
+</section>
+<section class="col" id="trace" aria-label="Trace">
+  <div class="top"><b class="grow" id="title">Trace</b></div>
+  <div class="scroll" id="detail"></div>
+</section>
+<script nonce="__NONCE__">
+const token="__TOKEN__",$=id=>document.getElementById(id);
+let apps=[],chat=crypto.randomUUID(),busy=false,open="",bubble=null;
+// Everything from agents goes through textContent, never through innerHTML.
+const el=(tag,cls,text)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(text!==undefined)e.textContent=text;return e};
+const headers={"X-Surefoot":token,"Content-Type":"application/json"};
+const get=async p=>{const r=await fetch(p,{headers});const d=await r.json();if(!r.ok)throw Error(d.error||r.status);return d};
+const post=(p,b)=>fetch(p,{method:"POST",headers,body:JSON.stringify(b)});
+const secs=s=>s==null?"":s<1?Math.round(s*1000)+" ms":s.toFixed(s<10?2:1)+" s";
+const money=c=>c==null?"unknown":"$"+(c<.01?c.toFixed(5):c.toFixed(3));
+const cache=x=>(x.tokens_cached?`, ${x.tokens_cached} read from cache`:"")+(x.tokens_written?`, ${x.tokens_written} written to cache`:"");
+const show=v=>typeof v==="string"?v:JSON.stringify(v,null,2);
+const app=()=>apps.find(a=>a.name===$("app").value);
+const view=v=>{document.body.dataset.view=v;document.querySelectorAll("nav button").forEach(b=>b.setAttribute("aria-pressed",b.dataset.go===v))};
+document.querySelectorAll("nav button").forEach(b=>b.onclick=()=>view(b.dataset.go));view("chat");
+
+async function loadApps(){
+  const d=await get("/api/apps"),old=$("app").value;apps=d.apps;$("file").textContent=d.file;
+  $("app").replaceChildren(...apps.map(a=>{const o=el("option","",a.name+(a.kind==="flow"?" (flow)":""));o.value=a.name;return o}));
+  if(apps.some(a=>a.name===old))$("app").value=old;
+  if(d.problem)say("problem",d.problem);
+  about();
+}
+function about(){
+  const a=app();if(!a)return;const flow=a.kind==="flow";
+  $("agentset").hidden=flow;
+  $("about").textContent=flow?a.steps.length+" steps":a.models[0]+", "+a.tools.length+(a.tools.length===1?" tool":" tools");
+  $("instructions").value=a.instructions||"";$("model").value=flow?"":a.models[0];
+  const ul=el("ul");
+  (flow?a.steps.map(s=>s.name+(s.after.length?" after "+s.after.join(", "):"")):a.tools.map(t=>t.name+": "+(t.ask?"asks first":"runs without asking")+(t.description?". "+t.description:"")))
+    .forEach(t=>ul.append(el("li","",t)));
+  $("tools").replaceChildren(ul);
+  $("text").placeholder="Message "+a.name;
+}
+function say(cls,text){const e=el("div",cls,text);$("talk").append(e);e.scrollIntoView({block:"end"});return e}
+function fresh(){chat=crypto.randomUUID();$("talk").replaceChildren();bubble=null;$("text").focus()}
+$("fresh").onclick=()=>{if(!busy)fresh()};
+$("app").onchange=()=>{about();fresh()};
+$("stop").onclick=()=>post("/api/stop",{chat});
+$("text").oninput=e=>{e.target.style.height="auto";e.target.style.height=e.target.scrollHeight+2+"px"};
+$("text").onkeydown=e=>{if(e.key==="Enter"&&!e.shiftKey&&!e.isComposing){e.preventDefault();$("form").requestSubmit()}};
+
+$("form").onsubmit=async e=>{
+  e.preventDefault();const text=$("text").value.trim();if(!text)return;$("text").value="";$("text").style.height="";
+  if(busy){await post("/api/say",{chat,text});return}
+  const a=app();if(!a)return;
+  say("said user",text);bubble=null;busy=true;$("stop").hidden=false;$("send").textContent="Add";
+  const body={app:a.name,text,chat};
+  if(a.kind==="agent"){if($("instructions").value!==a.instructions)body.instructions=$("instructions").value;
+    if($("model").value.trim()!==a.models[0])body.model=$("model").value.trim()}
+  try{
+    const r=await post("/api/chat",body);if(!r.ok)throw Error((await r.json()).error);
+    const reader=r.body.pipeThrough(new TextDecoderStream()).getReader();let rest="";
+    for(;;){const{done,value}=await reader.read();if(done)break;rest+=value;
+      const lines=rest.split("\n");rest=lines.pop();for(const l of lines)handle(JSON.parse(l))}
+  }catch(err){say("problem",err.message)}
+  busy=false;$("stop").hidden=true;$("send").textContent="Send";
+  $("talk").querySelectorAll(".box .row").forEach(r=>r.remove());
+  await loadRuns();const newest=$("list").querySelector(".run");if(newest)select(newest.dataset.id);
+};
+function handle(e){
+  if(e.type==="text"){if(!bubble)bubble=say("said","");bubble.textContent+=e.text;bubble.scrollIntoView({block:"end"});return}
+  if(e.type!=="done")bubble=null;
+  if(e.type==="tool_start")say("act",e.name+"("+Object.entries(e.data).map(([k,v])=>k+": "+show(v)).join(", ")+")");
+  else if(e.type==="tool_end"&&!e.data.ok)say("act bad",e.text);
+  else if(e.type==="step_start")say("act","step "+e.name);
+  else if(e.type==="step_end"&&!app().tools){const t=e.text;if(t)say("said",t)}
+  else if(e.type==="say")say("said user",e.text);
+  else if(e.type==="retry"||e.type==="shrink")say("act",e.text);
+  else if(e.type==="error")say("problem",e.text);
+  else if(e.type==="ask")question(e.data);
+  else if(e.type==="done"&&!bubble&&e.data.stopped)say("act","stopped");
+}
+function question(q){
+  const b=say("box","");b.append(el("div","",(q.agent||"The agent")+" wants to run "+q.tool),el("pre","",show(q.arguments)));
+  if(!q.declared)b.append(el("div","muted",'If this tool only looks things up, write @tool(effect="read").'));
+  const row=el("div","row");
+  for(const[label,answer,cls]of[["Allow",true,"main"],["Allow always in this run","always",""],["Do not allow",false,""]]){
+    const x=el("button",cls,label);x.type="button";x.onclick=()=>{post("/api/answer",{id:q.id,answer});row.replaceWith(el("div","muted",answer?"Allowed":"Not allowed"))};row.append(x)}
+  b.append(row);b.scrollIntoView({block:"end"});
+}
+
+async function loadRuns(more){
+  const box=$("list"),q=$("search").value.trim();
+  const before=more?box.querySelector(".run:last-of-type").dataset.id:"";
+  const runs=await get("/api/runs?q="+encodeURIComponent(q)+"&before="+before);
+  if(!more)box.replaceChildren();box.querySelector(".more")?.remove();
+  if(!runs.length&&!more)box.append(el("div","empty",q?"No run contains this.":"Runs appear here, also those from your own scripts."));
+  for(const r of runs){
+    const b=el("button","run");b.dataset.id=r.id;b.setAttribute("aria-current",r.id===open);
+    b.append(el("b","",r.input||r.name||r.kind));
+    const m=el("div","muted",(r.name||r.kind)+", "+new Date(r.started*1000).toLocaleTimeString()+", ");
+    m.append(r.status==="done"?secs(r.ended-r.started):el("span",r.status==="failed"?"failed":"",r.status));
+    b.append(m);b.onclick=()=>{select(r.id);view("trace")};box.append(b)}
+  if(runs.length===50){const b=el("button","more run","Show older");b.onclick=()=>loadRuns(true);box.append(b)}
+}
+let timer;$("search").oninput=()=>{clearTimeout(timer);timer=setTimeout(loadRuns,200)};
+
+async function select(id){
+  open=id;document.querySelectorAll(".run").forEach(b=>b.setAttribute("aria-current",b.dataset.id===id));
+  let r;try{r=await get("/api/runs/"+id)}catch(e){$("detail").replaceChildren(el("div","empty",e.message));return}
+  $("title").textContent=r.name||r.kind;
+  const facts=el("div","facts"),end=r.ended||Date.now()/1000;
+  const fact=(k,v)=>{const d=el("div");d.append(el("span","",k+" "),v);facts.append(d)};
+  fact("Time",secs(end-r.started));fact("Cost",money(r.cost));if(Math.abs(r.saved||0)>=.00001)fact(r.saved>0?"Cache saved":"Cache cost extra",money(Math.abs(r.saved)));
+  fact("Tokens",r.tokens_in+" in, "+r.tokens_out+" out"+cache(r));
+  if(r.env!=="default")fact("Environment",r.env);
+  const out=[facts];if(r.error)out.push(Object.assign(el("div","problem",r.error),{style:"margin:12px 16px"}));
+  const span=Math.max(end-r.started,.001),rows=[];walk(r,0,r.started,span,rows);
+  if(!rows.length)rows.push(el("div","empty","Nothing was recorded inside this run."));
+  $("detail").replaceChildren(...out,...rows);
+}
+function walk(r,deep,start,span,rows){
+  const kids=[...r.runs],items=[...r.events.map(e=>({at:e.at,e})),...kids.map(k=>({at:k.started,k}))].sort((a,b)=>a.at-b.at);
+  const finished=new Set(r.events.filter(e=>e.kind==="tool_end").map(e=>e.data.id));
+  for(const{e,k}of items){
+    if(k){rows.push(row("inner"+(k.status==="failed"?" bad":""),k.name||k.kind,k.started,(k.ended||Date.now()/1000)-k.started,[["Input",k.input],["Output",k.output],["Error",k.error]],deep,start,span));walk(k,deep+1,start,span,rows);continue}
+    const d=e.data;
+    if(e.kind==="model"){const parts=[["Instructions",d.instructions],...(d.new||[]).map(m=>[m.role==="tool"?"Result of "+m.name:m.role==="user"?"User":"Assistant",m.text]),["Answer",d.text]];
+      if(d.calls?.length)parts.push(["Tools it asked for",d.calls.map(c=>({[c.name]:c.args}))]);
+      parts.push(["Numbers",`${d.tokens_in} tokens in, ${d.tokens_out} out${cache(d)}, cost ${money(d.cost)}`+(d.first_token!=null?`, first text after ${secs(d.first_token)}`:"")]);
+      rows.push(row("model",e.name,e.at,e.seconds,parts,deep,start,span))}
+    else if(e.kind==="tool_end"){const s=r.events.find(x=>x.kind==="tool_start"&&x.data.id===d.id);
+      rows.push(row("tool"+(d.ok===false?" bad":""),e.name,e.at,e.seconds,[["Arguments",s?.data.args],["Result",d.result]],deep,start,span))}
+    else if(e.kind==="tool_start"&&!finished.has(d.id))rows.push(row("tool bad",e.name+" (not finished)",e.at,0,[["Arguments",d.args]],deep,start,span));
+    else if(e.kind==="step_end")rows.push(row("step",e.name,e.at,e.seconds,[["Output",d.output]],deep,start,span));
+    else if(e.kind==="error")rows.push(row("bad",e.name,e.at,0,[["Error",d.error],["Where",d.trace]],deep,start,span));
+    else if(!["tool_start","step_start"].includes(e.kind)){const names={say:"user added",answer:"permission: "+d.answer,shrink:"shortened context",summary:"summary",retry:"retry"};
+      rows.push(row("",names[e.kind]||e.kind,e.at,e.seconds,[["Details",d]],deep,start,span))}
+  }
+}
+function row(cls,name,at,seconds,parts,deep,start,span){
+  const d=el("details","item "+cls),s=el("summary"),n=el("span","name",name),lane=el("span","lane"),bar=el("span","bar");
+  n.style.setProperty("--deep",deep);n.title=name;
+  bar.style.left=Math.min(99,Math.max(0,(at-start)/span*100))+"%";bar.style.width=Math.min(100,seconds/span*100)+"%";
+  lane.append(bar);s.append(n,lane,el("span","time",seconds?secs(seconds):""));d.append(s);
+  const box=el("div","inside");
+  for(const[k,v]of parts){if(v===undefined||v===null||v==="")continue;box.append(el("h4","",k),el("pre","",show(v)))}
+  d.append(box);return d;
+}
+$("detail").append(el("div","empty","Send a message, or pick a run on the left. You see every step here: what the model read, which tools it used, how long it took and what it cost."));
+loadApps().then(()=>loadRuns()).catch(e=>say("problem",e.message));
+window.addEventListener("focus",()=>{if(!busy){loadApps().catch(()=>{});loadRuns().catch(()=>{})}});
+</script>
+</body>
+</html>

@@ -1,0 +1,100 @@
+"""Turn functions into tools."""
+
+from __future__ import annotations
+
+import asyncio
+import contextvars
+import functools
+import inspect
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
+from typing import Any, Literal, overload
+
+from .errors import SurefootError
+from .schema import fill, parameters
+
+Effect = Literal["read", "write"]
+# Large, because tools mostly wait. Threads are only started when needed.
+_threads = ThreadPoolExecutor(max_workers=256, thread_name_prefix="surefoot-tool")
+
+
+class Tool:
+    """A function that a model may call. It still works as a normal function."""
+
+    def __init__(
+        self,
+        function: Callable[..., Any],
+        *,
+        name: str = "",
+        description: str = "",
+        effect: Effect | None = None,
+        ask: bool | None = None,
+        timeout: float | None = None,
+    ) -> None:
+        if effect not in (None, "read", "write"):
+            raise SurefootError(f"effect must be 'read' or 'write', not {effect!r}.")
+        functools.update_wrapper(self, function)
+        self.function = function
+        self.name = name or function.__name__
+        self.description = description or (inspect.getdoc(function) or "").split("\nArgs:")[0].strip()
+        self.effect, self.timeout = effect, timeout
+        self.ask = effect != "read" if ask is None else ask
+        self.fields, self.schema = parameters(function)
+        self.is_async = inspect.iscoroutinefunction(function)
+
+    def __call__(self, *args: Any, **kwargs: Any) -> Any:
+        return self.function(*args, **kwargs)
+
+    async def call(self, arguments: dict[str, Any]) -> Any:
+        """Check the arguments and run the function."""
+        ready = fill(arguments, self.fields)
+        if self.is_async:
+            work: Any = self.function(**ready)
+        else:
+            run = functools.partial(contextvars.copy_context().run, self.function, **ready)
+            work = asyncio.get_running_loop().run_in_executor(_threads, run)
+        if self.timeout is None:
+            return await work
+        try:
+            return await asyncio.wait_for(work, self.timeout)
+        except TimeoutError:
+            raise TimeoutError(f"no answer within {self.timeout:g} seconds") from None
+
+
+@overload
+def tool(function: Callable[..., Any], /) -> Tool: ...
+@overload
+def tool(
+    *,
+    effect: Effect | None = ...,
+    ask: bool | None = ...,
+    name: str = ...,
+    description: str = ...,
+    timeout: float | None = ...,
+) -> Callable[[Callable[..., Any]], Tool]: ...
+def tool(function: Callable[..., Any] | None = None, /, **options: Any) -> Any:
+    """Make a function available to agents.
+
+    ``effect="read"`` says that it only looks things up. Without it, the
+    agent asks before every call. ``ask=False`` allows a tool that changes
+    things to run without asking.
+    """
+    if function is not None:
+        return Tool(function)
+    return lambda f: Tool(f, **options)
+
+
+def as_tools(items: Any) -> dict[str, Tool]:
+    """Accept tools, plain functions and agents."""
+    made: dict[str, Tool] = {}
+    for item in items:
+        if hasattr(item, "as_tool"):
+            item = item.as_tool()
+        elif not isinstance(item, Tool):
+            if not callable(item):
+                raise SurefootError(f"{item!r} is not a tool. Pass a function, a @tool or an Agent.")
+            item = Tool(item)
+        if item.name in made:
+            raise SurefootError(f"Two tools are called {item.name!r}. Set name= on one of them.")
+        made[item.name] = item
+    return made

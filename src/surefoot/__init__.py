@@ -1,0 +1,45 @@
+"""surefoot: build, run, watch and test AI agents in one light framework."""
+
+from __future__ import annotations
+
+from importlib import import_module
+from typing import TYPE_CHECKING, Any
+
+__version__ = "0.1.0"
+
+if TYPE_CHECKING:
+    from .agent import Agent as Agent
+    from .agent import Chat as Chat
+    from .engine import Ask as Ask
+    from .engine import Event as Event
+    from .engine import Result as Result
+    from .errors import ModelError as ModelError
+    from .errors import SurefootError as SurefootError
+    from .flow import END as END
+    from .flow import Flow as Flow
+    from .models import OpenAICompatible as OpenAICompatible
+    from .tools import tool as tool
+
+# Loaded on first use, so that `import surefoot` stays fast.
+_HOME = {
+    "Agent": "agent",
+    "Chat": "agent",
+    "Ask": "engine",
+    "Event": "engine",
+    "Result": "engine",
+    "ModelError": "errors",
+    "SurefootError": "errors",
+    "END": "flow",
+    "Flow": "flow",
+    "OpenAICompatible": "models",
+    "tool": "tools",
+}
+__all__ = [*_HOME, "__version__"]
+
+
+def __getattr__(name: str) -> Any:
+    if name not in _HOME:
+        raise AttributeError(f"module 'surefoot' has no attribute {name!r}")
+    value = getattr(import_module(f".{_HOME[name]}", __name__), name)
+    globals()[name] = value
+    return value

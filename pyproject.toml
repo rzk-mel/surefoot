@@ -1,0 +1,73 @@
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[project]
+name = "surefoot"
+description = "Build, run, watch and test AI agents in one light framework"
+readme = "README.md"
+requires-python = ">=3.11"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Rezky Amaliah" }]
+keywords = ["agents", "ai", "llm", "agent-framework", "workflow", "observability", "tracing", "tool-calling", "claude", "openai", "gemini", "ollama"]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Intended Audience :: Developers",
+  "Programming Language :: Python :: 3 :: Only",
+  "Typing :: Typed",
+]
+dependencies = ["httpx>=0.28"]
+dynamic = ["version"]
+
+[project.urls]
+Repository = "https://github.com/rzk-mel/surefoot"
+Changelog = "https://github.com/rzk-mel/surefoot/blob/main/CHANGELOG.md"
+
+[project.scripts]
+surefoot = "surefoot.cli:main"
+
+[dependency-groups]
+dev = ["mypy>=1.18", "pytest>=8.4", "pytest-cov>=6", "pydantic>=2.10", "ruff>=0.13"]
+
+[tool.hatch.version]
+path = "src/surefoot/__init__.py"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/surefoot"]
+
+[tool.hatch.build.targets.sdist]
+include = ["src", "tests", "benchmarks", "scripts", "CHANGELOG.md"]
+
+[tool.pytest.ini_options]
+addopts = "-ra --strict-markers"
+testpaths = ["tests"]
+filterwarnings = ["error::ResourceWarning"]
+
+[tool.coverage.run]
+branch = true
+source = ["surefoot"]
+patch = ["subprocess"]
+
+[tool.coverage.report]
+fail_under = 90
+show_missing = true
+skip_covered = true
+
+[tool.mypy]
+strict = true
+files = ["src"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "S", "SIM", "RUF", "ASYNC", "PT"]
+# RUF001-003 flag intentional non-ASCII text; UP042 would change enum formatting; ASYNC109: timeouts are part of the API
+ignore = ["RUF001", "RUF002", "RUF003", "UP041", "UP042", "ASYNC109"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["S", "PT011", "PT012", "PT017", "SIM117", "ASYNC", "B023"]
+"benchmarks/*" = ["S"]
+"scripts/*" = ["S"]

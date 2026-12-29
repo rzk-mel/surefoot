@@ -1,0 +1,138 @@
+# surefoot
+
+[![CI](https://github.com/rzk-mel/surefoot/actions/workflows/ci.yml/badge.svg)](https://github.com/rzk-mel/surefoot/actions/workflows/ci.yml)
+
+Build, run, watch and test AI agents in one light Python framework.
+
+```python
+from surefoot import Agent, tool
+
+
+@tool(effect="read")
+def stock(product: str) -> int:
+    """How many items are left."""
+    return 12
+
+
+agent = Agent(model="claude-sonnet-5-6", tools=[stock])
+print(agent.run("Is there any coffee left?"))
+```
+
+Then run `surefoot dev` to talk to it in your browser and see every step, its time and its cost. No account, no server,
+no tracing code.
+
+![The dev page: runs on the left, a conversation in the middle, and the steps of the run on the right](docs/dev.png)
+
+## Try it
+
+You need Python 3.11 or newer.
+
+```bash
+pip install git+https://github.com/rzk-mel/surefoot
+surefoot demo          # a small shop assistant, no key needed
+```
+
+Start your own:
+
+```bash
+surefoot new myagent && cd myagent
+export ANTHROPIC_API_KEY=...      # or another provider, see below
+surefoot dev
+```
+
+## What is inside
+
+| You need | You write |
+| --- | --- |
+| An agent with tools | `Agent(tools=[...])` and `@tool` |
+| Claude, GPT, Gemini, or a local model | `model="claude-..."`, `"gpt-..."`, `"gemini-..."`, `"ollama/..."` |
+| A second model if the first one fails | `model=["claude-...", "gpt-..."]` |
+| Answers with a fixed form | `Agent(output=MyDataclass)` |
+| Text while it is written | `for event in agent.stream(text)` |
+| To stop or correct a running agent | `stream.stop()`, `stream.say("In French, please")` |
+| A conversation | `agent.chat()` |
+| Thousands of inputs | `agent.bulk("in.csv", prompt="Classify: {text}", save="out.jsonl")` |
+| Your own order of steps, with branches and loops | `Flow()` |
+| Several agents that work together | `Agent(tools=[other_agent])` |
+| Tests without a model | `surefoot.testing.Scripted` |
+| Different settings on your laptop and in production | `surefoot.toml` |
+
+`surefoot guide` prints a short guide with all of it. It is written for coding agents such as Claude Code or Cursor, and
+it works for people too.
+
+## Tools that change things ask first
+
+A tool with `effect="read"` runs freely. Every other tool waits for a yes, in the terminal or as a button in
+`surefoot dev`. A tool that says nothing about its effect counts as one that changes things.
+
+```python
+@tool(effect="write")
+def refund(order: str, amount: int) -> str:
+    """Pay money back."""
+
+
+Agent(tools=[refund], approve=lambda ask: ask.arguments["amount"] < 50)  # or decide in code
+```
+
+## Flows
+
+```python
+from surefoot import END, Flow
+
+flow = Flow("article")
+flow.step("facts", collect)
+flow.step("write", writer, after="facts")
+flow.step("check", checker, after="write")
+flow.branch("check", lambda check: check.ok, {True: END, False: "write"})
+
+flow.run("coffee")
+```
+
+Functions get what their parameters name: `input`, `state`, or any earlier step. Steps that do not wait for each other
+run at the same time. `flow.mermaid()` draws the picture.
+
+## Light and fast
+
+Measured on Linux with Python 3.13 and a model that answers at once, so only the framework counts. Every run calls one
+tool. surefoot recorded every run, LangGraph recorded nothing.
+
+| | surefoot 0.1 | LangChain 1.7 and LangGraph 1.3 |
+| --- | --- | --- |
+| Added time per run, median | 0.5 ms | 3 ms |
+| Import | 0.07 s | 0.9 s |
+| Installed | 8 packages, 3 MB | 56 packages, 96 MB, with Langfuse |
+| [The same agent](benchmarks), lines of code | 22 | 59 |
+
+The added time per run is small for both next to a real model, which takes seconds. You notice the rest: a quick start
+of scripts and serverless functions, a small install, and less code. Repeat it with `python benchmarks/overhead.py`.
+
+What makes real runs faster: connections stay open between calls, lookups run at the same time, repeated context is
+cached where the provider supports it, and the record is written in the background.
+
+LangGraph has a large community, many integrations, JavaScript support and runs that survive a restart. surefoot 0.1 has
+none of these.
+
+## Your data
+
+- Runs are stored in `.surefoot/runs.db` on your computer, with prompts and answers. The folder ignores itself in git.
+- `record = "metadata"` keeps times, tokens and costs but no texts. `record = "off"` keeps nothing.
+- `surefoot clear --older-than 30` deletes old runs.
+- `surefoot dev` only listens on your own computer.
+- Nothing is sent anywhere except to the model you choose.
+
+## Limits of this version
+
+- A run that is interrupted by a crash does not continue. `bulk` with `save` does.
+- Costs are estimates at standard list prices for current Claude, GPT and Gemini models, checked on 29 December 2026,
+  with reads from and writes to the provider's cache. Your bill counts. A model without a known price shows "unknown",
+  never zero. Set a price yourself under `[prices."model-name"]` in `surefoot.toml`.
+- Tools run in your process with your rights. There is no sandbox yet.
+- Text only: no images, sound or files.
+- Local models often have a small context. Set `context_limit` to match yours.
+
+Planned next: MCP and OpenAPI tools, documents and search with reranking, approvals for teams, a server, evaluation, and
+generated documentation.
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md). MIT licensed.
