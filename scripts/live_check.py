@@ -140,7 +140,7 @@ def main(models: list[str], embed: str, rerank: str) -> None:
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
             for name, text in HANDBOOK.items():
                 (Path(folder) / name).write_text(text, "utf-8")
-            handbook = Knowledge(folder, embed=embed or None, rerank=rerank or models[0], top=2)
+            handbook = Knowledge(folder, embed=embed or None, rerank=rerank or models, top=2)
             # No word of the question is in the right passage, so only the meaning can find it.
             asked = "May my pet come along to work?" if embed else "On which day may a dog come to the office?"
             found = handbook.search(asked)
@@ -163,7 +163,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("models", nargs="*", default=["claude-sonnet-5-6"])
     parser.add_argument("--embed", default="", help="an embedding model, to search by meaning")
-    parser.add_argument("--rerank", default="", help="a reranker; the first model if left out")
+    parser.add_argument("--rerank", default="", help="a reranker; the models themselves if left out")
     args = parser.parse_args()
     google = args.models[0].startswith("gemini")
     main(args.models, args.embed or ("gemini/gemini-embedding-2" if google else ""), args.rerank)

@@ -111,7 +111,7 @@ def test_costs_belong_to_the_run(fake, project):
     know = Knowledge(
         project / "a.txt", project / "b.txt", embed="openai/text-embedding-3-small", rerank="voyage/rerank-3"
     )
-    know.embedder.service.base_url = know.reranker.service.base_url = fake.url
+    know.embedder.service.base_url = know.rerankers[0].service.base_url = fake.url
     one = {"data": [{"embedding": [1, 0], "index": 0}], "usage": {"total_tokens": 1_000_000}}
     fake.replies = [
         (200, {}, OPENAI_LIKE | {"usage": {"total_tokens": 1_000_000}}),
