@@ -20,7 +20,7 @@ result.text, result.output, result.cost, result.saved, result.usage, result.seco
 print(result.trace())
 ```
 
-`Agent(instructions, *, model, tools, output, memory, name, description, approve, max_steps, max_cost, context_limit, options)`
+`Agent(instructions, *, model, tools, output, memory, require_sources, name, description, approve, max_steps, max_cost, context_limit, options)`
 
 - `model`: `claude-...`, `gpt-...`, `gemini-...`, `ollama/<name>`, `mistral/<name>` (also deepseek, xai, moonshot,
   zai, groq, cerebras, together, fireworks, huggingface, openrouter), a list to fall back on, or
@@ -79,10 +79,51 @@ approval.approve(id, by="budi")  # also with arguments={...}; or refuse(id, by="
 
 - The rule is asked for every tool that asks. Return `True` for those that need nobody.
 - Nobody can agree to their own request, and one person gives only one yes. So `user=` is required.
-- `by=` must come from your login, never from what somebody typed. surefoot cannot know who is in front of the screen.
+- Without `identity=`, surefoot trusts the names that your code passes. With it, only proven people count, see below.
 - Who changes the arguments agrees to them, and the rule is asked again. Then `ask.user` is the name of the user.
 - `surefoot approvals app.py --as budi` shows what waits; `--yes ID`, `--no ID --reason "..."`, `--yes ID --change '{...}'`.
 - The run has to stay alive while it waits. When it is gone, its requests cannot be answered any more.
+
+### Prove who somebody is
+
+```python
+from surefoot import Approval, CompanyLogin, Keys
+
+keys = Keys()  # personal keys: surefoot key add budi
+company = CompanyLogin("https://accounts.google.com", audience="your-client-id.apps.googleusercontent.com")
+approval = Approval(rule, people={"manager": ["budi@example.com"]}, identity=company)
+agent.run("Refund A12", user=company.verify(token_of_the_user))
+approval.approve(id, by=company.verify(token_of_budi))
+```
+
+- `verify` returns the name, which works like a text, or raises `NotProven`. In async code: `await identity.averify(proof)`.
+- `CompanyLogin` checks the ID token that your app gets from the login (OIDC): signature, issuer, audience and time. For
+  Microsoft: `CompanyLogin("https://login.microsoftonline.com/<tenant id>/v2.0", audience=..., claim="oid")`.
+- `surefoot key add budi --days 90` shows a key once. `surefoot key list`, `surefoot key revoke budi`. People set theirs as
+  `SUREFOOT_KEY` for `surefoot approvals`.
+- Whoever can write to the folder `.surefoot` can change everything in it. Keep it on a server that only you control.
+
+### Take things back
+
+```python
+def cancel_refund(order, result):  # gets the arguments that it names, and the result
+    bank.cancel(result["id"])
+
+
+@tool(effect="write", undo=cancel_refund, undo_within="1h")
+def refund(order: str, amount: int) -> dict:
+    """Pay money back."""
+    return bank.refund(order, amount)
+
+
+result = agent.run("Refund A12")
+result.actions  # what was changed, newest first
+result.undo()  # everything that can be taken back, also of agents inside
+```
+
+- Later or in another program: `agent.undo(run_id, by="budi")`, or `surefoot undo app.py` to list and `surefoot undo app.py ID`.
+- If an undo fails, the others go on, and it can be tried again. Look at `status` of the returned actions.
+- Arguments and results of tools with `undo=` are kept in `.surefoot/actions.db`, also with `record = "metadata"`.
 
 ### Tools from outside
 
@@ -162,6 +203,22 @@ print(found.table())  # the order before and after the reranker
   dicts with `text`, `source` and `place`. With a parameter `user`, it gets the user.
 - Two of them in one agent need different names: `name="search_contracts"`, and a `description=` that says what is inside.
 - In tests: `embed=` with a function, or words only. Both need no key.
+
+### Answers that name their sources
+
+```python
+agent = Agent("Answer questions about work.", tools=[docs], require_sources=True)
+result = agent.run("How much leave do I get?")
+result.text  # "You get 14 days [1]."
+result.sources[0].title, result.sources[0].text
+```
+
+- Every passage and every tool result gets a number. An answer without a number, or with one that does not exist, goes back
+  to the model. After three tries the run fails with `NoSources`.
+- If nothing was found, the model has to say so, and `result.sources` is empty.
+- This shows that a source exists, not that it says the same. `require_sources="gemini-3.5-flash-lite"` lets that model
+  compare every statement with its source, too. That costs one more request for each answer.
+- The text comes in one piece at the end, because it is checked before anybody sees it.
 
 ### Pictures
 

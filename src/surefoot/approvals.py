@@ -6,7 +6,6 @@ Every request is one row in an SQLite file, so that somebody can answer from ano
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import inspect
 import json
 import re
@@ -21,8 +20,10 @@ from typing import Any
 from . import engine
 from .database import open_database
 from .errors import SurefootError
+from .identity import Identity, Person
 from .record import new_id
 from .settings import settings
+from .tools import seconds_of
 
 _TABLES = """
 create table if not exists cases (
@@ -32,7 +33,6 @@ create index if not exists cases_status on cases (status, created);
 """
 _LOOK = 0.5  # seconds between two looks for an answer
 _ALIVE = 30.0  # seconds without a look after which a run counts as gone
-_UNITS = {"s": 1, "m": 60, "h": 3600, "d": 86_400}
 Rule = Callable[["engine.Ask"], Any]
 People = Mapping[str, Sequence[str]] | Callable[[str, "engine.Ask"], Any]
 
@@ -84,6 +84,8 @@ class Approval:
             If that role has to agree later in any case, its one yes counts for both.
         notify: A function that gets the case and the people who have to decide, for example to write them a message.
             It is called again for every step and when somebody else has to decide.
+        identity: ``Keys()`` or ``CompanyLogin(...)``. Then only proven people count, for asking and for deciding:
+            ``approval.approve(id, by=identity.verify(proof))``. Without it, surefoot trusts the names from your code.
         key: Gets the user and returns the name, if your users are not texts or numbers.
         path: Where the requests are kept, if not in .surefoot.
     """
@@ -96,12 +98,13 @@ class Approval:
         deadline: float | str = "1h",
         escalate: Mapping[str, str] | None = None,
         notify: Callable[[Case, list[str]], Any] | None = None,
+        identity: Identity | None = None,
         key: Callable[[Any], str | int] | None = None,
         path: str | Path | None = None,
     ) -> None:
         self.rule, self.people, self.escalate = rule, people, dict(escalate or {})
-        self.notify, self.key, self.path = notify, key, path
-        self.seconds = _seconds(deadline)
+        self.notify, self.identity, self.key, self.path = notify, identity, key, path
+        self.seconds = seconds_of(deadline, "deadline")
         if not callable(people):
             for role, names in people.items():
                 if isinstance(names, str) or not names:
@@ -119,6 +122,11 @@ class Approval:
                 "agent.run(text, user=...)."
             )
         name = self.key(user) if self.key else user
+        if self.identity and not isinstance(name, Person):
+            raise SurefootError(
+                "This Approval has identity=, so the user has to be proven: "
+                "agent.run(text, user=identity.verify(proof))."
+            )
         if isinstance(name, bool) or not isinstance(name, str | int) or not str(name).strip():
             raise SurefootError(
                 f"Approval needs a text or a number for each user, not {type(name).__name__}. "
@@ -210,7 +218,9 @@ class Approval:
             line = f"  {ask.tool} waits for {case.role}: {', '.join(people) or 'nobody is left'}"
             data = {"case": case.id, "role": case.role, "people": people, "deadline": case.deadline}
             run.note("waiting", ask.tool, data, line=line)
-            run.tell("approval", case.role, ask.tool, {"case": case, "people": people})
+            run.tell(
+                "approval", case.role, ask.tool, {"case": case, "people": people, "proof": self.identity is not None}
+            )
         if not people:  # waiting would be pointless, so it goes on to the next role, or ends
             await asyncio.to_thread(self._move_on, case.id, f"nobody else is {case.role}")
         elif self.notify:
@@ -269,6 +279,11 @@ class Approval:
         self, id: str, *, by: str, yes: bool, reason: str = "", arguments: dict[str, Any] | None = None
     ) -> Case:
         """approve() and refuse() for async code."""
+        if self.identity and not isinstance(by, Person):
+            raise SurefootError(
+                "This Approval has identity=, so a name alone is not enough: by=identity.verify(proof)."
+            )
+        how = by.how if isinstance(by, Person) else "name only"
         by = str(by)
         case = await asyncio.to_thread(self.get, id)
         self._still_open(case)
@@ -282,7 +297,13 @@ class Approval:
                 if agreed
                 else f"{by} is not {case.role}, and {case.role} has to decide now."
             )
-        step: dict[str, Any] = {"role": case.role, "by": by, "what": "yes" if yes else "no", "at": time.time()}
+        step: dict[str, Any] = {
+            "role": case.role,
+            "by": by,
+            "what": "yes" if yes else "no",
+            "at": time.time(),
+            "proof": how,
+        }
         needed, new, status = case.needed[1:], case.arguments, "waiting"
         if yes and arguments is not None and arguments != case.arguments:
             if not isinstance(arguments, dict):
@@ -415,12 +436,3 @@ def _dump(value: Any) -> str:
     from .schema import plain
 
     return json.dumps(value, ensure_ascii=False, default=plain)
-
-
-def _seconds(given: float | str) -> float:
-    if isinstance(given, str):
-        with contextlib.suppress(ValueError, KeyError, IndexError):
-            given = float(given[:-1]) * _UNITS[given[-1]]
-    if isinstance(given, bool) or not isinstance(given, int | float) or not 0 < given < 10**9:
-        raise SurefootError(f'deadline takes seconds or a text such as "30m", "4h" or "2d", not {given!r}.')
-    return float(given)

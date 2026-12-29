@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import contextvars
 import functools
 import inspect
@@ -18,10 +19,23 @@ Effect = Literal["read", "write"]
 _threads = ThreadPoolExecutor(max_workers=256, thread_name_prefix="surefoot-tool")
 
 
+def seconds_of(given: float | str, name: str) -> float:
+    """Seconds from a number or a text such as "4h"."""
+    if isinstance(given, str):
+        with contextlib.suppress(ValueError, KeyError, IndexError):
+            given = float(given[:-1]) * {"s": 1, "m": 60, "h": 3600, "d": 86_400}[given[-1]]
+    if isinstance(given, bool) or not isinstance(given, int | float) or not 0 < given < 10**9:
+        raise SurefootError(f'{name} takes seconds or a text such as "30m", "4h" or "2d", not {given!r}.')
+    return float(given)
+
+
 class Tool:
     """A function that a model may call. It still works as a normal function."""
 
     preview: Callable[..., Any] | None = None
+    undo: Callable[..., Any] | None = None
+    undo_within: float | None = None
+    quiet = False  # True for changes that nobody has to hear about, such as notes in the memory
     source = ""  # where it comes from, if it is not a function in this program
 
     def __init__(
@@ -34,6 +48,8 @@ class Tool:
         ask: bool | None = None,
         timeout: float | None = None,
         preview: Callable[..., Any] | None = None,
+        undo: Callable[..., Any] | None = None,
+        undo_within: float | str | None = None,
     ) -> None:
         if effect not in (None, "read", "write"):
             raise SurefootError(f"effect must be 'read' or 'write', not {effect!r}.")
@@ -41,7 +57,10 @@ class Tool:
         self.function = function
         self.name = name or function.__name__
         self.description = description or (inspect.getdoc(function) or "").split("\nArgs:")[0].strip()
-        self.effect, self.timeout, self.preview = effect, timeout, preview
+        self.effect, self.timeout, self.preview, self.undo = effect, timeout, preview, undo
+        self.undo_within = None if undo_within is None else seconds_of(undo_within, "undo_within")
+        if undo and effect == "read":
+            raise SurefootError(f"{self.name} only reads, so there is nothing to undo.")
         self.ask = effect != "read" if ask is None else ask
         self.fields, self.schema = parameters(function)
         self.is_async = inspect.iscoroutinefunction(function)
@@ -93,6 +112,8 @@ def tool(
     description: str = ...,
     timeout: float | None = ...,
     preview: Callable[..., Any] | None = ...,
+    undo: Callable[..., Any] | None = ...,
+    undo_within: float | str | None = ...,
 ) -> Callable[[Callable[..., Any]], Tool]: ...
 def tool(function: Callable[..., Any] | None = None, /, **options: Any) -> Any:
     """Make a function available to agents.
@@ -101,6 +122,8 @@ def tool(function: Callable[..., Any] | None = None, /, **options: Any) -> Any:
     agent asks before every call. ``ask=False`` allows a tool that changes
     things to run without asking. ``preview`` is a function with the same
     parameters that says what would happen, for the person who decides.
+    ``undo`` is a function that takes it back. It gets the arguments that it
+    names, and ``result``. ``undo_within="1h"`` says how long that works.
     """
     if function is not None:
         return Tool(function)

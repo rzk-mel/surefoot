@@ -206,6 +206,15 @@ def main(models: list[str], embed: str, rerank: str, look: str, make: str) -> No
             other = keeper.run("What is my favorite drink?", user="budi").text
         return "ginger" in mine.lower() and "ginger" not in other.lower(), mine.strip()
 
+    def naming_sources() -> tuple[bool, str]:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+            for name, text in HANDBOOK.items():
+                (Path(folder) / name).write_text(text, "utf-8")
+            asker = agent.copy(tools=[Knowledge(folder)], require_sources=True)
+            result = asker.run("How many days of leave does everyone get?")
+        named = [s.title for s in result.sources]
+        return "14" in result.text and any("leave.md" in n for n in named), f"{result.text.strip()} {named}"
+
     check("streaming", streaming)
     check("tools, tokens and cost", tools)
     check("conversation after a tool", conversation)
@@ -216,6 +225,7 @@ def main(models: list[str], embed: str, rerank: str, look: str, make: str) -> No
     check("documents: the ranking", ranked)
     check("looking at a picture", picture)
     check("remembering", remembering)
+    check("naming sources", naming_sources)
     if make:
         check(f"making a picture with {make}", making)
     print()

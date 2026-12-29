@@ -104,6 +104,9 @@ class Found:
             return "Nothing was found. Try other words."
         return "\n\n".join(f"[{i}] {p.title}\n{p.text}" for i, p in enumerate(self.passages, 1))
 
+    def for_model(self) -> str:
+        return str(self)
+
     def table(self) -> str:
         """The order before and after the reranker."""
         lines = [f"{'after':>5} {'before':>6} {'words':>5} {'meaning':>7} {'score':>7}  passage"]
@@ -434,9 +437,9 @@ class _KnowledgeTool(Tool):
     def __init__(self, knowledge: Knowledge) -> None:
         self.knowledge = knowledge
 
-        async def search(question: str) -> str:
+        async def search(question: str) -> Found:
             run = engine.current.get()
-            return str(await knowledge.asearch(question, user=run.user if run else None))
+            return await knowledge.asearch(question, user=run.user if run else None)
 
         super().__init__(search, name=knowledge.name, description=knowledge.description, effect="read")
         self.schema["properties"]["question"]["description"] = "What you want to know, with the words that matter."

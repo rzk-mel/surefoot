@@ -280,3 +280,29 @@ desk = Agent(model=Scripted(call("pay", amount=5), "ok", call("pay", amount=6), 
     assert ["no money" in e["text"] for e in events if e["type"] == "tool_end"] == [True]
     assert statuses == [(400, {"status": "approved"}), (400, {"status": "refused"})]
     assert page.ask("POST", "/api/decide", {"app": "desk", "id": "00", "by": "rina", "yes": True}).status == 400
+
+
+def test_undo_and_sources_in_the_page(page, project):
+    (project / "app.py").write_text("""
+from surefoot import Agent, tool
+from surefoot.testing import Scripted, call
+state = []
+
+def back(x):
+    if x == 2:
+        raise ValueError("no way back")
+    state.append(x)
+
+@tool(ask=False, undo=back)
+def change(x: int) -> str:
+    "Change."
+    return "ok"
+
+a = Agent(model=Scripted([call("change", x=1), call("change", x=2)], "Done [1]."), tools=[change], require_sources=True)
+""")
+    events = page.chat("a", "?")
+    assert events[-1]["data"]["sources"] == ["[1] change(x=1)"]
+    first, second = [e["data"]["undo"] for e in events if e["type"] == "tool_end"]
+    assert page.ask("POST", "/api/undo", {"app": "a", "id": first}).status == 200
+    answer = page.ask("POST", "/api/undo", {"app": "a", "id": second})
+    assert (answer.status, json.loads(answer.read())["error"]) == (400, "no way back")

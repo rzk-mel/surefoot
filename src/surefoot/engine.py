@@ -7,6 +7,7 @@ import contextvars
 import inspect
 import json
 import random
+import sqlite3
 import sys
 import threading
 import time
@@ -16,14 +17,17 @@ from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
+from .actions import Action, list_actions, undo_run, write_down
 from .auto import hand_over_tool
 from .context import Gauge, shrink, size
 from .errors import BadValue, LimitReached, ModelError, NeedsApproval, SurefootError
 from .files import PDF, File, Handed, handed, light, pack, smaller, unpack
+from .loop import check_outside, submit
 from .models import Message, Model, Reply, Request, Usage, bill
 from .record import Recorder, new_id, recorder, run_row
 from .schema import convert, schema_of, to_text
 from .settings import settings
+from .sources import RULES, NoSources, Source, SourceList, clean, judge, packed
 from .tools import Tool
 
 if TYPE_CHECKING:
@@ -85,9 +89,25 @@ class Result:
     stopped: bool = False
     log: list[str] = field(repr=False, default_factory=list)
     files: list[File] = field(default_factory=list)  # what tools made or returned
+    sources: list[Source] = field(default_factory=list)  # what the numbers in the text stand for
+    tools: Callable[[str], Tool | None] | None = field(repr=False, default=None)  # used ones that can be undone
 
     def __str__(self) -> str:
         return self.text
+
+    @property
+    def actions(self) -> list[Action]:
+        """What this run changed, newest first."""
+        return list_actions(self.id, 100_000)
+
+    def undo(self, *, by: str = "") -> list[Action]:
+        """Take back everything that can be taken back. Look at the status of each action afterwards."""
+        check_outside()
+        return submit(self.aundo(by=by)).result()
+
+    async def aundo(self, *, by: str = "") -> list[Action]:
+        """undo() for async code."""
+        return await undo_run(self.id, self.tools or {}, by)
 
     def trace(self) -> str:
         """The steps of this run as text."""
@@ -110,6 +130,9 @@ class Run:
         # A nested run reports to whoever watches the outer one.
         self.emit: Callable[[Event], None] | None = emit or (parent.emit if parent else None)
         self.input, self.shown_output = given, None
+        self.root: str = parent.root if parent else self.id
+        self.known: dict[str, Tool] = {}  # tools with undo= that were used
+        self.sources: SourceList | None = None  # set if every answer has to name its sources
         self.started = time.time()
         self.ended: float | None = None
         self.status, self.error = "running", ""
@@ -182,6 +205,7 @@ class Run:
             self.above.charge(self.cost, self.saved)
             self.above.inside.remove(self)
             self.above.files += self.files
+            self.above.known |= self.known
         if self.recorder:
             self.recorder.queue.put(run_row(self))
 
@@ -260,6 +284,7 @@ async def run_agent(agent: Agent, given: Message, history: list[Message], run: R
     finally:
         current.reset(token)
     result.usage, result.cost, result.saved, result.files = run.usage, run.cost, run.saved, run.files
+    result.tools = run.known.get
     result.seconds = time.perf_counter() - started
     result.log = [f"{agent.name or 'agent'} ({result.seconds:.2f}s, {_money(run)})", *run.log]
     run.tell("done", result.text, data=result)
@@ -310,6 +335,10 @@ class _Loop:
             if hard:
                 self.step_up(why)
         self.sent = len(history)
+        if agent.require_sources:
+            run.sources = SourceList(history)
+            self.instructions += RULES
+            self.fixed += len(RULES)
         mistakes = 0
         for _ in range(agent.max_steps):
             self._hear(messages)
@@ -339,13 +368,24 @@ class _Loop:
                 continue
             if run.inbox:
                 continue
-            if self.schema is None:
+            if self.schema is None and run.sources is None:
                 return Result(reply.text, reply.text, run.id, messages)
             try:
-                return Result(self._parse(reply), reply.text, run.id, messages)
+                if run.sources is None:
+                    return Result(self._parse(reply), reply.text, run.id, messages)
+                cited = run.sources.cited(reply.text)
+                if isinstance(agent.require_sources, Model):
+                    await judge(agent.require_sources, reply.text, cited)
+                    self._within_budget()
+                text = clean(reply.text)
+                run.note("sources", data={"cited": packed(cited)}, line=f"  {len(cited)} sources named")
+                run.tell("text", text)
+                return Result(text, text, run.id, messages, sources=cited)
             except BadValue as error:
                 mistakes += 1
                 self.step_up("the answer had the wrong form")
+                if mistakes > 2 and run.sources is not None:
+                    raise NoSources(f"The model gave no answer with good sources after 3 tries: {error}") from None
                 if mistakes > 2:
                     raise SurefootError(f"The model did not give a valid answer after 3 tries: {error}") from None
                 run.note("retry", data={"error": str(error)}, line=f"  answer rejected: {error}")
@@ -461,7 +501,8 @@ class _Loop:
             if not first:
                 first.append(time.perf_counter() - started)
             pieces.append(item)
-            if self.run.emit:
+            # An answer that has to name its sources is only shown after it was checked.
+            if self.run.emit and self.run.sources is None:
                 self.run.emit(Event("text", item, run=self.run.id))
         raise ModelError(f"{model.name} gave no complete answer.", retry=True)
 
@@ -472,7 +513,7 @@ class _Loop:
         self.gauge.learn(size(messages) + self.fixed, reply.usage.input)
         data = {
             "model": model.name,
-            "new": [{k: v for k, v in light(m).items() if k != "raw"} for m in messages[self.sent :]],
+            "new": [{k: v for k, v in light(m).items() if k not in ("raw", "sources")} for m in messages[self.sent :]],
             "text": reply.text,
             "calls": reply.calls,
             "tokens_in": reply.usage.input,
@@ -529,7 +570,8 @@ class _Loop:
         started = time.perf_counter()
         ok, value, text = False, None, ""
         got: Handed | None = None
-        changed = ""
+        changed = action = ""
+        named: list[Source] = []
         run.tell("tool_start", name=name, data=args)
         run.note("tool_start", name, {"id": call["id"], "args": args})
         try:
@@ -549,6 +591,12 @@ class _Loop:
             value = await tool.call(args)
             got = handed(value)
             text, ok = changed + (got.text if got else to_text(value)), True
+            if tool.effect != "read" and tool is not self.help and not tool.quiet:
+                if tool.undo:
+                    run.known[name] = tool
+                action = await self._write_down(tool, args, value)
+            if run.sources is not None and tool is not self.help:
+                text, named = _numbered(run.sources, name, args, value, text)
         except (NeedsApproval, LimitReached, asyncio.CancelledError):
             raise
         except _Refused as error:
@@ -570,11 +618,22 @@ class _Loop:
         run.keep(files)
         kept = {"files": [{"name": f.name, "type": f.type, "key": f.key} for f in files]} if files else {}
         run.note("tool_end", name, {"id": call["id"], "result": text, "ok": ok, **kept}, seconds, line)
-        run.tell("tool_end", text, name, {"ok": ok, "value": value, "seconds": seconds})
+        run.tell("tool_end", text, name, {"ok": ok, "value": value, "seconds": seconds, "action": action})
         message = {"role": "tool", "id": call["id"], "name": name, "text": text, "error": not ok}
         if got and got.look and (shown := [pack(smaller(f)) for f in files if f.is_image or f.type == PDF]):
             message["files"] = shown
+        if named:
+            message["sources"] = packed(named)
         return message
+
+    async def _write_down(self, tool: Tool, args: dict[str, Any], value: Any) -> str:
+        """Remember the change. It has happened already, so a full disk must not make it look like a failure."""
+        run = self.run
+        try:
+            return await asyncio.to_thread(write_down, run.root, run.id, self.agent.name, tool, args, value, run.user)
+        except (OSError, sqlite3.Error) as error:
+            run.note("error", tool.name, {"error": f"the action could not be written down: {error}"})
+            return ""
 
     async def _permission(self, tool: Tool, args: dict[str, Any]) -> dict[str, Any]:
         """Ask whether the tool may run. Returns the arguments, which a person may have changed."""
@@ -605,6 +664,16 @@ class _Loop:
 
 class _Refused(Exception):
     pass
+
+
+def _numbered(sources: SourceList, tool: str, args: dict[str, Any], value: Any, text: str) -> tuple[str, list[Source]]:
+    """A result with a number for every passage, or one number for all of it."""
+    passages = getattr(value, "passages", None)
+    if isinstance(passages, list):
+        named = [sources.add(p.title or tool, p.text) for p in passages]
+        return "\n\n".join(f"{s}\n{s.text}" for s in named) or text, named
+    one = sources.add(f"{tool}({_short(args)})", text)
+    return f"{one}\n{text}", [one]
 
 
 def _short(args: dict[str, Any]) -> str:

@@ -95,6 +95,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     cases.add_argument("--no", metavar="ID", help="refuse a request")
     cases.add_argument("--reason", default="", help="why not; the agent reads it")
     cases.add_argument("--change", metavar="JSON", help="with --yes: agree, but with these arguments")
+    undo = sub.add_parser("undo", help="take back what an agent did; without an id: list what was done")
+    undo.add_argument("file", nargs="?", default="app.py")
+    undo.add_argument("id", nargs="?", default="", help="an action, or a run for all of its actions")
+    undo.add_argument("--by", default="", help="who takes it back, for the record")
+    key = sub.add_parser("key", help="personal keys, so that people can prove who they are")
+    key.add_argument("what", choices=["add", "list", "revoke"])
+    key.add_argument("name", nargs="?", default="", help="a person; for revoke also the id of one key")
+    key.add_argument("--days", type=float, default=365, help="how long a new key is valid")
     for p in (run, find, memory):
         p.add_argument("--user", help="who asks, for a memory and for documents with rules about access")
     runs = sub.add_parser("runs", help="list recorded runs")
@@ -172,7 +180,11 @@ def _run(args: argparse.Namespace) -> None:
     name = args.name or next(iter(found))
     if name not in found or (len(found) > 1 and not args.name):
         raise SurefootError(f"Choose one with --name: {', '.join(found)}.")
-    extra = {"files": args.files} if args.files else {}
+    extra: dict[str, Any] = {"files": args.files} if args.files else {}
+    if args.user is None and os.environ.get("SUREFOOT_KEY"):
+        # A proven name, for approvals that want one.
+        identity = getattr(getattr(found[name], "approve", None), "identity", None)
+        args.user = identity.verify(os.environ["SUREFOOT_KEY"]) if identity else None
     stream = found[name].stream(args.text, user=args.user, **extra)
     streamed = False
     for event in stream:
@@ -220,8 +232,6 @@ def _approvals(args: argparse.Namespace) -> None:
             print(case, *(f"    {line}" for line in case.preview.splitlines()), sep="\n")
         print(f"{len(cases)} waiting")
         return
-    if not args.by:
-        raise SurefootError("Say who you are: --as NAME.")
     change = None
     if args.change:
         try:
@@ -236,11 +246,62 @@ def _approvals(args: argparse.Namespace) -> None:
             if i == len(found) - 1:
                 raise
             continue
+        by = args.by
+        if approval.identity:  # a name on the command line proves nothing
+            from getpass import getpass
+
+            by = approval.identity.verify(os.environ.get("SUREFOOT_KEY") or getpass("Your key or login token: "))
+        elif not by:
+            raise SurefootError("Say who you are: --as NAME.")
         if args.no:
-            print(approval.refuse(wanted, by=args.by, reason=args.reason))
+            print(approval.refuse(wanted, by=by, reason=args.reason))
         else:
-            print(approval.approve(wanted, by=args.by, arguments=change))
+            print(approval.approve(wanted, by=by, arguments=change))
         return
+
+
+def _undo(args: argparse.Namespace) -> None:
+    from .actions import list_actions, undo_action, undo_run
+    from .loop import submit
+
+    if not args.id:
+        done = list_actions()
+        for action in done:
+            print(f"{datetime.fromtimestamp(action.at):%Y-%m-%d %H:%M}  {action.agent or 'agent'}  {action}")
+        print(f"{len(done)} actions")
+        return
+    tools: dict[str, Any] = {}
+    for agent in _agents(args.file):
+        submit(agent.load()).result()
+        tools |= agent.tools
+    if list_actions(args.id, 1):
+        for action in submit(undo_run(args.id, tools, args.by)).result():
+            print(action)
+        return
+    try:
+        print(submit(undo_action(args.id, tools, args.by)).result())
+    except SurefootError:
+        raise
+    except Exception as error:  # from the tool
+        raise SurefootError(f"Undoing failed: {type(error).__name__}: {error}") from None
+
+
+def _key(args: argparse.Namespace) -> None:
+    from .identity import Keys
+
+    keys = Keys()
+    if args.what == "list":
+        for k in keys.list():
+            ends = "without end" if k["expires"] is None else f"until {datetime.fromtimestamp(k['expires']):%Y-%m-%d}"
+            state = "revoked" if k["revoked"] else "used" if k["used"] else "never used"
+            print(f"{k['id']}  {k['person']:<24} {ends:<18} {state}")
+    elif not args.name:
+        raise SurefootError(f"Whose key? surefoot key {args.what} NAME")
+    elif args.what == "add":
+        print(keys.add(args.name, days=args.days))
+        print(f"This is the key of {args.name}. It is not shown again. They set it as SUREFOOT_KEY.", file=sys.stderr)
+    else:
+        print(f"Revoked {keys.revoke(args.name)} keys.")
 
 
 def _memory(args: argparse.Namespace) -> None:

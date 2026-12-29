@@ -7,6 +7,7 @@ import queue
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Iterator
 from typing import Any, Literal, Self
 
+from .actions import Action, undo_run
 from .approvals import Approval
 from .auto import Auto
 from .engine import Answer, Ask, Event, Result, Run, run_agent
@@ -66,6 +67,8 @@ class Agent(Runnable):
         tools: Functions, tools, other agents, or sources of tools such as ``MCP(...)``.
         output: The type of the answer. Text by default.
         memory: Remember things about each user for later conversations. ``True``, or ``Memory(...)`` with settings.
+        require_sources: Every answer has to name its sources with numbers, which are checked. Give a model, and it
+            also compares every statement with them. ``result.sources`` has what the numbers stand for.
         approve: ``"ask"`` asks in the terminal before a tool changes something, ``"auto"`` never asks, and a
             function decides itself. It returns True, False, ``"always"``, a text with the reason for no, or a dict
             with other arguments. ``Approval(...)`` asks the right people, one after the other.
@@ -80,6 +83,7 @@ class Agent(Runnable):
         tools: Iterable[Any] = (),
         output: Any = str,
         memory: bool | Memory = False,
+        require_sources: bool | str | Model = False,
         name: str = "",
         description: str = "",
         approve: Approve = "ask",
@@ -111,6 +115,9 @@ class Agent(Runnable):
         if approve not in ("ask", "auto") and not callable(approve):
             raise SurefootError('approve must be "ask", "auto" or a function.')
         self.approve = approve
+        self.require_sources = require_sources if isinstance(require_sources, bool) else find(require_sources)
+        if require_sources and output is not str:
+            raise SurefootError("require_sources works with text answers, not with output=.")
         self.max_steps = max_steps or s.max_steps
         self.max_cost = s.max_cost if max_cost is None else max_cost
         self.context_limit = context_limit or s.context_limit
@@ -135,6 +142,11 @@ class Agent(Runnable):
     def __repr__(self) -> str:
         return f"Agent({self.name or 'unnamed'}, model={self.models[0].name}, tools={list(self.tools)})"
 
+    def undo(self, run: str, *, by: str = "") -> list[Action]:
+        """Take back what an earlier run did. ``result.undo()`` is the same right after a run."""
+        check_outside()
+        return submit(undo_run(run, self.tools, by)).result()
+
     def _start(self, given: Any, emit: Emit | None, **extra: Any) -> tuple[Run, Awaitable[Result]]:
         history: list[Message] | None = extra.pop("history", None)
         user, files = extra.pop("user", None), extra.pop("files", None)
@@ -144,6 +156,8 @@ class Agent(Runnable):
             raise SurefootError(f"An agent takes text, not {type(given).__name__}.")
         for m in self.models:
             m.check()
+        if isinstance(self.require_sources, Model):
+            self.require_sources.check()
         run = Run("agent", self.name, self.models[0].name, given, emit, user)
         for t in self.tools.values():
             t.check(run.user)
@@ -159,7 +173,8 @@ class Agent(Runnable):
         """The same agent with some settings changed."""
         now: dict[str, Any] = {
             "instructions": self.instructions, "model": self.auto or self.models, "tools": [*self._own, *self.sources],
-            "output": self.output, "memory": self.memory or False, "name": self.name, "description": self.description,
+            "output": self.output, "memory": self.memory or False,
+            "require_sources": self.require_sources, "name": self.name, "description": self.description,
             "approve": self.approve, "max_steps": self.max_steps,
             "max_cost": self.max_cost, "context_limit": self.context_limit, "options": self.options,
         }  # fmt: skip
@@ -174,7 +189,9 @@ class Agent(Runnable):
             return (await self.arun(task)).output
 
         # Its own tools still ask, so the hand-over itself does not have to.
-        return Tool(ask, name=self.name, description=self.description, effect="write", ask=False)
+        made = Tool(ask, name=self.name, description=self.description, effect="write", ask=False)
+        made.quiet = True  # its own actions are written down, not the hand-over
+        return made
 
 
 class Chat:

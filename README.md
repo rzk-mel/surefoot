@@ -64,6 +64,7 @@ surefoot dev
 | A cheap model for easy questions, a strong one for hard ones | `model=Auto("gemini-3.5-flash-lite", "gemini-3.8-flash")` |
 | Look at photos and PDFs | `agent.run("What does it say?", files=["receipt.jpg"])` |
 | Make pictures | `Agent(tools=[image_tool("gemini-3.1-flash-image", limit=4)])` |
+| Answers that name their sources, checked | `Agent(tools=[docs], require_sources=True)` and `result.sources` |
 | Several agents that work together | `Agent(tools=[other_agent])` |
 | Tests without a model | `surefoot.testing.Scripted` |
 | Different settings on your laptop and in production | `surefoot.toml` |
@@ -95,6 +96,11 @@ approve = Approval(
     escalate={"manager": "director"},
 )
 ```
+
+`identity=Keys()` or `identity=CompanyLogin(...)` accepts only people who have proven who they are, with a personal key or
+the login of Google, Microsoft and others.
+
+A tool with `@tool(undo=...)` can be taken back with `result.undo()`, or later with `surefoot undo app.py`.
 
 Tools from outside always ask, until you name them:
 
@@ -214,7 +220,7 @@ none of these.
 - MCP: tools only, no resources or prompts.
 - Local models often have a small context. Set `context_limit` to match yours.
 
-Planned next: undo, required sources, masking of private data, limits for each user, a server, evaluation, and
+Planned next: masking of private data, limits for each user, a server, evaluation, and
 generated documentation.
 
 ## Contributing

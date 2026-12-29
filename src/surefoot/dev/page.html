@@ -91,7 +91,7 @@ nav{display:flex;gap:6px;padding:8px 12px;border-bottom:1px solid var(--line)}na
   <details class="set" id="setup"><summary id="about"></summary>
     <div id="agentset"><label>Instructions, for this page only <textarea id="instructions"></textarea></label>
     <label>Model, for this page only <input id="model"></label></div>
-    <label id="userset">User, for the memory and for rules about who may see what <input id="user" autocomplete="off"></label>
+    <label id="userset">User, for the memory, approvals and rules about who may see what. If people must prove themselves: a key or token <input id="user" autocomplete="off"></label>
     <div id="tools"></div></details>
   <div class="scroll"><div id="talk" aria-live="polite"></div></div>
   <div id="picked" class="pics" hidden></div>
@@ -182,10 +182,12 @@ $("form").onsubmit=async e=>{
 };
 function handle(e){
   if(e.type==="text"){if(!bubble)bubble=say("said","");bubble.textContent+=e.text;bubble.scrollIntoView({block:"end"});return}
+  if(e.type==="done"&&(e.data.sources||[]).length)say("muted","Sources: "+e.data.sources.join("   "));
   if(e.type!=="done")bubble=null;
   if(e.type==="tool_start")say("act",e.name+"("+Object.entries(e.data).map(([k,v])=>k+": "+show(v)).join(", ")+")");
   else if(e.type==="tool_end"&&!e.data.ok)say("act bad",e.text);
   else if(e.type==="tool_end"&&e.data.files.length){const b=pics(e.data.files);$("talk").append(b);b.scrollIntoView({block:"end"})}
+  else if(e.type==="tool_end"&&e.data.undo)undoer(e);
   else if(e.type==="step_start")say("act","step "+e.name);
   else if(e.type==="step_end"&&!app().tools){const t=e.text;if(t)say("said",t)}
   else if(e.type==="say")say("said user",e.text);
@@ -195,6 +197,12 @@ function handle(e){
   else if(e.type==="approval")approval(e.data,e.text);
   else if(e.type==="question")inquire(e.data);
   else if(e.type==="done"&&!bubble&&e.data.stopped)say("act","stopped");
+}
+function undoer(e){
+  const row=say("act",e.name+" is done. "),x=el("button","","Undo");x.type="button";
+  x.onclick=async()=>{x.disabled=true;const r=await post("/api/undo",{app:$("app").value,id:e.data.undo});
+    x.replaceWith(el("span","",r.ok?"Undone.":"Not undone: "+(await r.json()).error))};
+  row.append(x);
 }
 function question(q){
   const b=say("box","");b.append(el("div","",(q.agent||"The agent")+" wants to run "+q.tool),el("pre","",show(q.arguments)));
@@ -221,10 +229,11 @@ function approval(q,role){
   if(!q.people.length){b.append(el("div","muted","Nobody is left who could decide."));return}
   const row=el("div","row"),who=el("select"),err=el("div","muted");who.style.width="auto";who.setAttribute("aria-label","Decide as");
   for(const p of q.people){const o=el("option","","as "+p);o.value=p;who.append(o)}
-  const send=async(yes,more={})=>{const r=await post("/api/decide",{app:$("app").value,id:c.id,by:who.value,yes,...more});
-    if(!r.ok){err.textContent=(await r.json()).error;return}row.replaceWith(el("div","muted",who.value+(yes?" agreed":" refused")))};
+  const proof=el("input");proof.type="password";proof.style.width="auto";proof.placeholder="Your key or login token";proof.setAttribute("aria-label","Your key or login token");proof.autocomplete="off";
+  const send=async(yes,more={})=>{const r=await post("/api/decide",{app:$("app").value,id:c.id,by:who.value,proof:q.proof?proof.value:undefined,yes,...more});
+    if(!r.ok){err.textContent=(await r.json()).error;return}err.textContent="";row.replaceWith(el("div","muted",(q.proof?"":who.value+" ")+(yes?"agreed":"refused")))};
   const yes=el("button","main yes","Agree"),no=el("button","","Refuse");yes.type=no.type="button";yes.onclick=()=>send(true);no.onclick=()=>send(false);
-  row.append(who,yes,no);row.append(changer(c.arguments,b,row,a=>send(true,{arguments:a})));b.append(row,err);b.scrollIntoView({block:"end"});
+  row.append(q.proof?proof:who,yes,no);row.append(changer(c.arguments,b,row,a=>send(true,{arguments:a})));b.append(row,err);b.scrollIntoView({block:"end"});
 }
 
 function inquire(q){
@@ -305,7 +314,7 @@ function walk(r,deep,start,span,rows){
     else if(e.kind==="search"){const c=d.candidates||[],used=c.filter(x=>x.after).length;
       rows.push(row("inner","ranked "+c.length+" passages",e.at,e.seconds,[["Question",d.question],["Passages, "+used+" of "+c.length+" used",ranking(c)],["Reranker",d.reranker||"none"],["Time",Object.entries(d.seconds||{}).map(([k,v])=>k+" "+secs(v)).join(", ")]],deep,start,span))}
     else if(e.kind==="error")rows.push(row("bad",e.name,e.at,0,[["Error",d.error],["Where",d.trace]],deep,start,span));
-    else if(!["tool_start","step_start"].includes(e.kind)){const names={say:"user added",answer:"permission: "+d.answer,waiting:"waits for "+d.role,approval:"approval: "+d.status,shrink:"shortened context",summary:"summary",retry:"retry",switch:"to "+e.name,memory:(d.used??0)+" of "+(d.found??0)+" notes remembered",choose:"easy or hard?",question:"question: "+d.answer};
+    else if(!["tool_start","step_start"].includes(e.kind)){const names={say:"user added",answer:"permission: "+d.answer,waiting:"waits for "+d.role,approval:"approval: "+d.status,shrink:"shortened context",summary:"summary",retry:"retry",switch:"to "+e.name,memory:(d.used??0)+" of "+(d.found??0)+" notes remembered",choose:"easy or hard?",check:"sources checked",sources:"sources of the answer",question:"question: "+d.answer};
       rows.push(row("",names[e.kind]||e.kind,e.at,e.seconds,[["Details",d]],deep,start,span))}
   }
 }
