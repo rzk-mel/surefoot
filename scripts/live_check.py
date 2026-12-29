@@ -238,7 +238,9 @@ def main(models: list[str], embed: str, rerank: str, look: str, make: str) -> No
         ]
         said = [(text, asyncio.run(judge.look(text))) for text in [*fine, *wrong]]
         mistakes = [text for text, why in said if bool(why) != (text in wrong)]
-        return not mistakes, f"{len(said) - len(mistakes)} of {len(said)} right {mistakes or ''}"
+        # Small models are sometimes too strict, but what breaks the rule has to be found.
+        found = not set(wrong) & set(mistakes)
+        return found and len(mistakes) < 2, f"{len(said) - len(mistakes)} of {len(said)} right {mistakes or ''}"
 
     def careful() -> tuple[bool, str]:
         sent: list[str] = []

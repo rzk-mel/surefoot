@@ -5,13 +5,13 @@ on:
   workflow_dispatch:
     inputs:
       runner:
-        description: Which Mac. GitHub often has none of the newest kind for free.
-        default: macos-latest
+        description: Which Mac. GitHub often has no macos-latest left for free projects.
+        default: macos-15-intel
 permissions:
   contents: read
 jobs:
   test:
-    runs-on: ${{ inputs.runner || 'macos-latest' }}
+    runs-on: ${{ inputs.runner || 'macos-15-intel' }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
