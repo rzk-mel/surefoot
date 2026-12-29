@@ -5,6 +5,7 @@ Nobody can log in to Google or Microsoft from here, so of those only their addre
 """
 
 import asyncio
+import base64
 import contextlib
 import json
 import os
@@ -79,11 +80,12 @@ def main() -> None:
         return f"{name}, proven by {name.how}"
 
     head, body, signature = real.split(".")
-    other = body[:20] + ("A" if body[20] != "A" else "B") + body[21:]
+    claims = json.loads(_b64(body)) | {"repository": "somebody/else"}
+    other = base64.urlsafe_b64encode(json.dumps(claims).encode()).decode().rstrip("=")
     check("a real login", accepted)
     check("a real login for another app", lambda: refused(login, token("another-app"), "another app"))
     check("a changed signature", lambda: refused(login, f"{head}.{body}.{signature[:-8]}AAAAAAAA", "signature"))
-    check("a changed content", lambda: refused(login, f"{head}.{other}.{signature}", "token"))
+    check("a changed content", lambda: refused(login, f"{head}.{other}.{signature}", "signature"))
     strict = CompanyLogin(GITHUB, mine, claim="repository", allow=lambda c: c["repository_owner"] == "somebody-else")
     check("a real login that allow= refuses", lambda: refused(strict, real, "may not log in"))
     for name in OTHERS:
