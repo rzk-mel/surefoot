@@ -19,6 +19,7 @@ from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any
 
+from .database import open_database
 from .schema import plain
 from .settings import environment, settings
 
@@ -34,6 +35,7 @@ create index if not exists runs_parent on runs (parent, started);
 """
 Item = tuple[str, tuple[Any, ...]]
 _RUN_COLUMNS = 19
+_LATER = {"tokens_written": "integer", "saved": "real", "units": "text"}
 _INSERT_RUN = f"insert or replace into runs values ({','.join('?' * _RUN_COLUMNS)})"  # noqa: S608
 _INSERT_EVENT = "insert into events (run, at, seconds, kind, name, data) values (?,?,?,?,?,?)"
 _listeners: list[Callable[[dict[str, Any]], None]] = []
@@ -72,22 +74,7 @@ class Recorder:
         self.thread.start()
 
     def _open(self) -> sqlite3.Connection:
-        self.folder.mkdir(parents=True, exist_ok=True)
-        ignore = self.folder / ".gitignore"
-        if not ignore.exists():
-            ignore.write_text("*\n", "utf-8")  # prompts and answers do not belong in a repository
-        file = self.folder / "runs.db"
-        db = sqlite3.connect(file, timeout=10)
-        if os.name != "nt":
-            file.chmod(0o600)
-        db.execute("pragma journal_mode=wal")
-        db.execute("pragma synchronous=normal")
-        db.executescript(_TABLES)
-        have = {row[1] for row in db.execute("pragma table_info(runs)")}
-        for name, kind in (("tokens_written", "integer"), ("saved", "real"), ("units", "text")):  # added later
-            if name not in have:
-                db.execute(f"alter table runs add column {name} {kind}")
-        return db
+        return open_database(self.folder / "runs.db", _TABLES, {"runs": _LATER})
 
     def _work(self) -> None:
         db: sqlite3.Connection | None = None

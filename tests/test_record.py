@@ -3,6 +3,7 @@ import os
 import sqlite3
 import subprocess
 import sys
+import threading
 import time
 
 import pytest
@@ -219,3 +220,40 @@ def test_a_record_of_the_first_version_still_works(project):
     db.close()
     run("new")
     assert [r["input"] for r in record.list_runs()] == ["new", "old"]
+
+
+def test_many_programs_open_a_new_file_at_once(tmp_path):
+    from surefoot.database import open_database
+
+    def open_all(file):
+        gate, errors = threading.Barrier(16), []
+
+        def one():
+            gate.wait()
+            try:
+                open_database(file, "create table if not exists a (b);", {"a": {"c": "text"}}).close()
+            except Exception as error:
+                errors.append(error)
+
+        threads = [threading.Thread(target=one) for _ in range(16)]
+        [t.start() for t in threads]
+        [t.join() for t in threads]
+        return errors
+
+    assert [e for i in range(40) for e in open_all(tmp_path / f"{i}.db")] == []
+
+
+def test_a_locked_file_is_waited_for(tmp_path, monkeypatch):
+    from surefoot import database
+
+    other = sqlite3.connect(tmp_path / "a.db", check_same_thread=False)
+    other.execute("begin exclusive")
+    timer = threading.Timer(0.3, other.rollback)
+    timer.start()
+    database.open_database(tmp_path / "a.db", "create table if not exists a (b);").close()
+    timer.join()
+    other.execute("begin exclusive")
+    monkeypatch.setattr(database, "_WAIT", 0.1)
+    with pytest.raises(sqlite3.OperationalError, match="locked"):
+        database.open_database(tmp_path / "a.db", "create table if not exists c (b);")
+    other.close()

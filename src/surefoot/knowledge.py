@@ -25,6 +25,7 @@ from typing import Any, Literal
 from weakref import WeakKeyDictionary
 
 from . import engine
+from .database import open_database
 from .documents import READERS, Reader, Unreadable, cut, read
 from .errors import ModelError, SurefootError
 from .loop import check_outside, submit
@@ -380,19 +381,10 @@ class _Index:
         self._vectors: tuple[Any, list[int], list[int], list[array[float]]] | None = None
 
     def _connect(self) -> closing[sqlite3.Connection]:
-        if not self.file.exists():  # new, or deleted by somebody
-            self.ready = False
-            self.file.parent.mkdir(parents=True, exist_ok=True)
-            ignore = self.file.parent / ".gitignore"
-            if not ignore.exists():
-                ignore.write_text("*\n", "utf-8")  # the documents do not belong in a repository twice
-        db = sqlite3.connect(self.file, timeout=30)
-        if not self.ready:
-            if os.name != "nt":
-                self.file.chmod(0o600)
-            db.execute("pragma journal_mode=wal")
-            db.executescript(_TABLES)
-            self.ready = True
+        if self.ready and self.file.exists():
+            return closing(sqlite3.connect(self.file, timeout=30))
+        db = open_database(self.file, _TABLES)
+        self.ready = True
         return closing(db)
 
     def read(self, files: Iterable[tuple[str, Path]], readers: dict[str, Reader], size: int) -> None:
