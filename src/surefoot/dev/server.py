@@ -9,7 +9,10 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import os
 import secrets
+import socket
+import socketserver
 import threading
 import traceback
 from concurrent.futures import Future
@@ -233,6 +236,15 @@ class _Handler(BaseHTTPRequestHandler):
 
 class _Server(ThreadingHTTPServer):
     daemon_threads = True
+    # On Windows this option would let a second server take a port that is in use, without any error.
+    allow_reuse_address = os.name != "nt"
+
+    def server_bind(self) -> None:
+        if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):  # only on Windows
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        socketserver.TCPServer.server_bind(self)
+        # HTTPServer would look up the name of this computer here, which can take seconds.
+        self.server_name, self.server_port = self.server_address[:2]  # type: ignore[assignment]
 
 
 def make_server(file: Path, port: int = 0) -> tuple[_Server, Studio]:

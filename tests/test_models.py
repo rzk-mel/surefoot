@@ -247,7 +247,7 @@ def test_errors_inside_a_stream(fake):
     fake.replies = [[{"type": "response.failed", "response": {"error": {"code": "x", "message": "nope"}}}]]
     with pytest.raises(ModelError, match="nope"):
         Agent(model=OpenAI("g", fake.url)).run("?")
-    fake.replies = [[{"error": {"message": "broken"}}]] * 4
+    fake.replies = [[{"error": {"message": "broken"}}]] * 6
     with pytest.raises(ModelError, match="broken"):
         Agent(model=OpenAICompatible("g", fake.url)).run("?")
 

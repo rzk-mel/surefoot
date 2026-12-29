@@ -28,7 +28,7 @@ Changelog = "https://github.com/rzk-mel/surefoot/blob/main/CHANGELOG.md"
 surefoot = "surefoot.cli:main"
 
 [dependency-groups]
-dev = ["mypy>=1.18", "pytest>=8.4", "pytest-cov>=6", "pydantic>=2.10", "ruff>=0.13"]
+dev = ["mypy>=1.18", "pytest>=9", "pytest-cov>=6", "pydantic>=2.10", "ruff>=0.13"]
 
 [tool.hatch.version]
 path = "src/surefoot/__init__.py"
@@ -42,6 +42,8 @@ include = ["src", "tests", "benchmarks", "scripts", "CHANGELOG.md"]
 [tool.pytest.ini_options]
 addopts = "-ra --strict-markers"
 testpaths = ["tests"]
+faulthandler_timeout = 60  # show where a test hangs, and stop
+faulthandler_exit_on_timeout = true
 filterwarnings = ["error::ResourceWarning"]
 
 [tool.coverage.run]

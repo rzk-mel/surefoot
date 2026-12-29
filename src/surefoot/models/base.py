@@ -133,7 +133,8 @@ class HttpModel(Model):
         except httpx.TransportError as error:
             local = "localhost" in self.base_url or "127.0.0.1" in self.base_url
             hint = " Is the local model server running?" if local else ""
-            raise ModelError(f"{self.provider} cannot be reached: {error!r}.{hint}", retry=True) from error
+            # A server on this computer that is not running will not appear by waiting.
+            raise ModelError(f"{self.provider} cannot be reached: {error!r}.{hint}", retry=not local) from error
 
     def _refused(self, response: httpx.Response) -> ModelError:
         status = response.status_code

@@ -7,7 +7,7 @@ python scripts/live_check.py claude-sonnet-5-6
 import sys
 from dataclasses import dataclass
 
-from surefoot import Agent, tool
+from surefoot import Agent, SurefootError, tool
 
 
 @tool(effect="read")
@@ -49,4 +49,7 @@ def check(name: str, ok: bool, detail: str = "") -> None:
 
 
 if __name__ == "__main__":
-    main(sys.argv[1] if len(sys.argv) > 1 else "claude-sonnet-5-6")
+    try:
+        main(sys.argv[1] if len(sys.argv) > 1 else "claude-sonnet-5-6")
+    except SurefootError as error:
+        sys.exit(f"stopped  {error}")

@@ -374,8 +374,11 @@ def test_retries_and_the_next_model():
     assert "next model" in result.trace()
     with pytest.raises(ModelError, match="no such model"):
         Agent(model=Scripted(ModelError("no such model"))).run("?")
-    with pytest.raises(ModelError, match="busy"):
-        Agent(model=Scripted(*[busy] * 4)).run("?")
+    with pytest.raises(ModelError, match=r"busy \(Tried 6 times.*second model"):
+        Agent(model=Scripted(*[ModelError("busy", retry=True) for _ in range(6)])).run("?")
+    crowded = Scripted(*[busy] * 6)
+    assert Agent(model=[crowded, Scripted("from backup")]).run("?").text == "from backup"
+    assert len(crowded.requests) == 3  # with a second model there is no reason to wait long
 
 
 def test_a_slow_tool_times_out():

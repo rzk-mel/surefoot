@@ -26,7 +26,8 @@ from .tools import Tool
 if TYPE_CHECKING:
     from .agent import Agent
 
-RETRIES = 3
+RETRIES = 5  # about 15 seconds in total; fewer when there is another model to try
+SPARE = " Try again later, or name a second model to fall back to: model=['first', 'second']."
 BACKOFF = 0.5  # seconds before the first retry, doubled every time
 RESULT_LIMIT = 60_000  # characters of one tool result
 current: contextvars.ContextVar[Run | None] = contextvars.ContextVar("surefoot_run", default=None)
@@ -317,7 +318,8 @@ class _Loop:
         pieces: list[str] = []
         last = self.agent.models[-1]
         for model in self.agent.models:
-            for attempt in range(RETRIES + 1):
+            retries = RETRIES if model is last else RETRIES // 2
+            for attempt in range(retries + 1):
                 started = time.perf_counter()
                 first: list[float] = []
                 run.asking = asyncio.ensure_future(self._listen(model, request, pieces, started, first))
@@ -331,8 +333,11 @@ class _Loop:
                     return None, model.name, "".join(pieces)
                 except ModelError as error:
                     # After visible text, a second try would show it twice.
-                    again = error.retry and not pieces and attempt < RETRIES
+                    again = error.retry and not pieces and attempt < retries
                     if not again and (model is last or pieces):
+                        if attempt:
+                            spare = SPARE if len(self.agent.models) == 1 else ""
+                            error.args = (f"{error} (Tried {attempt + 1} times.{spare})",)
                         raise
                     wait = max(error.wait, BACKOFF * 2**attempt * random.uniform(0.8, 1.2)) if again else 0  # noqa: S311
                     what = f"retry in {wait:.1f}s" if again else "next model"

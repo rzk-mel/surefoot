@@ -148,6 +148,11 @@ def test_bad_bodies(page):
     assert page.ask("POST", "/api/chat", None, **{"Content-Length": "9999999"}).status == 413
 
 
+def test_a_port_in_use_is_refused(page, project):
+    with pytest.raises(OSError):
+        make_server(project / "app.py", page.port)
+
+
 def test_the_demo_command(monkeypatch, capsys, page):
     assert main(["demo", "--port", str(page.port), "--no-browser"]) == 1
     assert "Try --port" in capsys.readouterr().err
