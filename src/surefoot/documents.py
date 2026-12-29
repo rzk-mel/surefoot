@@ -1,0 +1,436 @@
+"""Read files and cut them into passages.
+
+Everything except PDF works without another package. A passage keeps the
+place it comes from, such as a heading, a page or a row.
+"""
+
+from __future__ import annotations
+
+import csv
+import datetime as dt
+import io
+import json
+import posixpath
+import re
+import xml.etree.ElementTree as ET
+import zipfile
+from collections.abc import Callable, Iterable, Iterator
+from dataclasses import dataclass
+from html.parser import HTMLParser
+from pathlib import Path
+from typing import Any
+
+from .errors import SurefootError
+
+_LARGEST = 200_000_000  # bytes of an unpacked Office file; a tiny file can unpack to a huge one
+
+
+class Unreadable(Exception):
+    """A file that cannot be used. The message says why."""
+
+
+@dataclass(slots=True)
+class Section:
+    """A part of a document. ``head`` is repeated in every passage, as for the column names of a table."""
+
+    text: str
+    place: str = ""
+    head: str = ""
+
+
+Reader = Callable[[Path], "str | Iterable[Section]"]
+
+
+def _text(path: Path) -> str:
+    data = path.read_bytes()
+    if data.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return data.decode("utf-16", "replace")
+    try:
+        return data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return data.decode("cp1252", "replace")
+
+
+def _plain(path: Path) -> Iterator[Section]:
+    yield Section(_text(path))
+
+
+def _markdown(path: Path) -> Iterator[Section]:
+    yield from by_heading(_text(path))
+
+
+def by_heading(text: str) -> Iterator[Section]:
+    """One section for each Markdown heading. The place has the headings above it, too."""
+    heads: list[tuple[int, str]] = []
+    lines: list[str] = []
+    fence = ""
+
+    def done() -> Iterator[Section]:
+        if any(line.strip() for line in lines):
+            yield Section("\n".join(lines), " > ".join(title for _, title in heads))
+
+    for line in text.splitlines():
+        mark = re.match(r"\s{0,3}(```+|~~~+)", line)
+        if mark and (not fence or mark[1].startswith(fence)):
+            fence = "" if fence else mark[1]
+        found = None if fence else re.match(r"(#{1,6})\s+(.+?)\s*#*$", line)
+        if found is None:
+            lines.append(line)
+            continue
+        yield from done()
+        level = len(found[1])
+        heads[:] = [h for h in heads if h[0] < level] + [(level, found[2])]
+        lines = []
+    yield from done()
+
+
+class _Page(HTMLParser):
+    """HTML as simple Markdown: headings, lists and paragraphs, without scripts and menus."""
+
+    _skip = frozenset(("script", "style", "noscript", "template", "svg", "nav", "head"))
+    _block = frozenset(("p", "div", "section", "article", "table", "ul", "ol", "pre", "blockquote", "main", "header",
+                        "footer", "br", "hr", "dl", "dd", "dt"))  # fmt: skip
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.out: list[str] = []
+        self.hidden = 0
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag in self._skip:
+            self.hidden += 1
+        elif re.fullmatch(r"h[1-6]", tag):
+            self.out.append("\n\n" + "#" * int(tag[1]) + " ")
+        elif tag == "li":
+            self.out.append("\n- ")
+        elif tag == "tr":
+            self.out.append("\n")
+        elif tag in ("td", "th"):
+            self.out.append(" | ")
+        elif tag in self._block:
+            self.out.append("\n\n")
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag in self._skip:
+            self.hidden = max(0, self.hidden - 1)
+        elif tag in self._block or re.fullmatch(r"h[1-6]", tag):
+            self.out.append("\n\n")
+
+    def handle_data(self, data: str) -> None:
+        if not self.hidden:
+            self.out.append(re.sub(r"\s+", " ", data))
+
+
+def _html(path: Path) -> Iterator[Section]:
+    page = _Page()
+    page.feed(_text(path))
+    page.close()
+    lines = (re.sub(r"[ \t]+", " ", line).strip().removeprefix("| ") for line in "".join(page.out).splitlines())
+    yield from by_heading("\n".join(lines))
+
+
+def _json(path: Path) -> Iterator[Section]:
+    text = _text(path)
+    try:
+        value = json.loads(text)
+    except ValueError as error:
+        raise Unreadable(f"it is not valid JSON ({error})") from None
+    if isinstance(value, list) and value and all(isinstance(v, dict) for v in value):
+        yield from _records(value)
+    else:
+        yield Section(json.dumps(value, ensure_ascii=False, indent=1))
+
+
+def _jsonl(path: Path) -> Iterator[Section]:
+    try:
+        rows = [json.loads(line) for line in _text(path).splitlines() if line.strip()]
+    except ValueError as error:
+        raise Unreadable(f"a line is not valid JSON ({error})") from None
+    yield from _records([r if isinstance(r, dict) else {"value": r} for r in rows])
+
+
+def _records(rows: list[dict[str, Any]]) -> Iterator[Section]:
+    for i, row in enumerate(rows, 1):
+        yield Section("\n".join(f"{k}: {v if isinstance(v, str) else json.dumps(v, ensure_ascii=False)}"
+                                for k, v in row.items()), f"item {i}")  # fmt: skip
+
+
+def _csv(path: Path) -> Iterator[Section]:
+    text = _text(path)
+    try:
+        dialect: Any = csv.Sniffer().sniff(text[:20_000], ",;\t|")
+    except csv.Error:
+        dialect = csv.excel_tab if path.suffix.lower() == ".tsv" else csv.excel
+    csv.field_size_limit(10_000_000)
+    try:
+        yield from table(enumerate(csv.reader(io.StringIO(text, newline=""), dialect), 1))
+    except csv.Error as error:
+        raise Unreadable(f"it is not a valid table ({error})") from None
+
+
+def table(rows: Iterable[tuple[int, list[str]]], name: str = "") -> Iterator[Section]:
+    """Rows of a table, a few in each section. The first row has the column names."""
+    head, lines, start, last = "", list[str](), 0, 0
+
+    def done() -> Section:
+        place = f"row {start}" if start == last else f"rows {start}-{last}"
+        return Section("\n".join(lines), f"{name}, {place}" if name else place, head)
+
+    for number, cells in rows:
+        if not any(c.strip() for c in cells):
+            continue
+        line = " | ".join(" ".join(c.split()) for c in cells)
+        if not head:
+            head = line
+            continue
+        if lines and (len(lines) >= 20 or sum(map(len, lines)) + len(line) > 800):
+            yield done()
+            lines = []
+        start = number if not lines else start
+        lines.append(line)
+        last = number
+    if lines:
+        yield done()
+    elif head:
+        lines, head, start, last = [head], "", 1, 1
+        yield done()
+
+
+def _pdf(path: Path) -> Iterator[Section]:
+    try:
+        from pypdf import PdfReader
+        from pypdf.errors import PyPdfError
+    except ImportError:
+        raise Unreadable("PDF files need one more package: pip install pypdf") from None
+    try:
+        pages = PdfReader(path).pages
+        texts = [page.extract_text() or "" for page in pages]
+    except (PyPdfError, ValueError, KeyError, TypeError, AttributeError, RecursionError) as error:
+        raise Unreadable(f"the PDF is damaged or protected ({error})") from None
+    if not any(t.strip() for t in texts):
+        raise Unreadable("the PDF has only pictures of pages, without text")
+    for i, text in enumerate(texts, 1):
+        yield Section(text, f"page {i}")
+
+
+# -- Word, PowerPoint and Excel --------------------------------------------
+
+
+def _unzip(path: Path) -> zipfile.ZipFile:
+    try:
+        made = zipfile.ZipFile(path)
+    except (zipfile.BadZipFile, OSError):
+        raise Unreadable("the file is damaged, protected with a password, or not what its name says") from None
+    if sum(i.file_size for i in made.infolist()) > _LARGEST:
+        made.close()
+        raise Unreadable(f"it is larger than {_LARGEST // 1_000_000} MB when unpacked")
+    return made
+
+
+def _xml(archive: zipfile.ZipFile, name: str) -> ET.Element:
+    """Parse a part and take the namespaces off, because there are two sets of them."""
+    try:
+        root = ET.fromstring(archive.read(name))  # noqa: S314  expat has limits against entity bombs since 2.4
+    except (KeyError, ET.ParseError, zipfile.BadZipFile) as error:
+        raise Unreadable(f"the file is damaged ({error})") from None
+    for item in root.iter():
+        if isinstance(item.tag, str):
+            item.tag = item.tag.rpartition("}")[2]
+        item.attrib = {k.rpartition("}")[2]: v for k, v in item.attrib.items()}
+    return root
+
+
+def _words(item: ET.Element) -> str:
+    """The text of a paragraph."""
+    out = []
+    for part in item.iter():
+        if part.tag == "t":
+            out.append(part.text or "")
+        elif part.tag in ("tab", "br", "cr"):
+            out.append("\t" if part.tag == "tab" else "\n")
+    return "".join(out)
+
+
+def _docx(path: Path) -> Iterator[Section]:
+    with _unzip(path) as archive:
+        body = _xml(archive, "word/document.xml").find("body")
+        levels: dict[str, int] = {}
+        if "word/styles.xml" in archive.namelist():
+            for style in _xml(archive, "word/styles.xml").iter("style"):  # the ids are translated, the names are not
+                name = style.find("name")
+                found = re.fullmatch(r"heading (\d)", (name.get("val") or "").lower()) if name is not None else None
+                if found:
+                    levels[style.get("styleId") or ""] = int(found[1])
+    lines: list[str] = []
+
+    def walk(items: Iterable[ET.Element]) -> None:
+        for item in items:
+            if item.tag == "p":
+                style = item.find("pPr/pStyle")
+                level = levels.get(style.get("val") or "", 0) if style is not None else 0
+                text = _words(item)
+                lines.extend(
+                    ["#" * min(level, 6) + " " + " ".join(text.split()) if level and text.strip() else text, ""]
+                )
+            elif item.tag == "tbl":
+                for row in item.iter("tr"):
+                    lines.append(" | ".join(" ".join(_words(c).split()) for c in row.findall("tc")))
+                lines.append("")
+            elif item.tag in ("sdt", "sdtContent"):  # content controls, as in forms
+                walk(item)
+
+    walk(body if body is not None else ())
+    yield from by_heading("\n".join(lines))
+
+
+def _targets(archive: zipfile.ZipFile, part: str) -> dict[str, str]:
+    """Id to file name for everything that a part refers to."""
+    folder, _, name = part.rpartition("/")
+    found = _xml(archive, f"{folder}/_rels/{name}.rels")
+    return {r.get("Id") or "": posixpath.normpath(posixpath.join(folder, r.get("Target") or "")).lstrip("/")
+            if not (r.get("Target") or "").startswith("/") else (r.get("Target") or "").lstrip("/")
+            for r in found.iter("Relationship")}  # fmt: skip
+
+
+def _pptx(path: Path) -> Iterator[Section]:
+    with _unzip(path) as archive:
+        files = _targets(archive, "ppt/presentation.xml")
+        order = [s.get("id") or "" for s in _xml(archive, "ppt/presentation.xml").iter("sldId")]
+        for number, key in enumerate(order, 1):
+            slide = _xml(archive, files.get(key, ""))
+            texts = [_words(p) for p in slide.iter("p")]
+            yield Section("\n".join(t for t in texts if t.strip()), f"slide {number}")
+
+
+def _xlsx(path: Path) -> Iterator[Section]:
+    with _unzip(path) as archive:
+        names = set(archive.namelist())
+        shared: list[str] = []
+        if "xl/sharedStrings.xml" in names:
+            shared = [_words(item) for item in _xml(archive, "xl/sharedStrings.xml").iter("si")]
+        book = _xml(archive, "xl/workbook.xml")
+        dates = _date_styles(_xml(archive, "xl/styles.xml")) if "xl/styles.xml" in names else set[int]()
+        setup = book.find("workbookPr")
+        late = setup is not None and setup.get("date1904") in ("1", "true")
+        files = _targets(archive, "xl/workbook.xml")
+        for sheet in book.iter("sheet"):
+            file = files.get(sheet.get("id") or "", "")
+            if "worksheets/" in file:
+                yield from table(_rows(_xml(archive, file), shared, dates, late), sheet.get("name") or "")
+
+
+def _date_styles(styles: ET.Element) -> set[int]:
+    """Which cell styles show a number as a date."""
+    own = {f.get("numFmtId"): re.sub(r'"[^"]*"|\[[^\]]*\]|\\.', "", f.get("formatCode") or "")
+           for f in styles.iter("numFmt")}  # fmt: skip
+    cells = styles.find("cellXfs")
+    made = set()
+    for i, style in enumerate(cells if cells is not None else ()):
+        kind = style.get("numFmtId") or "0"
+        if 14 <= int(kind) <= 22 or re.search(r"[dy]", own.get(kind, ""), re.I):
+            made.add(i)
+    return made
+
+
+def _rows(sheet: ET.Element, shared: list[str], dates: set[int], late: bool) -> Iterator[tuple[int, list[str]]]:
+    for count, row in enumerate(sheet.iter("row"), 1):
+        cells: list[str] = []
+        for cell in row.findall("c"):
+            letters = re.match(r"[A-Z]+", cell.get("r") or "")
+            if letters:  # empty cells are left out of the file, but the columns have to stay in line
+                column = 0
+                for letter in letters[0]:
+                    column = column * 26 + ord(letter) - 64
+                cells += [""] * (min(column, 16_384) - 1 - len(cells))
+            cells.append(_cell(cell, shared, dates, late))
+        yield int(row.get("r") or count), cells
+
+
+def _cell(cell: ET.Element, shared: list[str], dates: set[int], late: bool) -> str:
+    kind, value = cell.get("t"), cell.findtext("v") or ""
+    if kind == "inlineStr":
+        return _words(cell)
+    if kind == "s":
+        return shared[int(value)] if value.isdigit() and int(value) < len(shared) else ""
+    if kind == "b":
+        return "TRUE" if value == "1" else "FALSE"
+    if kind in (None, "n") and value:
+        number = float(value)
+        if int(cell.get("s") or 0) in dates and 0 < number < 2_958_466:
+            moment = dt.datetime(1904, 1, 1) if late else dt.datetime(1899, 12, 30)
+            moment += dt.timedelta(seconds=round(number * 86_400))
+            return str(moment if number % 1 else moment.date())
+        return f"{number:.15g}"  # 0.1 is stored as 0.10000000000000001
+    return value
+
+
+READERS: dict[str, Reader] = {
+    ".md": _markdown, ".markdown": _markdown, ".txt": _plain, ".rst": _plain, ".yaml": _plain, ".yml": _plain,
+    ".html": _html, ".htm": _html, ".csv": _csv, ".tsv": _csv, ".json": _json, ".jsonl": _jsonl,
+    ".pdf": _pdf, ".docx": _docx, ".pptx": _pptx, ".xlsx": _xlsx,
+}  # fmt: skip
+
+
+def read(path: Path, readers: dict[str, Reader]) -> list[Section]:
+    """The sections of a file."""
+    try:
+        made = readers[path.suffix.lower()](path)
+        found = [Section(made)] if isinstance(made, str) else list(made)
+    except (OSError, ET.ParseError, RecursionError) as error:
+        raise Unreadable(str(error)) from None
+    except (Unreadable, SurefootError):
+        raise
+    except Exception as error:  # one strange file must not keep the others out
+        raise Unreadable(f"it could not be read ({type(error).__name__}: {error})") from error
+    found = [s for s in found if s.text.strip()]
+    if not found:
+        raise Unreadable("it is empty")
+    return found
+
+
+# -- passages --------------------------------------------------------------
+
+
+def cut(section: Section, size: int) -> Iterator[Section]:
+    """Passages of at most ``size`` characters that end between paragraphs, or between sentences.
+
+    A short last paragraph or sentence is repeated in the next passage, so that nothing loses its beginning.
+    """
+    text = "\n".join(line.rstrip() for line in section.text.replace("\x00", "").splitlines())
+    room = max(size - len(section.head) - 1, size // 2) if section.head else size
+    parts: list[str] = []
+    for block in re.split(r"\n\s*\n", text):
+        block = block.strip("\n")
+        if not block.strip():
+            continue
+        parts += [block] if len(block) <= room else _split(block, room)
+    kept: list[str] = []
+    for part in parts:
+        if kept and sum(len(k) + 2 for k in kept) + len(part) > room:
+            yield _passage(section, kept)
+            tail = kept[-1]
+            kept = [tail] if len(kept) > 1 and len(tail) <= room // 5 and len(tail) + len(part) + 2 <= room else []
+        kept.append(part)
+    if kept:
+        yield _passage(section, kept)
+
+
+def _passage(section: Section, parts: list[str]) -> Section:
+    text = "\n\n".join(parts).strip()
+    return Section(f"{section.head}\n{text}" if section.head else text, section.place)
+
+
+def _split(block: str, room: int) -> list[str]:
+    """Lines or sentences, put together again as far as they fit."""
+    made, now = [], ""
+    for piece in re.findall(r"[^\n.!?。！？]*(?:[.!?。！？]+(?=\s|$)|[.!?。！？]|\n|$)\s*", block):
+        while len(piece) > room:  # no sentence at all, so cut at a space if there is one
+            at = piece.rfind(" ", room // 2, room) + 1 or room
+            made += [now, piece[:at]] if now else [piece[:at]]
+            now, piece = "", piece[at:]
+        if len(now) + len(piece) > room:
+            made.append(now)
+            now = ""
+        now += piece
+    made.append(now)
+    return [m.strip() for m in made if m.strip()]

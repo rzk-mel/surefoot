@@ -5,8 +5,9 @@ import re
 from pathlib import Path
 
 import surefoot
-from surefoot import MCP, Agent, Flow, engine, from_openapi
+from surefoot import MCP, Agent, Flow, Knowledge, engine, from_openapi
 from surefoot.bulk import bulk
+from surefoot.documents import READERS
 
 ROOT = Path(__file__).parent.parent
 GUIDE = Path(surefoot.__file__).with_name("GUIDE.md").read_text("utf-8")
@@ -43,3 +44,12 @@ def test_python_blocks_are_valid():
         texts.append((ROOT / "README.md").read_text("utf-8"))
     for block in re.findall(r"```python\n(.*?)```", "\n".join(texts), re.S):
         compile(block, "example", "exec")
+
+
+def test_the_guide_uses_real_parameters_for_documents():
+    text = GUIDE.partition("### Documents")[2].partition("\n###")[0]
+    for name in ("embed", "rerank", "readers", "search", "access", "name", "description"):
+        assert f"{name}=" in text
+        assert name in inspect.signature(Knowledge).parameters
+    for ending in set(READERS) - {".markdown", ".yml", ".htm"}:
+        assert ending in text

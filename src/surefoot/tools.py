@@ -47,6 +47,9 @@ class Tool:
     def __call__(self, *args: Any, **kwargs: Any) -> Any:
         return self.function(*args, **kwargs)
 
+    def check(self, user: Any) -> None:
+        """Raise before a run starts if this tool cannot work, for example without a key."""
+
     async def call(self, arguments: dict[str, Any]) -> Any:
         """Check the arguments and run the function."""
         ready = fill(arguments, self.fields)

@@ -17,6 +17,8 @@ if TYPE_CHECKING:
     from .errors import SurefootError as SurefootError
     from .flow import END as END
     from .flow import Flow as Flow
+    from .knowledge import Knowledge as Knowledge
+    from .knowledge import Passage as Passage
     from .langchain import from_langchain as from_langchain
     from .mcp import MCP as MCP
     from .models import OpenAICompatible as OpenAICompatible
@@ -35,8 +37,10 @@ _HOME = {
     "SurefootError": "errors",
     "END": "flow",
     "Flow": "flow",
+    "Knowledge": "knowledge",
     "MCP": "mcp",
     "OpenAICompatible": "models",
+    "Passage": "knowledge",
     "from_langchain": "langchain",
     "from_openapi": "openapi",
     "tool": "tools",

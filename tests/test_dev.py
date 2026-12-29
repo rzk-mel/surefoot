@@ -228,3 +228,24 @@ def test_the_demo_agent():
     assert "refunded $42 for B07" in auto.run("refund b07").text
     assert "did not work" in auto.run("where is X99").text
     assert "demo" in auto.run("hello").text
+
+
+def test_documents_with_rules_ask_for_the_user(page, project):
+    (project / "docs").mkdir()
+    (project / "docs" / "pay.md").write_text("The director earns 100 coins.")
+    (project / "app.py").write_text("""
+from surefoot import Agent, Flow, Knowledge
+from surefoot.testing import Scripted, call
+ask = call("search_documents", question="director")
+docs = Knowledge("docs", access=lambda user, path: user == "boss")
+helper = Agent(model=Scripted(ask, "one", ask, "two"), tools=[docs])
+flow = Flow().step("look", Agent(model=Scripted(ask, "three"), tools=[docs]))
+""")
+    apps = {a["name"]: a["rules"] for a in page.get("/api/apps")["apps"]}
+    assert apps == {"helper": True, "flow": True}
+    assert "must know who asks" in page.chat("helper", "?")[-1]["text"]
+    results = [e["text"] for e in page.chat("helper", "?", user="ani") if e["type"] == "tool_end"]
+    assert results == ["Nothing was found. Try other words."]
+    results = [e["text"] for e in page.chat("helper", "?", user="boss") if e["type"] == "tool_end"]
+    assert "100 coins" in results[0]
+    assert page.chat("flow", "?", user="boss")[-1]["type"] == "done"

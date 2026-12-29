@@ -97,9 +97,17 @@ def _describe(name: str, app: Runnable) -> dict[str, Any]:
             tools += [{"name": s.label, "description": about, "effect": None, "ask": True} for s in app.sources]
         text = app.instructions() if callable(app.instructions) else app.instructions
         models = [m.name for m in app.models]
-        return {"name": name, "kind": "agent", "models": models, "instructions": text, "tools": tools}
-    steps = [{"name": s.name, "after": s.after} for s in app.steps.values()] if isinstance(app, Flow) else []
-    return {"name": name, "kind": "flow", "steps": steps}
+        return {"name": name, "kind": "agent", "models": models, "instructions": text, "tools": tools,
+                "rules": _rules(app)}  # fmt: skip
+    inside = list(app.steps.values()) if isinstance(app, Flow) else []
+    steps = [{"name": s.name, "after": s.after} for s in inside]
+    rules = any(isinstance(s.work, Agent) and _rules(s.work) for s in inside)
+    return {"name": name, "kind": "flow", "steps": steps, "rules": rules}
+
+
+def _rules(agent: Agent) -> bool:
+    """Whether it has documents that not everybody may see, so that the page asks for a user."""
+    return any(t.knowledge.access for t in agent.tools.values() if hasattr(t, "knowledge"))
 
 
 def _event(event: Event) -> dict[str, Any]:
@@ -226,13 +234,13 @@ class _Handler(BaseHTTPRequestHandler):
             if studio.problem:
                 raise SurefootError(studio.problem)
             app = studio.apps[body["app"]]
-            text = str(body["text"])
+            text, user = str(body["text"]), body.get("user") or None
             if isinstance(app, Agent):
                 changes = {k: body[k] for k in ("instructions", "model") if body.get(k)}
                 app = app.copy(**changes) if changes else app
-                stream = app.stream(text, history=studio.chats.get(chat, []))
+                stream = app.stream(text, history=studio.chats.get(chat, []), user=user)
             else:
-                stream = app.stream(text)
+                stream = app.stream(text, user=user)
             studio.live[chat] = stream
             for event in stream:
                 send(_event(event))

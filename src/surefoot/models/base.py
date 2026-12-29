@@ -138,14 +138,33 @@ class HttpModel(Model):
                             return
                         yield json.loads(data)
         except httpx.TransportError as error:
-            local = "localhost" in self.base_url or "127.0.0.1" in self.base_url
-            hint = " Is the local model server running?" if local else ""
-            # A server on this computer that is not running will not appear by waiting.
-            raise ModelError(f"{self.provider} cannot be reached: {error!r}.{hint}", retry=not local) from error
+            raise self._unreachable(error) from error
+
+    async def post(self, path: str, body: dict[str, Any]) -> dict[str, Any]:
+        """Send a request that has one JSON answer."""
+        import httpx
+
+        try:
+            response = await _client().post(self.base_url + path, json=body, headers=self.headers())
+        except httpx.TransportError as error:
+            raise self._unreachable(error) from error
+        if response.status_code != 200:
+            raise self._refused(response)
+        try:
+            return dict(response.json())
+        except ValueError:
+            raise ModelError(f"{self.provider} gave no valid answer.", retry=True) from None
+
+    def _unreachable(self, error: Exception) -> ModelError:
+        local = "localhost" in self.base_url or "127.0.0.1" in self.base_url
+        hint = " Is the local model server running?" if local else ""
+        # A server on this computer that is not running will not appear by waiting.
+        return ModelError(f"{self.provider} cannot be reached: {error!r}.{hint}", retry=not local)
 
     def _refused(self, response: httpx.Response) -> ModelError:
         status = response.status_code
         asked: Any = response.headers.get("retry-after", 0)
+        detail: Any = None
         try:
             detail = response.json()
             detail = detail[0] if isinstance(detail, list) else detail
@@ -153,6 +172,8 @@ class HttpModel(Model):
             slip = isinstance(detail["error"], dict) and detail["error"].get("code") == "tool_use_failed"
         except (ValueError, KeyError, TypeError, IndexError):
             message, slip = response.text[:300], False
+            if isinstance(detail, dict):  # Cohere and Voyage
+                message = str(detail.get("message") or detail.get("detail") or message)[:300]
         else:
             if isinstance(detail["error"], dict) and isinstance(more := detail["error"].get("details"), list):
                 # Google puts the time to wait here, for example "7.3s".

@@ -5,8 +5,10 @@ Free keys allow only a few requests per minute, so it can pause for up to a minu
 export ANTHROPIC_API_KEY=...
 python scripts/live_check.py claude-sonnet-5-6
 python scripts/live_check.py gemini-3.8-flash gemini-3.6-flash     # the second one if the first one is busy
+python scripts/live_check.py claude-sonnet-5-6 --embed voyage/voyage-4 --rerank voyage/rerank-3
 """
 
+import argparse
 import sys
 import tempfile
 import threading
@@ -16,7 +18,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from typing import Any
 
-from surefoot import MCP, Agent, SurefootError, from_openapi, record, tool
+from surefoot import MCP, Agent, Knowledge, SurefootError, from_openapi, record, tool
 
 failed: list[str] = []
 SERVED = '''
@@ -30,6 +32,12 @@ def opening_hours(day: str) -> str:
 
 unused = Agent(model=Scripted("x"), description="Not needed.")
 '''
+HANDBOOK = {
+    "animals.md": "# Animals\nDogs are welcome in the office on Fridays. Keep them on a leash.",
+    "leave.md": "# Leave\nEveryone gets 14 days of leave. Ask your manager before you come back late.",
+    "parking.md": "# Parking\nThe car park opens at six. Guests come in through the north gate.",
+    "lunch.md": "# Lunch\nThe kitchen is closed on Mondays. Bring your own food along.",
+}
 SPEC = {
     "openapi": "3.1.0",
     "info": {"title": "Shop"},
@@ -74,7 +82,7 @@ def check(name: str, work: Callable[[], tuple[bool, str]]) -> None:
     print(f"{'ok  ' if ok else 'FAIL'}  {name}  {detail}", flush=True)
 
 
-def main(models: list[str]) -> None:
+def main(models: list[str], embed: str, rerank: str) -> None:
     agent = Agent("Use the tools. Answer in one short sentence.", model=models, tools=[stock])
 
     def streaming() -> tuple[bool, str]:
@@ -128,15 +136,35 @@ def main(models: list[str]) -> None:
         server.server_close()
         return "4.35" in result.text or "4,35" in result.text, result.text.strip()
 
+    def documents() -> tuple[bool, str]:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+            for name, text in HANDBOOK.items():
+                (Path(folder) / name).write_text(text, "utf-8")
+            handbook = Knowledge(folder, embed=embed or None, rerank=rerank or models[0], top=2)
+            # No word of the question is in the right passage, so only the meaning can find it.
+            asked = "May my pet come along to work?" if embed else "On which day may a dog come to the office?"
+            found = handbook.search(asked)
+            print(f"      {found.table()}".replace("\n", "\n      "))
+            result = agent.copy(tools=[handbook]).run(asked)
+        right = bool(found.passages) and found.passages[0].source == "animals.md"
+        return right and "friday" in result.text.lower(), result.text.strip()
+
     check("streaming", streaming)
     check("tools, tokens and cost", tools)
     check("conversation after a tool", conversation)
     check("structured answer with tools", structured)
     check("tool of an MCP server", mcp)
     check("tool of a web API", web_api)
-    print(f"\n{len(failed)} of 6 failed: {', '.join(failed)}" if failed else "\nEverything works.")
+    check(f"documents with {embed or 'words only'}", documents)
+    print(f"\n{len(failed)} of 7 failed: {', '.join(failed)}" if failed else "\nEverything works.")
 
 
 if __name__ == "__main__":
-    main(sys.argv[1:] or ["claude-sonnet-5-6"])
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("models", nargs="*", default=["claude-sonnet-5-6"])
+    parser.add_argument("--embed", default="", help="an embedding model, to search by meaning")
+    parser.add_argument("--rerank", default="", help="a reranker; the first model if left out")
+    args = parser.parse_args()
+    google = args.models[0].startswith("gemini")
+    main(args.models, args.embed or ("gemini/gemini-embedding-2" if google else ""), args.rerank)
     sys.exit(bool(failed))

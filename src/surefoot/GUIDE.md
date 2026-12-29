@@ -74,6 +74,36 @@ agent = Agent("You help customers.", tools=[files, issues, shop, from_langchain(
 - `surefoot lock app.py` writes `surefoot.lock`. From then on a tool that changes its description or parameters is refused
   until somebody runs the command again. Keep the file in git.
 
+### Documents
+
+```python
+from surefoot import Agent, Knowledge
+
+docs = Knowledge("docs/", embed="gemini/gemini-embedding-2", rerank="cohere/rerank-v5.0-fast", top=5)
+agent = Agent("Answer from the handbook and name the source.", tools=[docs])
+found = docs.search("How much leave do I have?")  # without an agent
+print(found.table())  # the order before and after the reranker
+```
+
+- Reads .md .txt .rst .html .csv .tsv .json .jsonl .yaml .docx .pptx .xlsx, and .pdf with `pip install pypdf`. Others:
+  `readers={".epub": function}`, which gets a path and returns text. `surefoot search app.py` lists all files, also those
+  that could not be used. Scanned PDFs without text cannot be read.
+- New and changed files are noticed before each search. Only new passages are sent to the embedding model.
+- `search="words"` needs no model and is the default without `embed=`. `"meaning"` finds other words for the same thing.
+  `"hybrid"` is both, and the default with `embed=`. Many documents are faster with `pip install numpy`.
+- `embed=`: `gemini/gemini-embedding-2`, `openai/text-embedding-3-small`, `voyage/...`, `cohere/...`, `jina/...`,
+  `mistral/...`, `ollama/...`, `local/...` (needs sentence-transformers), or a function: list of texts in, list of vectors
+  out.
+- `rerank=`: `cohere/...`, `voyage/...`, `jina/...`, `local/...`, any language model such as `gemini-3.5-flash-lite`, or a
+  function that gets the question and the texts and returns a score for each. If it fails, the old order is kept.
+- `access=lambda user, path: ...` returns `True` if a user may see a file. Pass the user in your code:
+  `agent.run(text, user=...)`, also in `stream`, `chat`, `bulk` and flows. The model cannot choose it. Without a user such an
+  agent refuses to run.
+- Your own vector database: `Knowledge(function, rerank=...)`. The function gets the question and a number, and returns
+  dicts with `text`, `source` and `place`. With a parameter `user`, it gets the user.
+- Two of them in one agent need different names: `name="search_contracts"`, and a `description=` that says what is inside.
+- In tests: `embed=` with a function, or words only. Both need no key.
+
 ### Costs that are not tokens
 
 Images, sound, speech and searches are paid by the image, second, character or call. Count them inside the tool:

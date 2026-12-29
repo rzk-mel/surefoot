@@ -178,10 +178,11 @@ class Flow(Runnable):
     # -- running -----------------------------------------------------------
 
     def _start(self, given: Any, emit: Emit | None, **extra: Any) -> tuple[Run, Awaitable[FlowResult]]:
+        user = extra.pop("user", None)
         if extra:
             raise TypeError(f"unknown argument {next(iter(extra))!r}")
         self.check()
-        run = Run("flow", self.name, "", given, emit)
+        run = Run("flow", self.name, "", given, emit, user)
         return run, self._go(given, run)
 
     async def _go(self, given: Any, run: Run) -> FlowResult:

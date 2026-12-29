@@ -88,8 +88,10 @@ class Result:
 class Run:
     """The state of one run. Shared by agents and flows."""
 
-    def __init__(self, kind: str, name: str, model_name: str, given: Any, emit: Callable[[Event], None] | None) -> None:
+    def __init__(self, kind: str, name: str, model_name: str, given: Any, emit: Callable[[Event], None] | None,
+                 user: Any = None) -> None:  # fmt: skip
         parent = current.get()
+        self.user: Any = parent.user if user is None and parent else user  # who it works for
         self.id, self.kind, self.name, self.model_name = new_id(), kind, name, model_name
         self.parent = parent.id if parent else ""
         self.above = parent
@@ -168,6 +170,23 @@ class Run:
         with self.lock:
             self.cost = None if amount is None or self.cost is None else self.cost + amount
             self.saved = None if saved is None or self.saved is None else self.saved + saved
+
+    def account(self, kind: str, model: Model, reply: Reply, seconds: float) -> None:
+        """Count an answer that is not part of the conversation, such as a summary."""
+        price, saved = bill(model.name, reply.usage)
+        with self.lock:
+            self.usage.add(reply.usage)
+        self.charge(price, saved)
+        data = {
+            "model": model.name,
+            "text": reply.text,
+            "tokens_in": reply.usage.input,
+            "tokens_out": reply.usage.output,
+            **_cache(reply.usage),
+            "cost": price,
+            "saved": saved,
+        }
+        self.note(kind, model.name, data, seconds)
 
     def use(self, what: str, quantity: float, unit: str, cost: float | None, hint: str = "") -> None:
         """Count something that is not a token. ``cost`` is None if it is not known."""
@@ -433,19 +452,7 @@ class _Loop:
         started = time.perf_counter()
         async for item in model.stream(Request("", [{"role": "user", "text": text}])):
             if isinstance(item, Reply):
-                price, saved = bill(model.name, item.usage)
-                self.run.usage.add(item.usage)
-                self.run.charge(price, saved)
-                data = {
-                    "model": model.name,
-                    "text": item.text,
-                    "tokens_in": item.usage.input,
-                    "tokens_out": item.usage.output,
-                    **_cache(item.usage),
-                    "cost": price,
-                    "saved": saved,
-                }
-                self.run.note("summary", model.name, data, time.perf_counter() - started)
+                self.run.account("summary", model, item, time.perf_counter() - started)
                 return item.text
         raise ModelError(f"{model.name} gave no summary.")
 

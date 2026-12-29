@@ -79,6 +79,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     run.add_argument("file")
     run.add_argument("text")
     run.add_argument("--name", help="which agent or flow, if the file has several")
+    find = sub.add_parser("search", help="search the documents of your agents, and see how the passages were ranked")
+    find.add_argument("file")
+    find.add_argument("question", nargs="?", default="", help="without it: list the files and what was read")
+    find.add_argument("--name", help="which Knowledge, if there are several")
+    for p in (run, find):
+        p.add_argument("--user", help="who asks, for documents with rules about access")
     runs = sub.add_parser("runs", help="list recorded runs")
     runs.add_argument("--limit", type=int, default=20)
     show = sub.add_parser("show", help="show one recorded run")
@@ -154,7 +160,7 @@ def _run(args: argparse.Namespace) -> None:
     name = args.name or next(iter(found))
     if name not in found or (len(found) > 1 and not args.name):
         raise SurefootError(f"Choose one with --name: {', '.join(found)}.")
-    stream = found[name].stream(args.text)
+    stream = found[name].stream(args.text, user=args.user)
     streamed = False
     for event in stream:
         if event.type == "text":
@@ -164,6 +170,25 @@ def _run(args: argparse.Namespace) -> None:
             print(f"{chr(10) if streamed else ''}[{event.name}]", file=sys.stderr)
             streamed = False
     print("" if streamed else stream.result().text)
+
+
+def _search(args: argparse.Namespace) -> None:
+    from .loop import submit
+
+    tools = {t.name: t for a in _agents(args.file) for t in a.tools.values()}
+    found = {name: t.knowledge for name, t in tools.items() if hasattr(t, "knowledge")}
+    if not found:
+        raise SurefootError(f"The agents in {args.file} have no Knowledge in their tools.")
+    name = args.name or next(iter(found))
+    if name not in found or (len(found) > 1 and not args.name):
+        raise SurefootError(f"Choose one with --name: {', '.join(found)}.")
+    if args.question:
+        print(found[name].search(args.question, user=args.user).table())
+        return
+    files = submit(found[name].overview()).result()
+    for f in files:
+        print(f"{f['passages']:>6} passages  {f['path']}" + (f"  (not used: {f['problem']})" if f["problem"] else ""))
+    print(f"{len(files)} files, {sum(f['passages'] for f in files)} passages")
 
 
 def _runs(args: argparse.Namespace) -> None:
@@ -196,6 +221,8 @@ def _show(args: argparse.Namespace) -> int:
             elif item["kind"] not in ("tool_start", "step_start"):
                 d = item["data"]
                 text = d.get("result") or d.get("text") or d.get("output") or d.get("error") or d.get("answer") or ""
+                if item["kind"] == "search":
+                    text = f"{d.get('question', '')!r}, {sum(1 for c in d.get('candidates', ()) if c['after'])} used"
                 if item["kind"] == "use":
                     cost = "cost unknown" if d["cost"] is None else f"${d['cost']:.4f}"
                     text = f"{amounts({d['unit']: d['quantity']})}, {cost}"
