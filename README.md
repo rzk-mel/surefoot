@@ -52,7 +52,7 @@ surefoot dev
 | To stop or correct a running agent | `stream.stop()`, `stream.say("In French, please")` |
 | A conversation | `agent.chat()` |
 | Thousands of inputs | `agent.bulk("in.csv", prompt="Classify: {text}", save="out.jsonl")` |
-| Costs of images, sound or searches in the total | `used("flux-2", 2, "image", price=0.03)` inside a tool |
+| Costs of images, sound or searches in the total | `used("flux-2-pro", 1, "megapixel")` inside a tool |
 | Your own order of steps, with branches and loops | `Flow()` |
 | Several agents that work together | `Agent(tools=[other_agent])` |
 | Tests without a model | `surefoot.testing.Scripted` |
@@ -128,7 +128,7 @@ none of these.
 - Costs are estimates at standard list prices for current Claude, GPT and Gemini models, checked on 29 December 2026,
   with reads from and writes to the provider's cache. Your bill counts. A model without a known price shows "unknown",
   never zero. Set a price yourself under `[prices."model-name"]` in `surefoot.toml`.
-- There is no built-in price list for images, sound or searches. You give the price in `used()` or in `surefoot.toml`.
+- The same goes for images, video, sound and searches: `surefoot prices` shows what is known, checked on the same day.
 - Tools run in your process with your rights. There is no sandbox yet.
 - Text only: no images, sound or files.
 - Local models often have a small context. Set `context_limit` to match yours.

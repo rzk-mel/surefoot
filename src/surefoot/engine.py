@@ -169,14 +169,13 @@ class Run:
             self.cost = None if amount is None or self.cost is None else self.cost + amount
             self.saved = None if saved is None or self.saved is None else self.saved + saved
 
-    def use(self, what: str, quantity: float, unit: str, price: float | None) -> None:
-        """Count something that is not a token. ``price`` is for one unit, None if it is not known."""
-        cost = None if price is None else quantity * price
+    def use(self, what: str, quantity: float, unit: str, cost: float | None, hint: str = "") -> None:
+        """Count something that is not a token. ``cost`` is None if it is not known."""
         with self.lock:
             self.usage.add(Usage(units={unit: quantity}))
         self.charge(cost, 0)
-        shown = "cost unknown" if cost is None else f"${cost:.4f}"
-        data = {"unit": unit, "quantity": quantity, "price": price, "cost": cost}
+        shown = f"cost unknown{hint and f' ({hint})'}" if cost is None else f"${cost:.4f}"
+        data = {"unit": unit, "quantity": quantity, "cost": cost}
         self.note("use", what, data, line=f"           used {what}: {amounts({unit: quantity})}, {shown}")
 
 
@@ -200,7 +199,6 @@ _HARMLESS = frozenset(
         "action",
         "unit",
         "quantity",
-        "price",
     )
 )
 

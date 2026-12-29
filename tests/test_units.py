@@ -1,11 +1,23 @@
+import datetime as dt
+
 import pytest
 
 from surefoot import Agent, Flow, SurefootError, record, tool, used
 from surefoot.cli import main
 from surefoot.errors import LimitReached
 from surefoot.testing import Scripted, call
+from surefoot.unit_prices import UNIT_CHANGES, UNIT_PRICES, list_prices
 
-PRICES = "[prices.voice]\nminute = 0.6\n[prices.art]\nimages = 0.03\n[prices.search]\nsearch = 0.01\n"
+PRICES = """
+[prices.voice]
+minute = 0.6
+[prices.art]
+images = 0.03
+[prices.search]
+search = 0.01
+[prices.tavily]
+search = 0.02
+"""
 
 
 def spend(*args, **options):
@@ -34,6 +46,14 @@ def run(*tools, **options):
         (("tts", 1000, "character", 15 / 1e6), {"character": 1000}, 0.015),
         (("voice", 2, "minute", 1), {"second": 120}, 2),  # the price here wins, and is for the unit given
         (("local", 5, "image", 0), {"image": 5}, 0),
+        (("gpt-transcribe", 90, "seconds"), {"second": 90}, 0.00675),  # list prices
+        (("eleven_v3", 500, "characters"), {"character": 500}, 0.04),
+        (("gemini-3-pro-image", 2, "4K images"), {"4k image": 2}, 0.48),
+        (("flux-2-pro", 1, "megapixel"), {"megapixel": 1}, 0.03),
+        (("flux-2-pro", 2.1, "megapixels"), {"megapixel": 2.1}, 0.06),
+        (("flux-2-pro", 0, "megapixel"), {"megapixel": 0}, 0),
+        (("tavily", 1, "search"), {"search": 1}, 0.02),  # the project has its own price
+        (("tavily", 1, "advanced search"), {"advanced search": 1}, 0.016),
         (("art", 2, "megapixel"), {"megapixel": 2}, None),
         (("nobody", 1, "image"), {"image": 1}, None),
     ],
@@ -44,6 +64,23 @@ def test_units_have_prices(project, args, units, cost):
     assert result.usage.units == units
     assert result.cost == (None if cost is None else pytest.approx(cost))
     assert f"used {args[0]}" in result.trace()
+
+
+def test_list_prices_change_and_are_shown(capsys):
+    flash = "gemini-3.8-flash-tts"
+    assert list_prices(flash, dt.date(2026, 12, 31))["second"] * 10 == pytest.approx(0.00225)
+    assert list_prices(flash, dt.date(2027, 1, 1))["second"] * 10 == pytest.approx(0.0045)
+    for prices in (*UNIT_PRICES.values(), *(new for _, new in UNIT_CHANGES.values())):
+        for unit, rate in prices.items():
+            assert unit == unit.lower()
+            assert all(0 < r < 1 for r in (rate if isinstance(rate, tuple) else (rate,)))
+    assert "it has prices for: 1k image, 2k image, 4k image" in run(spend("gemini-3-pro-image", 1, "image")).trace()
+    assert main(["prices", "flux-2-pro"]) == 0
+    assert "$0.03 per megapixel, $0.015 for each more" in capsys.readouterr().out
+    assert main(["prices"]) == 0
+    out = capsys.readouterr().out
+    assert "claude-sonnet-5-6" in out
+    assert "$80 per million characters" in out
 
 
 def test_many_threads_flows_and_inner_agents_add_up():
@@ -79,7 +116,7 @@ def test_units_are_recorded(project, monkeypatch, capsys):
     kept = record.get_run(result.id)
     assert kept["units"] == {"image": 2}
     use = next(e for e in kept["events"] if e["kind"] == "use")
-    assert (use["name"], use["data"]) == ("art", {"unit": "image", "quantity": 2, "price": 0.5, "cost": 1})
+    assert (use["name"], use["data"]) == ("art", {"unit": "image", "quantity": 2, "cost": 1})
     assert main(["show", result.id]) == 0
     assert "2 x image, $1.0000" in capsys.readouterr().out
     assert run().usage.units == {}

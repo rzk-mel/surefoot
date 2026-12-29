@@ -80,6 +80,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     show.add_argument("id")
     clear = sub.add_parser("clear", help="delete recorded runs")
     clear.add_argument("--older-than", type=float, default=0, metavar="DAYS")
+    prices = sub.add_parser("prices", help="list the known prices")
+    prices.add_argument("search", nargs="?", default="", help="part of a name, for example flux")
     sub.add_parser("guide", help="print the guide for coding agents")
     args = parser.parse_args(argv)
     try:
@@ -186,6 +188,22 @@ def _show(args: argparse.Namespace) -> int:
 
     tree(run, 0)
     return 0
+
+
+def _prices(args: argparse.Namespace) -> None:
+    from .models.prices import PRICES, find_price
+    from .unit_prices import UNIT_PRICES, list_prices
+
+    wanted = args.search.lower().replace("_", "-")
+    for name in (n for n in PRICES if wanted in n):
+        p = find_price(name)
+        if p:
+            print(f"{name:<30} ${p.input:g} in, ${p.output:g} out, ${p.cached:g} from cache, per million tokens")
+    for name in (n for n in UNIT_PRICES if wanted in n):
+        for unit, rate in list_prices(name).items():
+            first, more = rate if isinstance(rate, tuple) else (rate, rate)
+            each, shown = (1_000_000, f"million {unit}s") if first < 0.0001 else (1, unit)
+            print(f"{name:<30} ${first * each:g} per {shown}" + (f", ${more:g} for each more" if more != first else ""))
 
 
 def _clear(args: argparse.Namespace) -> None:
