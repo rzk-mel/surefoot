@@ -250,3 +250,33 @@ flow = Flow().step("look", Agent(model=Scripted(ask, "three"), tools=[docs]))
     results = [e["text"] for e in page.chat("helper", "?", user="boss") if e["type"] == "tool_end"]
     assert "100 coins" in results[0]
     assert page.chat("flow", "?", user="boss")[-1]["type"] == "done"
+
+
+def test_playing_the_people_who_approve(page, project):
+    (project / "app.py").write_text("""
+from surefoot import Agent, Approval, tool
+from surefoot.testing import Scripted, call
+
+@tool
+def pay(amount: int) -> str:
+    "Pay."
+    return f"paid {amount}"
+
+rules = Approval(lambda ask: "boss", people={"boss": ["rina"]})
+desk = Agent(model=Scripted(call("pay", amount=5), "ok", call("pay", amount=6), "ok"), tools=[pay], approve=rules)
+""")
+    assert page.get("/api/apps")["apps"][0]["rules"]
+    statuses = []
+
+    def decide(event, **more):
+        if event["type"] == "approval":
+            body = {"app": "desk", "id": event["data"]["case"]["id"], **more}
+            wrong = page.ask("POST", "/api/decide", {**body, "by": "ani", "yes": True})
+            statuses.append((wrong.status, json.loads(page.ask("POST", "/api/decide", body).read())))
+
+    events = page.chat("desk", "?", lambda e: decide(e, by="rina", yes=True, arguments={"amount": 4}), user="ani")
+    assert [e["text"].splitlines()[-1] for e in events if e["type"] == "tool_end"] == ["paid 4"]
+    events = page.chat("desk", "?", lambda e: decide(e, by="rina", yes=False, reason="no money"), user="ani")
+    assert ["no money" in e["text"] for e in events if e["type"] == "tool_end"] == [True]
+    assert statuses == [(400, {"status": "approved"}), (400, {"status": "refused"})]
+    assert page.ask("POST", "/api/decide", {"app": "desk", "id": "00", "by": "rina", "yes": True}).status == 400

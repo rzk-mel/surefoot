@@ -41,7 +41,7 @@ current: contextvars.ContextVar[Run | None] = contextvars.ContextVar("surefoot_r
 class Event:
     """Something that happened during a run.
 
-    ``type`` is ``text``, ``tool_start``, ``tool_end``, ``ask``, ``question``,
+    ``type`` is ``text``, ``tool_start``, ``tool_end``, ``ask``, ``approval``, ``question``,
     ``say``, ``shrink``, ``retry``, ``switch``, ``step_start``, ``step_end`` or ``done``.
     """
 
@@ -62,6 +62,12 @@ class Ask:
     run: str
     declared: bool  # False if the tool never said whether it changes something
     id: str = field(default_factory=new_id)
+    user: Any = None  # who the agent works for
+    preview: str = ""  # what would happen, from @tool(preview=...)
+    requester: str = ""  # the name of the user, for Approval
+
+
+Answer = bool | str | dict[str, Any]  # yes or no, "always", the reason for no, or yes with these arguments
 
 
 @dataclass
@@ -117,6 +123,7 @@ class Run:
         self.loop: asyncio.AbstractEventLoop | None = None
         self.log: list[str] = []
         self.files: list[File] = []
+        self.show: Callable[[dict[str, Any]], Awaitable[str]] | None = None  # preview of the tool that asks now
         self.messages: list[Message] = []  # the conversation so far
         self.recorder: Recorder | None = recorder()
         self.full = settings().record == "full"
@@ -522,6 +529,7 @@ class _Loop:
         started = time.perf_counter()
         ok, value, text = False, None, ""
         got: Handed | None = None
+        changed = ""
         run.tell("tool_start", name=name, data=args)
         run.note("tool_start", name, {"id": call["id"], "args": args})
         try:
@@ -533,11 +541,14 @@ class _Loop:
             if "__broken__" in args:
                 raise BadValue("the arguments are not a JSON object")
             if tool.ask and name not in self.always:
-                await self._permission(tool, args)
+                allowed = await self._permission(tool, args)
                 started = time.perf_counter()  # waiting for a person is not the tool's time
+                if allowed != args:
+                    changed = f"The user changed the arguments to {json.dumps(allowed, ensure_ascii=False)}.\n"
+                    args = allowed
             value = await tool.call(args)
             got = handed(value)
-            text, ok = got.text if got else to_text(value), True
+            text, ok = changed + (got.text if got else to_text(value)), True
         except (NeedsApproval, LimitReached, asyncio.CancelledError):
             raise
         except _Refused as error:
@@ -565,23 +576,31 @@ class _Loop:
             message["files"] = shown
         return message
 
-    async def _permission(self, tool: Tool, args: dict[str, Any]) -> None:
+    async def _permission(self, tool: Tool, args: dict[str, Any]) -> dict[str, Any]:
+        """Ask whether the tool may run. Returns the arguments, which a person may have changed."""
         run, how = self.run, self.agent.approve
         if how == "auto":
-            return
-        ask = Ask(tool.name, args, self.agent.name, run.id, tool.effect is not None)
-        run.tell("ask", name=tool.name, data=ask)
+            return args
+        tool.valid(args)  # nobody should have to look at a call that cannot work
+        ask = Ask(tool.name, args, self.agent.name, run.id, tool.effect is not None, user=run.user)
+        ask.preview, run.show = await tool.show(args), tool.show
+        answer: Any
         if callable(how):
             answer = how(ask)
             answer = await answer if inspect.isawaitable(answer) else answer
         else:
+            run.tell("ask", name=tool.name, data=ask)
             answer = await asker(ask)
+        if isinstance(answer, dict):
+            run.note("answer", tool.name, {"answer": "changed", "before": args, "arguments": answer})
+            return answer
         if answer == "always":
             self.always.add(tool.name)
         said = answer if isinstance(answer, str) and answer != "always" else ""
         run.note("answer", tool.name, {"answer": "yes" if answer and not said else "no", "reason": said})
         if said or not answer:
             raise _Refused(f"The user did not allow this.{f' Reason: {said}' if said else ''}")
+        return args
 
 
 class _Refused(Exception):
@@ -595,7 +614,7 @@ def _short(args: dict[str, Any]) -> str:
 _terminal = asyncio.Lock()
 
 
-async def _ask_in_terminal(ask: Ask) -> bool | str:
+async def _ask_in_terminal(ask: Ask) -> Answer:
     if not (sys.stdin and sys.stdin.isatty()):
         fix = f'If it only looks things up, write @tool(effect="read") above {ask.tool}. Otherwise pass approve='
         raise NeedsApproval(
@@ -604,11 +623,26 @@ async def _ask_in_terminal(ask: Ask) -> bool | str:
         )
     hint = "" if ask.declared else '\n  (To stop this question for a tool that only reads: @tool(effect="read"))'
     what = f"{ask.agent or 'The agent'} wants to run {ask.tool}({_short(ask.arguments)})"
-    question = f"\n{what}{hint}\n  Allow? [y]es, [a]lways in this run, [n]o: "
+    more = "".join(f"\n  {line}" for line in ask.preview.splitlines())
+    question = f"\n{what}{more}{hint}\n  Allow? [y]es, [a]lways in this run, [e]dit, [n]o: "
     async with _terminal:
         answer = (await asyncio.to_thread(input, question)).strip().lower()
+        while answer in ("e", "edit"):
+            now = json.dumps(ask.arguments, ensure_ascii=False)
+            text = await asyncio.to_thread(input, f"  Now: {now}\n  Other arguments as JSON, or empty to go back: ")
+            if not text.strip():
+                answer = (await asyncio.to_thread(input, question)).strip().lower()
+                continue
+            try:
+                changed = json.loads(text)
+            except ValueError as error:
+                print(f"  This is not JSON: {error}")
+                continue
+            if isinstance(changed, dict):
+                return changed
+            print("  The arguments have to look like the ones above.")
     return "always" if answer in ("a", "always") else answer in ("y", "yes")
 
 
 # Who answers when approve="ask". The dev server puts itself here.
-asker: Callable[[Ask], Awaitable[bool | str]] = _ask_in_terminal
+asker: Callable[[Ask], Awaitable[Answer]] = _ask_in_terminal

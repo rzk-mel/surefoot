@@ -44,9 +44,45 @@ print(result.trace())
 - A tool that pays for something other than tokens says so with `used(what, quantity, unit, price)`, see below.
 - An agent with `name` and `description` can be put into `tools=[...]` of another agent.
 
+`@tool(preview=function)`: a function with the same parameters that says what would happen. Whoever decides reads it.
+
 Who answers the question: `approve="ask"` (terminal, or a button in `surefoot dev`), `approve="auto"` (always yes), or a
-function `def approve(ask): ...` that gets `ask.tool` and `ask.arguments` and returns `True`, `False`, `"always"`, or
-a text with the reason for no. A server or a script without a terminal needs `"auto"` or a function.
+function `def approve(ask): ...` that gets `ask.tool`, `ask.arguments`, `ask.user` and `ask.preview` and returns `True`,
+`False`, `"always"`, a text with the reason for no, or a dict with other arguments. A server or a script without a terminal
+needs `"auto"`, a function, or `Approval`.
+
+### Approval by the right people
+
+```python
+from surefoot import Agent, Approval
+
+
+def rule(ask):
+    amount = ask.arguments.get("amount", 0)
+    if amount > 5000:
+        return "Never more than 5000."  # a text that is no role: the reason for no
+    return True if amount < 50 else "manager" if amount < 1000 else ["manager", "director"]
+
+
+approval = Approval(
+    rule,
+    people={"manager": ["budi", "sari"], "director": ["rina"]},
+    deadline="4h",
+    escalate={"manager": "director"},
+    notify=lambda case, people: send_mail(people, str(case)),
+)
+agent = Agent("You help customers.", tools=[refund], approve=approval)
+agent.run("Refund A12", user="ani")  # waits until somebody has decided
+approval.waiting(by="budi")  # in another program, with the same Approval
+approval.approve(id, by="budi")  # also with arguments={...}; or refuse(id, by="budi", reason="...")
+```
+
+- The rule is asked for every tool that asks. Return `True` for those that need nobody.
+- Nobody can agree to their own request, and one person gives only one yes. So `user=` is required.
+- `by=` must come from your login, never from what somebody typed. surefoot cannot know who is in front of the screen.
+- Who changes the arguments agrees to them, and the rule is asked again. Then `ask.user` is the name of the user.
+- `surefoot approvals app.py --as budi` shows what waits; `--yes ID`, `--no ID --reason "..."`, `--yes ID --change '{...}'`.
+- The run has to stay alive while it waits. When it is gone, its requests cannot be answered any more.
 
 ### Tools from outside
 
@@ -204,7 +240,7 @@ agent.bulk("in.csv", prompt="Classify: {review}", save="out.jsonl", max_cost=5) 
 In async code: `await agent.arun(text)`, `agent.astream(text)` with `async for`, `await stream.result()`.
 Never call `run()` inside `async def`.
 
-Event types: `text`, `tool_start`, `tool_end`, `ask`, `question`, `say`, `shrink`, `retry`, `switch`, `step_start`, `step_end`, `done`.
+Event types: `text`, `tool_start`, `tool_end`, `ask`, `approval`, `question`, `say`, `shrink`, `retry`, `switch`, `step_start`, `step_end`, `done`.
 
 ## Flow
 

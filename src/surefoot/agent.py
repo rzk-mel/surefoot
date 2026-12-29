@@ -7,8 +7,9 @@ import queue
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Iterator
 from typing import Any, Literal, Self
 
+from .approvals import Approval
 from .auto import Auto
-from .engine import Ask, Event, Result, Run, run_agent
+from .engine import Answer, Ask, Event, Result, Run, run_agent
 from .errors import SurefootError
 from .files import attach
 from .loop import check_outside, submit
@@ -20,7 +21,7 @@ from .schema import schema_of
 from .settings import settings
 from .tools import Tool, as_tools
 
-Approve = Literal["ask", "auto"] | Callable[[Ask], bool | str | Awaitable[bool | str]]
+Approve = Literal["ask", "auto"] | Callable[[Ask], Answer | Awaitable[Answer]]
 Emit = Callable[[Event], None]
 
 
@@ -66,7 +67,8 @@ class Agent(Runnable):
         output: The type of the answer. Text by default.
         memory: Remember things about each user for later conversations. ``True``, or ``Memory(...)`` with settings.
         approve: ``"ask"`` asks in the terminal before a tool changes something, ``"auto"`` never asks, and a
-            function decides itself. It returns True, False, ``"always"``, or a text with the reason for no.
+            function decides itself. It returns True, False, ``"always"``, a text with the reason for no, or a dict
+            with other arguments. ``Approval(...)`` asks the right people, one after the other.
         options: Extra fields for the model's API, passed on unchanged.
     """
 
@@ -145,6 +147,8 @@ class Agent(Runnable):
         run = Run("agent", self.name, self.models[0].name, given, emit, user)
         for t in self.tools.values():
             t.check(run.user)
+        if isinstance(self.approve, Approval):
+            self.approve.check(run.user)
         return run, run_agent(self, attach(given, files), list(history or ()), run)
 
     def chat(self, messages: list[Message] | None = None, *, user: Any = None) -> Chat:

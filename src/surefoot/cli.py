@@ -88,6 +88,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     memory.add_argument("file", nargs="?", default="app.py")
     memory.add_argument("--forget", type=int, metavar="NUMBER", help="delete one note")
     memory.add_argument("--forget-all", action="store_true", help="delete everything about this user")
+    cases = sub.add_parser("approvals", help="see and decide what waits for a yes")
+    cases.add_argument("file", nargs="?", default="app.py")
+    cases.add_argument("--as", dest="by", metavar="NAME", help="who you are; shows only what you can decide")
+    cases.add_argument("--yes", metavar="ID", help="agree to a request; the beginning of the id is enough")
+    cases.add_argument("--no", metavar="ID", help="refuse a request")
+    cases.add_argument("--reason", default="", help="why not; the agent reads it")
+    cases.add_argument("--change", metavar="JSON", help="with --yes: agree, but with these arguments")
     for p in (run, find, memory):
         p.add_argument("--user", help="who asks, for a memory and for documents with rules about access")
     runs = sub.add_parser("runs", help="list recorded runs")
@@ -197,6 +204,43 @@ def _search(args: argparse.Namespace) -> None:
     for f in files:
         print(f"{f['passages']:>6} passages  {f['path']}" + (f"  (not used: {f['problem']})" if f["problem"] else ""))
     print(f"{len(files)} files, {sum(f['passages'] for f in files)} passages")
+
+
+def _approvals(args: argparse.Namespace) -> None:
+    import json
+
+    from .approvals import Approval
+
+    found = [a for a in dict.fromkeys(a.approve for a in _agents(args.file)) if isinstance(a, Approval)]
+    if not found:
+        raise SurefootError(f"The agents in {args.file} do not use Approval.")
+    if not (args.yes or args.no):
+        cases = {c.id: c for a in found for c in a.waiting(args.by)}
+        for case in cases.values():
+            print(case, *(f"    {line}" for line in case.preview.splitlines()), sep="\n")
+        print(f"{len(cases)} waiting")
+        return
+    if not args.by:
+        raise SurefootError("Say who you are: --as NAME.")
+    change = None
+    if args.change:
+        try:
+            change = json.loads(args.change)
+        except ValueError as error:
+            raise SurefootError(f"--change is not JSON: {error}") from None
+    wanted = args.yes or args.no
+    for i, approval in enumerate(found):
+        try:
+            approval.get(wanted)
+        except SurefootError:
+            if i == len(found) - 1:
+                raise
+            continue
+        if args.no:
+            print(approval.refuse(wanted, by=args.by, reason=args.reason))
+        else:
+            print(approval.approve(wanted, by=args.by, arguments=change))
+        return
 
 
 def _memory(args: argparse.Namespace) -> None:

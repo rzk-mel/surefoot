@@ -47,6 +47,9 @@ class OutsideTool(Tool):
         self.ask, self.timeout = not reads, timeout
         self.function, self.fields, self.is_async = self.__call__, {}, True
 
+    def valid(self, arguments: dict[str, Any]) -> None:
+        """The source checks them itself."""
+
     def __call__(self, **arguments: Any) -> Any:
         check_outside()
         return submit(self.call(arguments)).result()

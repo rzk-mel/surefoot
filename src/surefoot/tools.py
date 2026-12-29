@@ -11,7 +11,7 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Literal, overload
 
 from .errors import SurefootError
-from .schema import fill, parameters
+from .schema import fill, parameters, to_text
 
 Effect = Literal["read", "write"]
 # Large, because tools mostly wait. Threads are only started when needed.
@@ -21,6 +21,7 @@ _threads = ThreadPoolExecutor(max_workers=256, thread_name_prefix="surefoot-tool
 class Tool:
     """A function that a model may call. It still works as a normal function."""
 
+    preview: Callable[..., Any] | None = None
     source = ""  # where it comes from, if it is not a function in this program
 
     def __init__(
@@ -32,6 +33,7 @@ class Tool:
         effect: Effect | None = None,
         ask: bool | None = None,
         timeout: float | None = None,
+        preview: Callable[..., Any] | None = None,
     ) -> None:
         if effect not in (None, "read", "write"):
             raise SurefootError(f"effect must be 'read' or 'write', not {effect!r}.")
@@ -39,7 +41,7 @@ class Tool:
         self.function = function
         self.name = name or function.__name__
         self.description = description or (inspect.getdoc(function) or "").split("\nArgs:")[0].strip()
-        self.effect, self.timeout = effect, timeout
+        self.effect, self.timeout, self.preview = effect, timeout, preview
         self.ask = effect != "read" if ask is None else ask
         self.fields, self.schema = parameters(function)
         self.is_async = inspect.iscoroutinefunction(function)
@@ -49,6 +51,20 @@ class Tool:
 
     def check(self, user: Any) -> None:
         """Raise before a run starts if this tool cannot work, for example without a key."""
+
+    def valid(self, arguments: dict[str, Any]) -> None:
+        """Raise if these arguments do not fit."""
+        fill(arguments, self.fields)
+
+    async def show(self, arguments: dict[str, Any]) -> str:
+        """What would happen, in words. Empty if the tool has no preview."""
+        if self.preview is None:
+            return ""
+        ready = fill(arguments, self.fields)
+        if inspect.iscoroutinefunction(self.preview):
+            return to_text(await self.preview(**ready))
+        run = functools.partial(contextvars.copy_context().run, self.preview, **ready)
+        return to_text(await asyncio.get_running_loop().run_in_executor(_threads, run))
 
     async def call(self, arguments: dict[str, Any]) -> Any:
         """Check the arguments and run the function."""
@@ -76,13 +92,15 @@ def tool(
     name: str = ...,
     description: str = ...,
     timeout: float | None = ...,
+    preview: Callable[..., Any] | None = ...,
 ) -> Callable[[Callable[..., Any]], Tool]: ...
 def tool(function: Callable[..., Any] | None = None, /, **options: Any) -> Any:
     """Make a function available to agents.
 
     ``effect="read"`` says that it only looks things up. Without it, the
     agent asks before every call. ``ask=False`` allows a tool that changes
-    things to run without asking.
+    things to run without asking. ``preview`` is a function with the same
+    parameters that says what would happen, for the person who decides.
     """
     if function is not None:
         return Tool(function)

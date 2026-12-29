@@ -85,6 +85,17 @@ def refund(order: str, amount: int) -> str:
 Agent(tools=[refund], approve=lambda ask: ask.arguments["amount"] < 50)  # or decide in code
 ```
 
+For a team, `Approval` asks the right people, one after the other, with deadlines. Nobody can agree to their own request:
+
+```python
+approve = Approval(
+    lambda ask: "manager" if ask.arguments["amount"] < 1000 else ["manager", "director"],
+    people={"manager": ["budi", "sari"], "director": ["rina"]},
+    deadline="4h",
+    escalate={"manager": "director"},
+)
+```
+
 Tools from outside always ask, until you name them:
 
 ```python
@@ -203,7 +214,7 @@ none of these.
 - MCP: tools only, no resources or prompts.
 - Local models often have a small context. Set `context_limit` to match yours.
 
-Planned next: approvals for teams, a server, evaluation, and
+Planned next: undo, required sources, masking of private data, limits for each user, a server, evaluation, and
 generated documentation.
 
 ## Contributing

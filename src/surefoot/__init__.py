@@ -10,6 +10,7 @@ __version__ = "0.1.0"
 if TYPE_CHECKING:
     from .agent import Agent as Agent
     from .agent import Chat as Chat
+    from .approvals import Approval as Approval
     from .auto import Auto as Auto
     from .engine import Ask as Ask
     from .engine import Event as Event
@@ -33,6 +34,7 @@ if TYPE_CHECKING:
 # Loaded on first use, so that `import surefoot` stays fast.
 _HOME = {
     "Agent": "agent",
+    "Approval": "approvals",
     "Chat": "agent",
     "Ask": "engine",
     "Auto": "auto",

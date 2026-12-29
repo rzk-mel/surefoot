@@ -192,16 +192,39 @@ function handle(e){
   else if(e.type==="retry"||e.type==="shrink"||e.type==="switch")say("act",e.text);
   else if(e.type==="error")say("problem",e.text);
   else if(e.type==="ask")question(e.data);
+  else if(e.type==="approval")approval(e.data,e.text);
   else if(e.type==="question")inquire(e.data);
   else if(e.type==="done"&&!bubble&&e.data.stopped)say("act","stopped");
 }
 function question(q){
   const b=say("box","");b.append(el("div","",(q.agent||"The agent")+" wants to run "+q.tool),el("pre","",show(q.arguments)));
+  if(q.preview)b.append(el("pre","",q.preview));
   if(!q.declared)b.append(el("div","muted",'If this tool only looks things up, write @tool(effect="read").'));
   const row=el("div","row");
-  for(const[label,answer,cls]of[["Allow",true,"main"],["Allow always in this run","always",""],["Do not allow",false,""]]){
+  for(const[label,answer,cls]of[["Allow",true,"main yes"],["Allow always in this run","always","yes"],["Do not allow",false,""]]){
     const x=el("button",cls,label);x.type="button";x.onclick=()=>{post("/api/answer",{id:q.id,answer});row.replaceWith(el("div","muted",answer?"Allowed":"Not allowed"))};row.append(x)}
+  row.append(changer(q.arguments,b,row,a=>{post("/api/answer",{id:q.id,answer:a});row.replaceWith(el("div","muted","Allowed with changes"))}));
   b.append(row);b.scrollIntoView({block:"end"});
+}
+// A button that opens the arguments for editing.
+function changer(args,box,row,done){
+  const x=el("button","","Change");x.type="button";
+  x.onclick=()=>{x.remove();row.querySelectorAll("button.yes").forEach(y=>y.remove());const t=el("textarea");t.rows=5;t.value=show(args);t.setAttribute("aria-label","Arguments as JSON");const err=el("div","muted"),ok=el("button","main","Allow with these arguments");ok.type="button";
+    ok.onclick=()=>{let v;try{v=JSON.parse(t.value);if(!v||typeof v!=="object"||Array.isArray(v))throw Error("it has to be an object")}catch(e){err.textContent="Not valid: "+e.message;return}t.remove();err.remove();done(v)};
+    box.insertBefore(t,row);box.insertBefore(err,row);row.prepend(ok);t.focus()};
+  return x;
+}
+// On this page you can play each of the people who have to agree.
+function approval(q,role){
+  const c=q.case,b=say("box","");b.append(el("div","",(c.agent||"The agent")+" wants to run "+c.tool+" for "+c.requester+". "+role+" has to agree."),el("pre","",show(c.arguments)));
+  if(c.preview)b.append(el("pre","",c.preview));
+  if(!q.people.length){b.append(el("div","muted","Nobody is left who could decide."));return}
+  const row=el("div","row"),who=el("select"),err=el("div","muted");who.style.width="auto";who.setAttribute("aria-label","Decide as");
+  for(const p of q.people){const o=el("option","","as "+p);o.value=p;who.append(o)}
+  const send=async(yes,more={})=>{const r=await post("/api/decide",{app:$("app").value,id:c.id,by:who.value,yes,...more});
+    if(!r.ok){err.textContent=(await r.json()).error;return}row.replaceWith(el("div","muted",who.value+(yes?" agreed":" refused")))};
+  const yes=el("button","main yes","Agree"),no=el("button","","Refuse");yes.type=no.type="button";yes.onclick=()=>send(true);no.onclick=()=>send(false);
+  row.append(who,yes,no);row.append(changer(c.arguments,b,row,a=>send(true,{arguments:a})));b.append(row,err);b.scrollIntoView({block:"end"});
 }
 
 function inquire(q){
@@ -282,7 +305,7 @@ function walk(r,deep,start,span,rows){
     else if(e.kind==="search"){const c=d.candidates||[],used=c.filter(x=>x.after).length;
       rows.push(row("inner","ranked "+c.length+" passages",e.at,e.seconds,[["Question",d.question],["Passages, "+used+" of "+c.length+" used",ranking(c)],["Reranker",d.reranker||"none"],["Time",Object.entries(d.seconds||{}).map(([k,v])=>k+" "+secs(v)).join(", ")]],deep,start,span))}
     else if(e.kind==="error")rows.push(row("bad",e.name,e.at,0,[["Error",d.error],["Where",d.trace]],deep,start,span));
-    else if(!["tool_start","step_start"].includes(e.kind)){const names={say:"user added",answer:"permission: "+d.answer,shrink:"shortened context",summary:"summary",retry:"retry",switch:"to "+e.name,memory:(d.used??0)+" of "+(d.found??0)+" notes remembered",choose:"easy or hard?",question:"question: "+d.answer};
+    else if(!["tool_start","step_start"].includes(e.kind)){const names={say:"user added",answer:"permission: "+d.answer,waiting:"waits for "+d.role,approval:"approval: "+d.status,shrink:"shortened context",summary:"summary",retry:"retry",switch:"to "+e.name,memory:(d.used??0)+" of "+(d.found??0)+" notes remembered",choose:"easy or hard?",question:"question: "+d.answer};
       rows.push(row("",names[e.kind]||e.kind,e.at,e.seconds,[["Details",d]],deep,start,span))}
   }
 }

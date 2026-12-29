@@ -25,12 +25,14 @@ from urllib.parse import parse_qs, urlsplit
 
 from .. import engine, questions, record
 from ..agent import Agent, Runnable, Stream
-from ..engine import Ask, Event
+from ..approvals import Approval
+from ..engine import Answer, Ask, Event
 from ..errors import SurefootError
 from ..files import File, handed, pack, sniff
 from ..flow import Flow
 from ..load import load
-from ..questions import Answer, Question
+from ..questions import Answer as Reply
+from ..questions import Question
 from ..schema import plain
 
 _BODY_LIMIT = 2_000_000
@@ -60,12 +62,12 @@ class Studio:
             except Exception:
                 self.problem = traceback.format_exc(limit=-3)
 
-    async def ask(self, ask: Ask) -> bool | str:
+    async def ask(self, ask: Ask) -> Answer:
         """Wait for a click in the browser."""
         answer = await self._wait(ask.id)
-        return answer if isinstance(answer, str) else bool(answer)
+        return answer if isinstance(answer, str | dict) else bool(answer)
 
-    async def question(self, question: Question) -> Answer:
+    async def question(self, question: Question) -> Reply:
         """Wait for a form in the browser."""
         answer = await self._wait(question.id)
         return answer if isinstance(answer, dict) or answer is False else None
@@ -108,10 +110,17 @@ def _describe(name: str, app: Runnable) -> dict[str, Any]:
     return {"name": name, "kind": "flow", "steps": steps, "rules": rules}
 
 
+def _approvals(app: Runnable) -> list[Approval]:
+    agents = [s.work for s in app.steps.values()] if isinstance(app, Flow) else [app]
+    return [a.approve for a in agents if isinstance(a, Agent) and isinstance(a.approve, Approval)]
+
+
 def _rules(agent: Agent) -> bool:
-    """Whether it has to know the user: for its memory, or for documents that not everybody may see."""
-    return bool(agent.memory and not agent.memory.shared) or any(
-        t.knowledge.access for t in agent.tools.values() if hasattr(t, "knowledge")
+    """Whether it has to know the user: for its memory, for approvals, or for documents not everybody may see."""
+    return (
+        isinstance(agent.approve, Approval)
+        or bool(agent.memory and not agent.memory.shared)
+        or any(t.knowledge.access for t in agent.tools.values() if hasattr(t, "knowledge"))
     )
 
 
@@ -215,6 +224,8 @@ class _Handler(BaseHTTPRequestHandler):
             if not waiting.done():
                 waiting.set_result(body.get("answer", False))
             self._send(200, {"ok": True})
+        elif self.path == "/api/decide":
+            self._decide(body)
         elif self.path in ("/api/stop", "/api/say"):
             stream = self.studio.live.get(str(body.get("chat")))
             if stream and self.path == "/api/stop":
@@ -224,6 +235,27 @@ class _Handler(BaseHTTPRequestHandler):
             self._send(200, {"ok": bool(stream)})
         else:
             self._send(404, {"error": "not found"})
+
+    def _decide(self, body: dict[str, Any]) -> None:
+        """Somebody agrees or not. On this page you can play every person; it is for your own computer."""
+        app = self.studio.apps.get(str(body.get("app")))
+        found = _approvals(app) if app else []
+        id, by, change = str(body.get("id")), str(body.get("by")), body.get("arguments")
+        try:
+            for approval in found:
+                with contextlib.suppress(SurefootError):
+                    approval.get(id)
+                    break
+            else:
+                raise SurefootError("This request is not known here.")
+            case = (
+                approval.approve(id, by=by, arguments=change if isinstance(change, dict) else None)
+                if body.get("yes")
+                else approval.refuse(id, by=by, reason=str(body.get("reason") or ""))
+            )
+            self._send(200, {"status": case.status})
+        except SurefootError as error:
+            self._send(400, {"error": str(error)})
 
     def _page(self) -> None:
         nonce = secrets.token_urlsafe(16)

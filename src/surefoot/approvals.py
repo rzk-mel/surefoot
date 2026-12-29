@@ -1,0 +1,426 @@
+"""Let the right people decide what an agent may do: by amount, in steps, with deadlines, and never for themselves.
+
+Every request is one row in an SQLite file, so that somebody can answer from another program while the run waits.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import inspect
+import json
+import re
+import sqlite3
+import time
+from collections.abc import Callable, Mapping, Sequence
+from contextlib import closing
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from . import engine
+from .database import open_database
+from .errors import SurefootError
+from .record import new_id
+from .settings import settings
+
+_TABLES = """
+create table if not exists cases (
+  id text primary key, run text, agent text, tool text, arguments text, preview text, requester text, needed text,
+  given text, status text, reason text, created real, deadline real, seen real, ended real);
+create index if not exists cases_status on cases (status, created);
+"""
+_LOOK = 0.5  # seconds between two looks for an answer
+_ALIVE = 30.0  # seconds without a look after which a run counts as gone
+_UNITS = {"s": 1, "m": 60, "h": 3600, "d": 86_400}
+Rule = Callable[["engine.Ask"], Any]
+People = Mapping[str, Sequence[str]] | Callable[[str, "engine.Ask"], Any]
+
+
+@dataclass(slots=True)
+class Case:
+    """One request, as it stands now."""
+
+    id: str
+    run: str
+    agent: str
+    tool: str
+    arguments: dict[str, Any]
+    preview: str
+    requester: str  # who the agent works for
+    needed: list[str]  # the roles that still have to say yes, in this order
+    given: list[dict[str, Any]] = field(default_factory=list)  # what happened: role, by, what, at
+    status: str = "waiting"  # waiting, approved, refused, expired or cancelled
+    reason: str = ""
+    created: float = 0
+    deadline: float = 0
+    seen: float = 0
+    ended: float | None = None
+
+    @property
+    def role(self) -> str:
+        """Who has to decide next."""
+        return self.needed[0] if self.needed else ""
+
+    def __str__(self) -> str:
+        what = f"{self.id}  {self.agent or 'agent'} for {self.requester}: {self.tool}({engine._short(self.arguments)})"
+        if self.status != "waiting":
+            return f"{what}  {self.status}{f' ({self.reason})' if self.reason else ''}"
+        left = max(0, self.deadline - time.time())
+        return f"{what}  waits for {self.role}, {left / 60:.0f} minutes left"
+
+
+class Approval:
+    """Rules about who has to agree. ``Agent(approve=Approval(rule, people=...))``
+
+    Args:
+        rule: Gets the question with ``tool``, ``arguments`` and ``user``. Returns ``True`` if nobody has to agree,
+            ``False`` or a text with the reason if it is never allowed, a role such as ``"manager"``, or a list of roles
+            that have to agree one after the other.
+        people: The people of each role: ``{"manager": ["budi", "sari"]}``, or a function that gets the role and the
+            question and returns them.
+        deadline: How long each role has, in seconds or as ``"30m"``, ``"4h"``, ``"2d"``.
+        escalate: Who decides instead when the time is over: ``{"manager": "director"}``. Without it the answer is no.
+            If that role has to agree later in any case, its one yes counts for both.
+        notify: A function that gets the case and the people who have to decide, for example to write them a message.
+            It is called again for every step and when somebody else has to decide.
+        key: Gets the user and returns the name, if your users are not texts or numbers.
+        path: Where the requests are kept, if not in .surefoot.
+    """
+
+    def __init__(
+        self,
+        rule: Rule,
+        *,
+        people: People,
+        deadline: float | str = "1h",
+        escalate: Mapping[str, str] | None = None,
+        notify: Callable[[Case, list[str]], Any] | None = None,
+        key: Callable[[Any], str | int] | None = None,
+        path: str | Path | None = None,
+    ) -> None:
+        self.rule, self.people, self.escalate = rule, people, dict(escalate or {})
+        self.notify, self.key, self.path = notify, key, path
+        self.seconds = _seconds(deadline)
+        if not callable(people):
+            for role, names in people.items():
+                if isinstance(names, str) or not names:
+                    raise SurefootError(f"people of {role!r} must be a list of names, and not an empty one.")
+            for role in [*self.escalate, *self.escalate.values()]:
+                if role not in people:
+                    raise SurefootError(f"escalate names the role {role!r}, but people has no such role.")
+
+    # -- names -------------------------------------------------------------
+
+    def _name(self, user: Any) -> str:
+        if user is None:
+            raise SurefootError(
+                "Approval must know who the agent works for, so that nobody agrees to their own request: "
+                "agent.run(text, user=...)."
+            )
+        name = self.key(user) if self.key else user
+        if isinstance(name, bool) or not isinstance(name, str | int) or not str(name).strip():
+            raise SurefootError(
+                f"Approval needs a text or a number for each user, not {type(name).__name__}. "
+                "Approval(key=lambda user: user.id) says how to get one."
+            )
+        return str(name)
+
+    def check(self, user: Any) -> None:
+        """Raise before a run starts if it cannot work."""
+        self._name(user)
+
+    async def _roles(self, ask: engine.Ask) -> list[str] | bool | str:
+        """What the rule says: roles, or True, or False, or the reason for no."""
+        said = self.rule(ask)
+        said = await said if inspect.isawaitable(said) else said
+        if isinstance(said, bool):
+            return said
+        if isinstance(said, str):
+            return [said] if callable(self.people) or said in self.people else said
+        if isinstance(said, list | tuple) and said and all(isinstance(s, str) for s in said):
+            return list(dict.fromkeys(said))
+        raise SurefootError(f"An approval rule must return True, False, a role or a list of roles, not {said!r}.")
+
+    async def _who(self, role: str, ask: engine.Ask) -> list[str]:
+        """The people who may decide, without the one who asked."""
+        if callable(self.people):
+            found = self.people(role, ask)
+            found = await found if inspect.isawaitable(found) else found
+        elif role in self.people:
+            found = self.people[role]
+        else:
+            raise SurefootError(f"The rule wants a yes from {role!r}, but people has no such role.")
+        return [str(p) for p in found if _same(p) != _same(ask.requester)]
+
+    # -- the run that waits ------------------------------------------------
+
+    async def __call__(self, ask: engine.Ask) -> bool | str | dict[str, Any]:
+        ask.requester = self._name(ask.user)
+        roles = await self._roles(ask)
+        if not isinstance(roles, list):
+            return roles
+        now = time.time()
+        case = Case(new_id(), ask.run, ask.agent, ask.tool, ask.arguments, ask.preview, ask.requester, roles,
+                    created=now, deadline=now + self.seconds, seen=now)  # fmt: skip
+        await asyncio.to_thread(self._save, case)
+        run, told, shown = engine.current.get(), "", case.arguments
+        try:
+            while case.status == "waiting":
+                if run and run.halted:
+                    return "The run was stopped before anybody decided."
+                if case.arguments != shown:
+                    shown = case.arguments
+                    await self._show_again(case, run)
+                if (step := f"{len(case.given)} {case.role}") != told:
+                    told = step
+                    await self._announce(case, ask, run)
+                await asyncio.sleep(_LOOK)
+                case = await asyncio.to_thread(self._look, case.id, True)
+        finally:
+            if case.status == "waiting":
+                await asyncio.shield(asyncio.to_thread(self._cancel, case.id))
+        if run:
+            data = {"case": case.id, "status": case.status, "reason": case.reason, "steps": case.given}
+            run.note("approval", ask.tool, data, line=f"  {ask.tool}: {case.status}, {_story(case)}")
+        if case.status == "approved":
+            return case.arguments if case.arguments != ask.arguments else True
+        if case.status == "expired":
+            return f"Nobody decided in time ({_story(case)})."
+        by = case.given[-1]["by"] if case.given else ""
+        return f"{by} said no{f': {case.reason}' if case.reason else '.'}"
+
+    async def _show_again(self, case: Case, run: engine.Run | None) -> None:
+        """Whoever decides next must not read a preview of the old arguments."""
+        try:
+            case.preview = await run.show(case.arguments) if run and run.show else ""
+        except Exception as error:
+            case.preview = f"With these arguments it would fail: {error}"
+
+        def write() -> None:
+            with self._open() as db, db:
+                db.execute("update cases set preview = ? where id = ? and arguments = ?",
+                           (case.preview, case.id, _dump(case.arguments)))  # fmt: skip
+
+        await asyncio.to_thread(write)
+
+    async def _announce(self, case: Case, ask: engine.Ask, run: engine.Run | None) -> None:
+        people = await self._free(case, ask)
+        if run:
+            line = f"  {ask.tool} waits for {case.role}: {', '.join(people) or 'nobody is left'}"
+            data = {"case": case.id, "role": case.role, "people": people, "deadline": case.deadline}
+            run.note("waiting", ask.tool, data, line=line)
+            run.tell("approval", case.role, ask.tool, {"case": case, "people": people})
+        if not people:  # waiting would be pointless, so it goes on to the next role, or ends
+            await asyncio.to_thread(self._move_on, case.id, f"nobody else is {case.role}")
+        elif self.notify:
+            try:
+                made = self.notify(case, people)
+                if inspect.isawaitable(made):
+                    await made
+            except Exception as error:
+                # The case is in the list all the same, so a broken mail server does not stop the run.
+                if run:
+                    run.note("error", "notify", {"error": f"{type(error).__name__}: {error}"})
+
+    async def _free(self, case: Case, ask: engine.Ask) -> list[str]:
+        """The people of the role who have not agreed to this in an earlier step."""
+        ask.requester = case.requester
+        before = set[str]()
+        for g in case.given:
+            if g["what"] == "changed":  # what was agreed before was something else
+                before = {_same(g["by"])}
+            elif g["what"] == "yes" and g["by"]:
+                before.add(_same(g["by"]))
+        return [p for p in await self._who(case.role, ask) if _same(p) not in before]
+
+    # -- the people who decide ---------------------------------------------
+
+    def waiting(self, by: str | None = None) -> list[Case]:
+        """Requests that wait, oldest first. With ``by``, only those that this person can decide."""
+        with self._open() as db:
+            ids = [r[0] for r in db.execute("select id from cases where status = 'waiting' order by created")]
+        found = [c for c in (self._look(i, False) for i in ids) if c.status == "waiting" and self._alive(c)]
+        if by is None:
+            return found
+        from .loop import submit
+
+        return [c for c in found if _same(by) in map(_same, submit(self._free(c, _ask(c))).result())]
+
+    def get(self, id: str) -> Case:
+        """One request, also a finished one. The beginning of the id is enough."""
+        return self._look(self._find(id), False)
+
+    def approve(self, id: str, *, by: str, arguments: dict[str, Any] | None = None) -> Case:
+        """Say yes, or yes with other arguments. ``by`` must be somebody whom your program has recognized."""
+        from .loop import check_outside, submit
+
+        check_outside()
+        return submit(self.adecide(id, by=by, yes=True, arguments=arguments)).result()
+
+    def refuse(self, id: str, *, by: str, reason: str = "") -> Case:
+        """Say no. The agent reads the reason."""
+        from .loop import check_outside, submit
+
+        check_outside()
+        return submit(self.adecide(id, by=by, yes=False, reason=reason)).result()
+
+    async def adecide(
+        self, id: str, *, by: str, yes: bool, reason: str = "", arguments: dict[str, Any] | None = None
+    ) -> Case:
+        """approve() and refuse() for async code."""
+        by = str(by)
+        case = await asyncio.to_thread(self.get, id)
+        self._still_open(case)
+        ask = _ask(case)
+        if _same(by) == _same(case.requester):
+            raise SurefootError(f"{by} asked for this, so somebody else has to decide.")
+        if _same(by) not in map(_same, await self._free(case, ask)):
+            agreed = _same(by) in map(_same, await self._who(case.role, ask))
+            raise SurefootError(
+                f"{by} has agreed already, and this step needs another person."
+                if agreed
+                else f"{by} is not {case.role}, and {case.role} has to decide now."
+            )
+        step: dict[str, Any] = {"role": case.role, "by": by, "what": "yes" if yes else "no", "at": time.time()}
+        needed, new, status = case.needed[1:], case.arguments, "waiting"
+        if yes and arguments is not None and arguments != case.arguments:
+            if not isinstance(arguments, dict):
+                raise SurefootError("The changed arguments must be a dict.")
+            step |= {"what": "changed", "before": case.arguments}
+            # Earlier people agreed to something else, so the rule is asked again. Who changes it, agrees to it.
+            ask.arguments = new = arguments
+            again = await self._roles(ask)
+            if not isinstance(again, list):
+                if again is not True:
+                    raise SurefootError(f"This change is not allowed{f': {again}' if again else '.'}")
+                again = []
+            needed = [r for r in again if r != case.role]
+        if not yes:
+            status = "refused"
+        elif not needed:
+            status = "approved"
+        await asyncio.to_thread(self._decide, case, step, needed, new, status, reason)
+        return await asyncio.to_thread(self._look, case.id, False)
+
+    # -- the file ----------------------------------------------------------
+
+    def _open(self) -> closing[sqlite3.Connection]:
+        file = Path(self.path) if self.path else Path(settings().path) / "approvals.db"
+        return closing(open_database(file, _TABLES))
+
+    def _save(self, c: Case) -> None:
+        values = (c.id, c.run, c.agent, c.tool, _dump(c.arguments), c.preview, c.requester, _dump(c.needed), "[]",
+                  c.status, "", c.created, c.deadline, c.seen, None)  # fmt: skip
+        with self._open() as db, db:
+            db.execute(f"insert into cases values ({','.join('?' * len(values))})", values)  # noqa: S608
+
+    def _find(self, id: str) -> str:
+        if not re.fullmatch(r"[0-9a-f]+", id):
+            raise SurefootError(f"{id!r} is not the id of a request.")
+        with self._open() as db:
+            rows = db.execute("select id from cases where substr(id, 1, ?) = ? limit 2", (len(id), id)).fetchall()
+        if len(rows) != 1:
+            raise SurefootError(f"No single request starts with {id!r}.")
+        return str(rows[0][0])
+
+    def _look(self, id: str, from_run: bool) -> Case:
+        """Read a request. If its time is over, the next role takes over."""
+        with self._open() as db:
+            if from_run:
+                with db:
+                    db.execute("update cases set seen = ? where id = ?", (time.time(), id))
+            case = _read(db, id)
+        if case.status == "waiting" and time.time() >= case.deadline:
+            self._move_on(id, f"{case.role} did not decide in time", case.deadline)
+            return self._look(id, from_run)
+        return case
+
+    def _move_on(self, id: str, why: str, deadline: float | None = None) -> None:
+        with self._open() as db, db:
+            db.execute("begin immediate")
+            case = _read(db, id)
+            if case.status != "waiting" or (deadline is not None and case.deadline != deadline):
+                return  # somebody was faster
+            now = time.time()
+            case.given.append({"role": case.role, "by": "", "what": why, "at": now})
+            tried = {g["role"] for g in case.given if not g["by"]}
+            instead = self.escalate.get(case.role)
+            if instead is None or instead in tried:
+                db.execute("update cases set status = 'expired', reason = ?, given = ?, ended = ? where id = ?",
+                           (why, _dump(case.given), now, id))  # fmt: skip
+                return
+            needed = [instead, *(r for r in case.needed[1:] if r != instead)]
+            db.execute("update cases set needed = ?, given = ?, deadline = ? where id = ?",
+                       (_dump(needed), _dump(case.given), now + self.seconds, id))  # fmt: skip
+
+    def _decide(
+        self, seen: Case, step: dict[str, Any], needed: list[str], arguments: dict[str, Any], status: str, reason: str
+    ) -> None:
+        with self._open() as db, db:
+            db.execute("begin immediate")
+            case = _read(db, seen.id)
+            self._still_open(case)
+            if (case.needed, case.arguments, case.given) != (seen.needed, seen.arguments, seen.given):
+                raise SurefootError("Somebody else has decided a moment ago. Look at the request again.")
+            now = time.time()
+            db.execute(
+                "update cases set needed = ?, arguments = ?, given = ?, status = ?, reason = ?, deadline = ?, "
+                "ended = ?, preview = ? where id = ?",
+                (_dump(needed), _dump(arguments), _dump([*case.given, step]), status, reason, now + self.seconds,
+                 None if status == "waiting" else now, case.preview if arguments == case.arguments else "", seen.id),
+            )  # fmt: skip
+
+    def _cancel(self, id: str) -> None:
+        with self._open() as db, db:
+            db.execute("update cases set status = 'cancelled', reason = 'the run was stopped', ended = ? "
+                       "where id = ? and status = 'waiting'", (time.time(), id))  # fmt: skip
+
+    @staticmethod
+    def _alive(case: Case) -> bool:
+        return time.time() - case.seen < _ALIVE
+
+    def _still_open(self, case: Case) -> None:
+        if case.status != "waiting":
+            raise SurefootError(f"This request is already {case.status}.")
+        if not self._alive(case):
+            raise SurefootError("The run that asked is not there any more, so a decision would change nothing.")
+
+
+def _read(db: sqlite3.Connection, id: str) -> Case:
+    row = db.execute("select * from cases where id = ?", (id,)).fetchone()
+    if row is None:
+        raise SurefootError(f"There is no request {id!r}.")
+    c = Case(*row)
+    c.arguments, c.needed, c.given = json.loads(row[4]), json.loads(row[7]), json.loads(row[8])
+    return c
+
+
+def _ask(case: Case) -> engine.Ask:
+    return engine.Ask(case.tool, case.arguments, case.agent, case.run, True, case.id, case.requester, case.preview,
+                      case.requester)  # fmt: skip
+
+
+def _story(case: Case) -> str:
+    steps = [f"{g['role']}: {g['by'] and g['by'] + ' '}{g['what']}" for g in case.given]
+    return "; ".join(steps) or "no steps"
+
+
+def _same(name: Any) -> str:
+    """Budi and budi are one person."""
+    return str(name).strip().casefold()
+
+
+def _dump(value: Any) -> str:
+    from .schema import plain
+
+    return json.dumps(value, ensure_ascii=False, default=plain)
+
+
+def _seconds(given: float | str) -> float:
+    if isinstance(given, str):
+        with contextlib.suppress(ValueError, KeyError, IndexError):
+            given = float(given[:-1]) * _UNITS[given[-1]]
+    if isinstance(given, bool) or not isinstance(given, int | float) or not 0 < given < 10**9:
+        raise SurefootError(f'deadline takes seconds or a text such as "30m", "4h" or "2d", not {given!r}.')
+    return float(given)
