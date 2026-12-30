@@ -42,3 +42,4 @@ First version.
 - `Wallet` renews tokens with `OAuth(...)`, and `forget` reaches backups that were put back and what others have said.
 - Everything that waits has an async form with the same arguments: `abulk`, `aundo`, `aexport`, `aforget`, and those of `Memory`, `Approval`, `Keys`, `Wallet` and `Limits`. `abulk` also takes an async iterator.
 - Ctrl+C during `bulk` stops the runs, too, and not only the waiting.
+- Verdicts of local models (`Rules`, source checks, reranking, `Auto`) no longer depend on chance.

@@ -159,6 +159,8 @@ class OpenAICompatible(HttpModel):
         super().__init__(name, base_url, key)
         self.provider = provider or self.base_url.split("//")[-1].split("/")[0]
         self.name = f"{provider.lower()}/{name}" if provider else name
+        if provider.lower() == "ollama":  # many others refuse this, or refuse it for some models
+            self.steady = {"temperature": 0, "seed": 1}
         host = self.base_url.split("//")[-1].split("/")[0]
         self._wants_thoughts = host.endswith(("deepseek.com", "moonshot.ai", "moonshot.cn"))
         # How to ask for JSON: these servers know no schemas. Others are found out with the first request.

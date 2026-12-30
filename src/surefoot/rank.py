@@ -342,8 +342,13 @@ class _ModelReranker(Reranker):
         return [(i, None) for i in dict.fromkeys(best) if 0 <= i < len(texts)]
 
 
+_VERDICTS = {"guard", "check", "rerank", "choose"}  # these should not depend on luck
+
+
 async def ask_model(model: Model, request: Request, kind: str) -> str:
     """One question to a model beside the conversation. It counts for the run. A busy model is asked twice more."""
+    if kind in _VERDICTS:
+        request = replace(request, options={**model.steady, **request.options})
     mask = run.masking if (run := engine.current.get()) else None
     if mask:
         if mask.files is False and any(m.get("files") for m in request.messages):

@@ -98,7 +98,9 @@ async def main(model: str) -> bool:
     print("other rules")
     good = await measure(model, OTHERS, False)
     print("other rules, with one example of each kind")
-    return good >= 0.8 and await measure(model, OTHERS, True) >= 0.8
+    better = await measure(model, OTHERS, True)
+    print("the same again, which has to give the same")
+    return good >= 0.8 and better >= 0.8 and await measure(model, OTHERS, True) == better
 
 
 sys.exit(not asyncio.run(main(sys.argv[1])))
