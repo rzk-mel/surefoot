@@ -157,8 +157,9 @@ Agent("You help customers.", mask=Mask(names=lambda: [c.name for c in customers(
 - `names=` hides what you know: people, streets, companies. Small letters, the last name first and one part of a name are
   found, too. A single word counts only with a capital letter.
 - `find=` looks for names and addresses that are on no list, on this computer: your own function, or
-  `find="gliner/urchade/gliner_multi_pii-v1"` (`pip install gliner sentencepiece tiktoken protobuf`, and about 1 GB is downloaded once). It misses some, so
-  give the names that must never leave with `names=`.
+  `find="gliner/urchade/gliner_multi_pii-v1"` (`pip install gliner sentencepiece tiktoken protobuf`, and about 1 GB is downloaded once). In our test with
+  made-up texts it hid 92 of 100 names and addresses (names with two or more words 98, names with one word 62), and changed 4
+  of 25 texts that had none. So give the names that must never leave with `names=`.
 - Pictures and PDFs are read on this computer, and the model gets only their words, with the private ones hidden. PDFs with
   text need `pypdf`; pictures and scans need `pip install rapidocr onnxruntime`. A digit that was read wrongly can keep a
   number from being recognized, so there every number of 12 or more digits is hidden. `Mask(files=True)` sends files as they are, `Mask(files=False)` refuses them.
@@ -194,7 +195,8 @@ agent = Agent(
 - `Guard(function, on="question", say="...")`; the function can also ask for `user`, `question` and `instructions` by name.
 - `Links` stops links and pictures of other sites, because a picture in an answer can carry data away. `Leaks` stops API keys
   and copies of the instructions. `Rules` asks a model, which can be wrong, so use a function where one is enough.
-- With `ollama/...` the same text gets the same verdict again on the same computer. Other providers can judge a borderline text differently each time.
+- A borderline text can be judged differently the next time. With `ollama/...` that is rare (at most 1 of 30 texts in our test),
+  because surefoot asks it for the most likely answer only.
 - Examples make `Rules` better, above all with small models: `Rules("...", model=m, fine=["Please ask a doctor."],
   wrong=["Take two pills."])`. With a list of models, more than half have to say that a rule is broken.
 
@@ -299,7 +301,13 @@ MCP("https://crm.example.com/mcp", as_user=wallet.of("crm", renew=renew))
 - The log keeps its lines, so that it stays complete, but nobody can find out any more whose they were.
 - Databases with their own `path=` are named: `surefoot forget ani --also notes.db`.
 - What others have said about the user stays, and the command says how much that is. `--mentions "Ani Wijaya" ani@example.com`
-  takes these texts out of it. Actions that can still be undone, and files, are left as they are.
+  takes these texts out of it. Actions that can still be undone are left as they are.
+- With `--in-files`, this computer also reads the pictures, PDFs and other files in the runs of others
+  (`pip install "surefoot[mask]"`, about a second for each picture). It shows which ones have the texts in them, and deletes
+  those copies as a whole. It names files that it cannot read, such as sound or a PDF with a password: look at them yourself.
+  A picture reader misses handwriting, blurred and very small print. From your code: `find_in_files("ani", texts)`, and
+  `forget("ani", mentions=texts, in_files=True)`.
+- Documents of `Knowledge` that have the texts in them are named, too (`find_documents(texts)`). Change them yourself.
 - After you have put back a backup: `surefoot forget --again` deletes everybody again who was forgotten before, and keeps what
   is newer. `surefoot secret --seal` does it by itself. For that, a fingerprint of the name is kept outside of `.surefoot`,
   next to the versions (`SUREFOOT_MARKS`).
@@ -530,7 +538,7 @@ async def more(rows):  # rows is a list, or an async iterator such as from a dat
 | `Wallet` | `aput`, `aget`, `aservices`, `adelete` |
 | `Limits` | `ausage` |
 | `surefoot` | `aexport`, `aforget` |
-| `surefoot.persons` | `asent_to`, `afind_mentions`, `aforget_again` |
+| `surefoot.persons` | `asent_to`, `afind_mentions`, `afind_in_files`, `afind_documents`, `aforget_again` |
 
 Cancelling `arun` or `abulk` stops the work. What `abulk` has finished stays in the `save` file.
 Everything else that reads files, such as `result.actions`, takes a moment only: `await asyncio.to_thread(...)` if it matters.

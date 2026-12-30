@@ -376,7 +376,11 @@ def test_a_model_as_finder(monkeypatch):
             return Fake()
 
         def predict_entities(self, text, labels, threshold):
-            return [{"label": "person", "text": n} for n in ("Siti Rahma", "Joko") if n in text]
+            return [
+                {"label": "person", "text": n, "start": text.index(n), "end": text.index(n) + len(n)}
+                for n in ("Siti Rahma", "Joko")
+                if n in text
+            ]
 
     monkeypatch.setitem(sys.modules, "gliner", SimpleNamespace(GLiNER=Fake))
     reading._gliner.cache_clear()
@@ -529,3 +533,60 @@ def test_many_programs_make_one_key(tmp_path):
     runs = [subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, text=True) for _ in range(8)]
     assert len({r.communicate()[0] for r in runs}) == 1
     assert [f.name for f in (tmp_path / ".surefoot").glob("mask*")] == ["mask.key"]
+
+
+def test_what_a_finder_saw_is_hidden_as_it_was_written():
+    seen = {
+        "gan ini dari sutrisno, yang kemarin": ["sutrisno"],
+        "kirim ke Blk 412 Ang Mo Kio Avenue 3 #08-115 ya": [("ADDRESS", "Blk 412 Ang Mo Kio Avenue 3 #08-115")],
+        "rumah di Dusun Karang RT 03/RW 05 itu": [("ADDRESS", "Dusun Karang RT 03/RW 05")],
+    }
+    for text, found in seen.items():
+        model = Scripted("ok")
+        Agent(model=model, mask=Mask(find=lambda t, found=found: found)).run(text)
+        for item in found:
+            words = item if isinstance(item, str) else item[1]
+            assert words not in sent(model)
+            assert words.split()[-1] not in sent(model)
+    # a name with a large letter does not hide the same word in small ones
+    model = Scripted("ok")
+    Agent(model=model, mask=Mask(find=lambda t: ["Bunga"])).run("Bunga asks about bunga bank")
+    assert "bunga bank" in sent(model)
+
+
+@pytest.mark.parametrize(
+    ("text", "found"),
+    [
+        ("Kirim ke Jl. Melati Raya No. 5, Bandung", "Jl. Melati Raya No. 5"),
+        ("alamat jl. imam bonjol gg. 4 ya", "jl. imam bonjol gg. 4"),
+        ("di Perumahan Griya Asri Blok C3 No. 14.", "Perumahan Griya Asri Blok C3 No. 14"),
+        ("di Dusun Karanganyar RT 03/RW 05, dekat", "Dusun Karanganyar RT 03/RW 05"),
+        ("ke gang mawar no 3 ya", "gang mawar no 3"),
+        ("I live at 14 Maple Street, Leeds", "14 Maple Street"),
+        ("to 1600 Elm Road, Apt 4B please", "1600 Elm Road, Apt 4B"),
+        ("Tinggal jalan kaki 10 menit", ""),
+        ("Jalan tol baru dibuka", ""),
+        ("There are 3 cars on the road", ""),
+    ],
+)
+def test_streets_need_no_model(text, found, monkeypatch):
+    from surefoot import reading
+
+    class Nothing:
+        def predict_entities(self, *_, **__):
+            return []
+
+    monkeypatch.setattr(reading, "_gliner", lambda name: Nothing())
+    assert [t for _, t in reading.finder("gliner/x")(text)] == ([found] if found else [])
+
+
+@pytest.mark.parametrize(
+    ("found", "name"),
+    [("Pak Joko", "Joko"), ("our manager", ""), ("Laptop saya", ""), ("Bapak dan ibu", ""),
+     ("dr. Ani Wijaya", "Ani Wijaya"),
+     ("Dan Brown", "Dan Brown"), ("Goh Shu Min", "Goh Shu Min"), ("Mr Gan", "Gan"), ("Dokter", "")],
+)  # fmt: skip
+def test_titles_are_no_names(found, name):
+    from surefoot.reading import _only_name
+
+    assert _only_name(found) == name

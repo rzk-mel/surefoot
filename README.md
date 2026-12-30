@@ -232,7 +232,7 @@ none of these.
   never zero. Set a price yourself under `[prices."model-name"]` in `surefoot.toml`.
 - The same goes for images, video, sound and searches: `surefoot prices` shows what is known, checked on the same day.
 - Your own tools run in your process with your rights. Only code that the model writes for `Sandbox` is locked away.
-- `Mask(find=...)` finds names of people that are on no list, but not all of them. Names in `Mask(names=...)` are found, unless they are misspelled.
+- `Mask(find=...)` finds names and addresses that are on no list, but not all: 92 of 100 in our test, and fewer if a name has only one word. Names in `Mask(names=...)` are found, unless they are misspelled.
 - `CompanyLogin` is checked with a real login at Google and at GitHub, and with the real keys of Microsoft. To try your own
   account: `scripts/company_login.py`.
 - No sound yet. Making pictures was tested with recorded answers of Gemini and OpenAI, and with an imitation of FLUX.

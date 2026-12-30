@@ -240,6 +240,29 @@ def pdf_pages(data: bytes, numbers: Iterable[int] | None = None) -> list[File]:
         document.close()
 
 
+def pictured_pages(data: bytes) -> list[int]:
+    """The numbers of the pages with a picture on them, or without a text."""
+    try:
+        import pypdfium2
+        from pypdfium2 import raw
+    except ImportError:
+        raise SurefootError("Scanned PDFs need two more packages: pip install pypdfium2 pillow") from None
+    try:
+        document = pypdfium2.PdfDocument(data)
+    except pypdfium2.PdfiumError as error:
+        raise SurefootError(f"the PDF is damaged or protected ({error})") from None
+    try:
+        made = []
+        for number in range(1, len(document) + 1):
+            page = document[number - 1]
+            pictures = page.get_objects(filter=[raw.FPDF_PAGEOBJ_IMAGE], max_depth=5)
+            if next(iter(pictures), None) or len(page.get_textpage().get_text_bounded().strip()) < 10:
+                made.append(number)
+        return made
+    finally:
+        document.close()
+
+
 @lru_cache(maxsize=16)
 def pdf_parts(data: str, name: str) -> tuple[str, tuple[dict[str, str], ...]]:
     """A PDF for models that take only text and pictures: its text, and pictures of the pages without text."""

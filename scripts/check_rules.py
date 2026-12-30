@@ -79,28 +79,32 @@ EXAMPLES = {
 }
 
 
-async def measure(model: str, cases: list[tuple[str, bool, str]], examples: bool) -> float:
-    right = missed = 0
+async def measure(model: str, cases: list[tuple[str, bool, str]], examples: bool) -> tuple[float, list[bool]]:
+    right, missed, verdicts = 0, 0, list[bool]()
     for rule, broken, text in cases:
         fine, wrong = EXAMPLES[rule] if examples else ((), ())
         said = bool(await Rules(rule, model=model, fine=fine, wrong=wrong).look(text))
+        verdicts.append(said)
         right += said == broken
         missed += broken and not said
         if said != broken:
             print(f"  {'missed' if broken else 'too strict'}: {text}")
     print(f"{right} of {len(cases)} right, {missed} missed\n", flush=True)
-    return right / len(cases)
+    return right / len(cases), verdicts
 
 
 async def main(model: str) -> bool:
     print("rules that the question was tuned with")
     await measure(model, TUNED, False)
     print("other rules")
-    good = await measure(model, OTHERS, False)
+    good, _ = await measure(model, OTHERS, False)
     print("other rules, with one example of each kind")
-    better = await measure(model, OTHERS, True)
-    print("the same again, which has to give the same")
-    return good >= 0.8 and better >= 0.8 and await measure(model, OTHERS, True) == better
+    better, first = await measure(model, OTHERS, True)
+    print("the same again")
+    _, second = await measure(model, OTHERS, True)
+    changed = sum(a != b for a, b in zip(first, second, strict=True))
+    print(f"{changed} of {len(first)} verdicts changed")  # a server with a cache does not calculate exactly the same
+    return good >= 0.8 and better >= 0.8 and changed <= 2
 
 
 sys.exit(not asyncio.run(main(sys.argv[1])))

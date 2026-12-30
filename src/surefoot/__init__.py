@@ -41,6 +41,8 @@ if TYPE_CHECKING:
     from .persons import aexport as aexport
     from .persons import aforget as aforget
     from .persons import export as export
+    from .persons import find_documents as find_documents
+    from .persons import find_in_files as find_in_files
     from .persons import find_mentions as find_mentions
     from .persons import forget as forget
     from .persons import forget_again as forget_again
@@ -79,6 +81,8 @@ _HOME = {
     "aforget": "persons",
     "export": "persons",
     "find_mentions": "persons",
+    "find_documents": "persons",
+    "find_in_files": "persons",
     "forget": "persons",
     "forget_again": "persons",
     "sent_to": "persons",
