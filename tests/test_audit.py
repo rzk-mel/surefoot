@@ -6,7 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
-from surefoot import Agent, Approval, Keys, Limits, Memory, SurefootError, audit, guard, switch, tool
+from surefoot import Agent, Approval, Keys, Limits, Memory, SurefootError, audit, database, guard, switch, tool
 from surefoot.actions import list_actions
 from surefoot.audit import Tampered
 from surefoot.cli import main
@@ -100,11 +100,13 @@ def test_an_older_copy_of_the_whole_folder_is_noticed(secret, project):
     shutil.copytree(".surefoot", "copy")
     keys.revoke("budi")
     memory.forget_all("ani")
+    database.let_go()
     shutil.rmtree(".surefoot")
     shutil.copytree("copy", ".surefoot")
     for work in (lambda: keys.verify(mine), lambda: memory.notes("ani"), audit.check):
         with pytest.raises(Tampered, match=r"older copy|taken away"):
             work()
+    database.let_go()
     shutil.rmtree(".surefoot")
     for work in (lambda: keys.verify(mine), lambda: memory.notes("ani"), audit.check):
         with pytest.raises(Tampered, match=r"deleted|taken away"):
@@ -143,6 +145,7 @@ def test_nobody_can_reset_the_limits_or_the_stop(secret, project):
     sql("limits.db", "delete from used")
     with pytest.raises(Tampered):
         agent.run("x", user="ani")
+    database.let_go()
     (project / ".surefoot" / "limits.db").unlink()
     with pytest.raises(Tampered, match="deleted"):
         agent.run("x", user="ani")
@@ -153,6 +156,7 @@ def test_nobody_can_reset_the_limits_or_the_stop(secret, project):
         file.unlink()
     with pytest.raises(Stopped, match="broken"):
         free.run("x")
+    database.let_go()
     (project / ".surefoot" / "stop.db").unlink()
     switch._seen = (0, "", [])
     with pytest.raises(Stopped, match="deleted"):

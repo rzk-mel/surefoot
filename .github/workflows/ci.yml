@@ -70,8 +70,8 @@ jobs:
           printf '%s\n' '[databases]' \
             'postgres = host=127.0.0.1 port=5432 user=postgres password=only-for-this-test' '[pgbouncer]' \
             'listen_addr = 127.0.0.1' 'listen_port = 6433' 'auth_type = any' 'pool_mode = transaction' \
-            'default_pool_size = 20' 'unix_socket_dir =' > bouncer.ini
-          pgbouncer -d bouncer.ini
+            'default_pool_size = 20' 'unix_socket_dir =' 'logfile = bouncer.log' 'pidfile = bouncer.pid' > bouncer.ini
+          pgbouncer -d bouncer.ini && sleep 1 && cat bouncer.log
           pytest tests/test_postgres.py tests/test_journal.py tests/test_limits.py tests/test_approvals.py
         env:
           TEST_POSTGRES: postgresql://postgres@127.0.0.1:6433/postgres
