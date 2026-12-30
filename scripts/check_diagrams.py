@@ -161,7 +161,7 @@ async def measure(name: str, charts: dict[str, Any]) -> bool:
         if len(hits) < len(real) or extra:
             print("    " + "\n    ".join(line for line in text.splitlines() if "->" in line))
     print(f"{right} of {total} arrows, {labels} of {written} words on them, {wrong} that are not there\n", flush=True)
-    return right >= 0.7 * total and wrong <= 0.2 * total
+    return right >= 0.9 * total and wrong <= 0.1 * total
 
 
 async def main(name: str) -> bool:

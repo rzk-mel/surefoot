@@ -453,15 +453,30 @@ result.files[0].save("tea.png")
 ```
 
 - `files=` works in `run`, `arun`, `stream`, `astream` and in chats, and takes paths, bytes and `File` objects: PNG, JPEG,
-  GIF, WebP and PDF. Other documents that `Knowledge` reads become text. In the terminal: `surefoot run app.py "..." --file a.jpg`.
+  GIF, WebP and PDF. Other documents that `Knowledge` reads become text, and bring their pictures (see below). In the
+  terminal: `surefoot run app.py "..." --file a.jpg`.
 - The model must be able to see. `pip install pillow` makes large photos smaller, which is cheaper. HEIC photos of iPhones
-  need `pillow-heif`. Servers that know no PDF get its text, and pictures of scanned pages with `pypdfium2`.
+  need `pillow-heif`. Claude, OpenAI and OpenRouter get a PDF as it is. All others, also Gemini, get its text, and pictures
+  of the pages that are scanned or show a picture or a diagram, with `pypdfium2`.
 - `image_tool(model)`: `gemini-3.1-flash-image`, `gpt-image-2.6-flare`, `flux-2-pro` (key in `BFL_API_KEY`), a function
   that gets a description and returns bytes, or a list with spares. `limit=` counts all pictures of a run. More:
   `folder="images"`, `size="2K"`, `quality="high"` (OpenAI), `look=True` shows the result to the agent, `ask=True`.
 - The agent can change a picture that the user gave or that it made before, by its name.
-- `Knowledge("docs/", read_images="gemini-3.5-flash-lite")` also finds pictures and scanned PDFs. The model reads each
-  page once, and that costs tokens.
+- `Knowledge("docs/", read_images="gemini-3.5-flash-lite")` also finds pictures, scanned PDFs, and pictures inside of
+  documents. The model reads each picture once, and that costs tokens. Without `read_images` it warns that nobody has looked.
+
+### Pictures, flowcharts and charts in documents
+
+- Pictures in Word, PowerPoint, Excel and PDF files go to the model with their place: the text has `[picture 2]` where it
+  stands. At most 50 of a file. Very small ones, such as icons, are left out.
+- Flowcharts drawn with shapes and arrows, SmartArt and charts in Word, PowerPoint and Excel are read out of the file, so no
+  model has to look: `Boss agrees? -> [yes] HR writes it down`. Arrows that lie loosely beside a shape are matched by their
+  place. If that is not possible, the text says so.
+- Flowcharts that are pictures are read by the model. `python scripts/check_diagrams.py MODEL` measures how well: of 22
+  arrows in clean drawings, `ollama/qwen3-vl:4b-instruct` read 22, `ollama/gemma3:4b` 21 and `ollama/qwen2.5vl:3b` 8. Where
+  arrows cross, all three also saw arrows that are not there, so have a person check what matters.
+- A model that cannot see gets the text alone, with a warning. EMF and WMF pictures, as from Visio, cannot be read: save the
+  document as PDF.
 
 ### Costs that are not tokens
 

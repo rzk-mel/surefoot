@@ -45,3 +45,5 @@ First version.
 - Verdicts of local models (`Rules`, source checks, reranking, `Auto`) depend much less on chance.
 - `surefoot forget NAME --mentions TEXT --in-files` reads pictures, PDFs and other files in the runs of others, and deletes those that show the text. Documents of `Knowledge` with the text are named.
 - `Mask(find="gliner/...")` hides single names in small letters and addresses with # or /, finds streets by their form, and leaves titles and jobs such as "Pak" or "our manager" alone.
+- Pictures inside of Word, PowerPoint, Excel and PDF files are no longer lost: the model gets them with their place, and `Knowledge(read_images=...)` writes down what they show. Flowcharts drawn with shapes, SmartArt and charts are read out of the file without a model.
+- Models that cannot see get the text of a document and a warning. Before, Ollama left pictures out without a word.

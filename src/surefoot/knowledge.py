@@ -58,8 +58,9 @@ _WRITE_DOWN = (
     "- boxes: if it is a flowchart, a process or another diagram with arrows, the words in every box. A question in a "
     "diamond is a box, too. Otherwise an empty list.\n"
     "- arrows: one entry for every arrow, from the first step to the last. Follow each one from its beginning to its "
-    "head. from and to are always words out of boxes. label is only what is written beside the line, such as yes or no, "
-    "and empty if there is nothing. A question has one entry for each answer. Leave out an arrow that you cannot follow.\n"
+    "head. from and to are always words out of boxes. label is only what is written beside the line, such as yes or "
+    "no, and empty if there is nothing. A question has one entry for each answer. Leave out an arrow that you cannot "
+    "follow.\n"
     "- shows: one to three sentences about what the picture shows."
 )
 _ON_A_PAGE = (
@@ -510,17 +511,26 @@ _NOT_READ = "in it were not read"
 
 async def describe(model: Model, picture: dict[str, Any], ask: str = _WRITE_DOWN) -> str:
     """What a picture shows, as text. Arrows of a diagram get a line each: ``question -> [answer] next step``."""
-    request = Request(ask, [{"role": "user", "text": "The picture:", "files": [picture]}], schema=_SEEN)
-    said = (await ask_model(model, request, "read_image")).strip()
-    if said.startswith("```"):
-        said = said.partition("\n")[2].rpartition("```")[0]
-    try:
-        seen = json.loads(said)
-        lines = [_flat(a["from"], a["label"], a["to"]) for a in seen["arrows"]]
-        parts = [str(seen["text"]).strip(), "\n".join(dict.fromkeys(filter(None, lines))), str(seen["shows"]).strip()]
-    except (ValueError, KeyError, TypeError):
-        return said  # some models answer in their own words, and that is of use as well
-    return "\n\n".join(p for p in parts if p)
+    # A small model on this computer can begin to repeat itself without an end. Then it is asked again, less strictly.
+    tries: list[dict[str, Any]] = [{"max_tokens": 6000}, {"max_tokens": 6000, "temperature": 0.5}]
+    for options in tries if model.steady else [{}]:
+        message = {"role": "user", "text": "The picture:", "files": [picture]}
+        said = (await ask_model(model, Request(ask, [message], schema=_SEEN, options=options), "read_image")).strip()
+        if said.startswith("```"):
+            said = said.partition("\n")[2].rpartition("```")[0].strip()
+        try:
+            seen = json.loads(said)
+            lines = [_flat(a["from"], a["label"], a["to"]) for a in seen["arrows"]]
+            parts = [
+                str(seen["text"]).strip(),
+                "\n".join(dict.fromkeys(filter(None, lines))),
+                str(seen["shows"]).strip(),
+            ]
+            return "\n\n".join(p for p in parts if p)
+        except (ValueError, KeyError, TypeError):
+            if not said.startswith("{"):
+                return said  # some models answer in their own words, and that is of use as well
+    raise ModelError(f"{model.name} did not finish its description of {picture['name']}.")
 
 
 def _flat(start: str, label: str, end: str) -> str:

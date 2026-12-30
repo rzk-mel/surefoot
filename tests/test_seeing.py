@@ -287,3 +287,20 @@ def test_a_name_in_a_picture_of_a_document_is_found(tmp_path, project):
 
     Agent(model=Scripted(call("fetch"), "ok"), tools=[fetch], name="a").run("go", user="budi")
     assert [f.names for f in find_in_files("x", ["Zoraya Putri"]).found] == [["a.docx"]]
+
+
+def test_a_description_without_an_end_is_not_kept():
+    from surefoot.files import pack
+    from surefoot.knowledge import describe
+
+    good = json.dumps(
+        {"text": "Tea", "boxes": [], "arrows": [{"from": "a", "label": "", "to": "b"}] * 2, "shows": "A cup."}
+    )
+    model = Scripted('{"text": "a a a a', f"```json\n{good}\n```", '{"text": "a', '{"text": "a', "just words")
+    model.steady = {"temperature": 0}
+    file = pack(File(png(), "a.png"))
+    assert asyncio.run(describe(model, file)) == "Tea\n\na -> b\n\nA cup."
+    assert [r.options["temperature"] for r in model.requests] == [0, 0.5]
+    with pytest.raises(ModelError, match=r"did not finish.*a\.png"):
+        asyncio.run(describe(model, file))
+    assert asyncio.run(describe(model, file)) == "just words"

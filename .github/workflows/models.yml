@@ -2,7 +2,7 @@ name: Models
 # Checks against real models and real recorded answers. Needs no keys and costs nothing.
 on:
   pull_request:
-    paths: ["src/surefoot/models/**", "src/surefoot/engine.py", "src/surefoot/rank.py", "src/surefoot/knowledge.py", "src/surefoot/files.py", "src/surefoot/images.py", "src/surefoot/memory.py", "src/surefoot/auto.py", "src/surefoot/sources.py", "src/surefoot/mask.py", "src/surefoot/reading.py", "src/surefoot/limits.py", "src/surefoot/guards.py", "scripts/check_rules.py", "src/surefoot/origins.py", "scripts/**", ".github/workflows/models.yml"]
+    paths: ["src/surefoot/models/**", "src/surefoot/engine.py", "src/surefoot/rank.py", "src/surefoot/knowledge.py", "src/surefoot/files.py", "src/surefoot/seeing.py", "src/surefoot/images.py", "src/surefoot/memory.py", "src/surefoot/auto.py", "src/surefoot/sources.py", "src/surefoot/mask.py", "src/surefoot/reading.py", "src/surefoot/limits.py", "src/surefoot/guards.py", "scripts/check_rules.py", "src/surefoot/origins.py", "scripts/**", ".github/workflows/models.yml"]
   schedule:
     - cron: "41 5 * * 2"
   workflow_dispatch:
@@ -46,7 +46,7 @@ jobs:
         # Qwen thinks for a long time on a machine without a graphics card, so it does not hold up pull requests.
         model: ${{ fromJSON(github.event_name == 'pull_request' && '["granite4:3b"]' || '["granite4:3b", "qwen3:4b"]') }}
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     env:
       OLLAMA_CONTEXT_LENGTH: "8192"
     steps:
@@ -61,6 +61,8 @@ jobs:
           sudo systemctl stop ollama || true
           nohup ollama serve > "$RUNNER_TEMP/ollama.log" 2>&1 &
           timeout 60 sh -c 'until ollama list > /dev/null 2>&1; do sleep 1; done'
-      - run: ollama pull ${{ matrix.model }} && ollama pull embeddinggemma && ollama pull granite3.2-vision:2b
-      - run: python scripts/live_check.py ollama/${{ matrix.model }} --embed ollama/embeddinggemma --look ollama/granite3.2-vision:2b
+      - run: ollama pull ${{ matrix.model }} && ollama pull embeddinggemma && ollama pull qwen3-vl:4b-instruct
+      - run: python scripts/live_check.py ollama/${{ matrix.model }} --embed ollama/embeddinggemma --look ollama/qwen3-vl:4b-instruct
       - run: python scripts/check_rules.py ollama/${{ matrix.model }}
+      - run: python -m pip install pillow && python scripts/check_diagrams.py ollama/qwen3-vl:4b-instruct
+        if: matrix.model == 'granite4:3b'
