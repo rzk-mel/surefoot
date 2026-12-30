@@ -51,6 +51,7 @@ _LIFE = 30 * 86_400  # seconds after which an unfinished run is deleted
 T = TypeVar("T")
 
 place: ContextVar[str] = ContextVar("place", default="")  # which call or step the code that runs now belongs to
+busy: ContextVar[bool] = ContextVar("busy", default=False)  # own code runs that must not be left in the middle
 job: ContextVar[str] = ContextVar("job", default="")  # the place in a save file of bulk() that a run is for
 deciding: ContextVar[Any] = ContextVar("deciding", default=None)  # who answers in doubt
 
@@ -65,6 +66,14 @@ class NotKept(SurefootError):
 
 class Paused(SurefootError):
     """The run was put down by ``pause_all()``. ``resume_all()`` goes on with it."""
+
+
+class Held(Paused):
+    """A job waits for a person. It makes room for others, and goes on when somebody has decided."""
+
+    def __init__(self, text: str, cases: list[list[str]]) -> None:
+        super().__init__(text)
+        self.cases = cases  # of each request: its id, the path of its store, and how it stood
 
 
 @dataclass(slots=True)

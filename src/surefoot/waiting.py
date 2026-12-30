@@ -26,7 +26,7 @@ from typing import TYPE_CHECKING, Any
 from . import audit, journal
 from .errors import SurefootError
 from .guard import forget_old_marks, guarded
-from .journal import Done, InDoubt, Paused, Taken, _exists, _me, _pack_user, _unpack_user, dumps, loads, revive
+from .journal import Done, Held, InDoubt, Paused, Taken, _exists, _me, _pack_user, _unpack_user, dumps, loads, revive
 from .loop import check_outside, in_thread, wait_for
 from .record import new_id
 from .settings import settings
@@ -51,11 +51,12 @@ create table if not exists schedules (id text primary key, last real);
 _NAMES = ("id", "kind", "name", "user", "given", "once", "first", "due", "made", "status", "tries", "most", "owner",
           "seen", "begun", "ended", "result", "error", "wish", "lock")  # fmt: skip
 _EVERY = f"select {', '.join(_NAMES)} from jobs"  # noqa: S608  only the names above
-_OPEN = ("waiting", "running", "doubt")
+_OPEN = ("waiting", "running", "approval", "doubt")
 BEAT = 2.0  # seconds between two signs of life
 _QUIET = 3 * BEAT  # so long without one is enough if the worker is known to be gone
 _LEASE = 30.0  # and so long if nobody can look
 _AGAIN = (10.0, 60.0, 300.0, 1800.0)  # seconds before the second, third, ... try
+_WAITS = "waits:"  # and then the requests for which a job waits
 _HELD = 30.0  # seconds before a look whether an emergency stop is over
 
 
@@ -71,7 +72,7 @@ class Job:
     kind: str
     user: Any
     input: Any
-    status: str  # waiting, running, done, failed, doubt or cancelled
+    status: str  # waiting, running, approval, done, failed, doubt or cancelled
     due: float
     made: float
     tries: int = 0
@@ -283,7 +284,7 @@ def of_user(who: str) -> list[dict[str, Any]]:
 
 
 def listed(status: str = "", name: str = "", limit: int = 100) -> list[Job]:
-    """The newest jobs first. ``status`` is waiting, running, done, failed, doubt or cancelled."""
+    """The newest jobs first. ``status`` is waiting, running, approval, done, failed, doubt or cancelled."""
     if not _there():
         return []
     with guarded(_file(), TABLES) as db:
@@ -417,7 +418,7 @@ class Schedule:
     def _busy(self) -> bool:
         """Whether the job of the last time is not over yet."""
         with guarded(_file(), TABLES) as db:
-            query = """select 1 from jobs where name = ? and kind = ? and status in ('waiting', 'running')
+            query = """select 1 from jobs where name = ? and kind = ? and status in ('waiting', 'running', 'approval')
                        and substr(once, 1, ?) = ? limit 1"""
             start = f"every:{self.name}:"
             return db.execute(query, (self.what.name, self.what._what, len(start), start)).fetchone() is not None
@@ -541,6 +542,30 @@ class Worker:
             with contextlib.suppress(SurefootError):
                 self._sure(id, free)
 
+    def _decided(self) -> None:
+        """Go on with jobs for which a person has decided, or has not in time."""
+        from .approvals import standing
+
+        mine, names = self._where()
+        with guarded(_file(), TABLES) as db:
+            query = f"select id, wish from jobs where status = 'approval' and {mine} order by id"  # noqa: S608
+            rows = db.execute(query, names).fetchall()
+
+        def go(row: dict[str, Any]) -> bool:
+            if row["status"] != "approval":
+                return False
+            row |= {"status": "waiting", "due": time.time(), "wish": "", "error": ""}
+            return True
+
+        open_ = dict[str, dict[str, str]]()  # by store, because all jobs together need only one look
+        for id, wish in rows:
+            cases = json.loads(wish[len(_WAITS) :])
+            for path in {c[1] for c in cases} - open_.keys():
+                open_[path] = standing(path)
+            if any(open_[path].get(case) != stood for case, path, stood in cases):
+                with contextlib.suppress(SurefootError):
+                    self._sure(id, go)
+
     # -- doing it ----------------------------------------------------------
 
     async def _do(self, row: dict[str, Any]) -> None:
@@ -548,6 +573,13 @@ class Worker:
         end: dict[str, Any]
         try:
             end = await self._run(app, label, row)
+        except Held as error:
+            end = {
+                "status": "approval",
+                "tries": row["tries"] - 1,
+                "error": str(error),
+                "wish": _WAITS + dumps(error.cases),
+            }
         except Paused:
             end = {"status": "waiting", "tries": row["tries"] - 1, "due": time.time()}
         except Stopped as error:
@@ -585,7 +617,7 @@ class Worker:
 
     def _answer(self, row: dict[str, Any]) -> Any:
         """What somebody has said about a doubt, or who can say it."""
-        if not row["wish"] or row["wish"] == "stop":
+        if not row["wish"] or row["wish"] == "stop" or row["wish"].startswith(_WAITS):
             return self.doubt
         answer = loads(_opened(row["lock"], row["wish"]))
         return Done(answer["done"]) if isinstance(answer, dict) else answer
@@ -597,8 +629,8 @@ class Worker:
             nonlocal kept
             if now["status"] != "running" or now["owner"] != self.owner:
                 return False  # taken over, or deleted: whoever has it now says how it ends
-            if now["wish"] == "stop" and end["status"] in ("waiting", "failed", "doubt"):
-                end.update(status="cancelled", ended=time.time())
+            if now["wish"] == "stop" and end["status"] in ("waiting", "approval", "failed", "doubt"):
+                end.update(status="cancelled", ended=time.time(), wish="")
             closed = {n: _closed(now["lock"], end[n]) for n in ("result", "error") if end.get(n)}
             now |= {"owner": "", "wish": "", **end, **closed}
             kept = True
@@ -671,6 +703,7 @@ class Worker:
             return False
         try:
             await asyncio.to_thread(self._take_over)
+            await asyncio.to_thread(self._decided)
             room = self.parallel - len(self.at_work)
             rows = await asyncio.to_thread(self._next, room) if room > 0 else []
         except (OSError, sqlite3.Error) as error:
@@ -779,7 +812,7 @@ async def awork(*apps: Runnable, parallel: int = 20, look: float = 1.0, once: bo
     You can start as many as you like, on as many servers as you like.
 
     Args:
-        parallel: How many jobs at the same time. One that waits for an approval counts, too.
+        parallel: How many jobs at the same time. One that waits for an approval makes room for others.
         look: Seconds between two looks into the queue.
         once: End when nothing is left that can be done now. For services with a clock of their own.
         doubt: What to do if a worker has died in the middle of something, as for ``resume()``. Without it, such a job

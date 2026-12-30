@@ -102,7 +102,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     worker.add_argument("--once", action="store_true", help="end when nothing is left that can be done now")
     line = sub.add_parser("jobs", help="see what waits, what was done, and what needs you")
     line.add_argument("id", nargs="?", default="", help="show one with its result; the beginning is enough")
-    line.add_argument("--status", default="", help="waiting, running, done, failed, doubt or cancelled")
+    line.add_argument("--status", default="", help="waiting, running, approval, done, failed, doubt or cancelled")
     line.add_argument("--limit", type=int, default=30)
     line.add_argument("--cancel", metavar="ID", help="do not do it, or stop it")
     line.add_argument("--again", metavar="ID", help="try a failed one again, or repeat what was interrupted")

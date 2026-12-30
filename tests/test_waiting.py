@@ -22,6 +22,7 @@ from surefoot import (
     Flow,
     Limits,
     SurefootError,
+    approvals,
     audit,
     awork,
     export,
@@ -469,7 +470,7 @@ def test_an_emergency_stop_holds_jobs(project, monkeypatch):
     assert job.tries == 1
 
 
-# -- schedules -------------------------------------------------------------
+# -- jobs that wait for people ---------------------------------------------
 
 
 @pytest.fixture
@@ -478,6 +479,146 @@ def clock(monkeypatch):
     now = [1_800_000_000.0]
     monkeypatch.setattr(waiting.time, "time", lambda: now[0])
     return now
+
+
+@pytest.fixture
+def soon(monkeypatch):
+    monkeypatch.setattr(approvals, "_SOON", 0)
+
+
+def asking(done, **options):
+    @tool
+    def pay(to: str) -> str:
+        """Pay."""
+        done.append(to)
+        return f"paid {to}"
+
+    def answer(request):
+        last = request.messages[-1]
+        return f"<{last['text']}>" if last["role"] == "tool" else call("pay", to=request.messages[0]["text"])
+
+    told = []
+    rule = Approval(lambda ask: ["lead", "boss"], people={"lead": ["sari"], "boss": ["dewi"]},
+                    notify=lambda case, people: told.append((case.tool, people)), **options)  # fmt: skip
+    agent = Agent(name="payer", tools=[pay], approve=rule, model=Scripted(*[answer] * 200))
+    return agent, rule, told
+
+
+def test_jobs_that_wait_for_people_make_room(soon, project):
+    """There is one place, and five of them wait."""
+    done = []
+    agent, rule, told = asking(done)
+    jobs = [agent.later(str(n), user="ani") for n in range(5)]
+    free = helper()
+    other = free.later("x")
+    assert do(agent, free, parallel=1) == (1, 0)
+    assert other.refresh().status == "done"
+    assert {j.refresh().status for j in jobs} == {"approval"}
+    assert "pay waits for lead" in jobs[0].error
+    assert not jobs[0].over
+    assert do(agent) == (0, 0)  # nothing has happened, so nobody is asked again
+    assert len(told) == 5
+    assert len(agent.models[0].requests) == 5
+    first, second, *_ = rule.waiting("sari")
+    rule.approve(first.id, by="sari")
+    rule.refuse(second.id, by="sari", reason="too much")
+    assert do(agent) == (1, 0)
+    assert "sari said no: too much" in jobs[1].refresh().output
+    assert jobs[0].refresh().status == "approval"
+    assert told[-1] == ("pay", ["dewi"])  # it is her turn, and she was told
+    rule.approve(first.id, by="dewi", arguments={"to": "somebody else"})
+    assert do(agent) == (0, 0)  # sari has agreed to something else, so she is asked again
+    assert jobs[0].refresh().status == "approval"
+    rule.approve(first.id, by="sari")
+    assert do(agent) == (1, 0)
+    assert "paid somebody else" in jobs[0].refresh().output
+    assert done == ["somebody else"]
+    assert jobs[0].tries == 1
+    assert {j.refresh().status for j in jobs[2:]} == {"approval"}
+
+
+def test_nobody_decides_in_time(soon, project, clock):
+    done = []
+    agent, _, _ = asking(done, deadline="1h")
+    job = agent.later("x", user="ani")
+    do(agent)
+    assert job.refresh().status == "approval"
+    clock[0] += 3601
+    do(agent)
+    assert "Nobody decided in time" in job.refresh().output
+    assert done == []
+
+
+def test_a_job_that_waits_can_be_cancelled(soon, project):
+    done = []
+    agent, rule, _ = asking(done)
+    job = agent.later("x", user="ani")
+    do(agent)
+    assert job.cancel()
+    [case] = rule.waiting() or [None]
+    if case:
+        with closing(sqlite3.connect(Path(waiting._file()).with_name("approvals.db"))) as db, db:
+            db.execute("update cases set seen = 0")
+        with pytest.raises(SurefootError, match="not there any more"):
+            rule.approve(case.id, by="sari")
+    assert do(agent) == (0, 0)
+    assert done == []
+
+
+def test_the_other_steps_of_a_flow_go_on(soon, project):
+    done, steps = [], []
+    agent, rule, _ = asking(done)
+    flow = Flow("f").step("start", lambda input: steps.append("start") or input)
+    flow.step("ask", agent, after="start", prompt="{start}").step(
+        "side", lambda start: steps.append("side") or 1, after="start"
+    )
+    flow.step("more", lambda side: steps.append("more") or 2, after="side")
+    flow.step("end", lambda ask, more: f"{ask} {more}", after=["ask", "more"])
+    job = flow.later("x", user="ani")
+    do(flow)
+    assert (job.refresh().status, steps) == ("approval", ["start", "side", "more"])
+    for by in ("sari", "dewi"):
+        rule.approve(rule.waiting(by)[0].id, by=by)
+        do(flow)
+    assert job.refresh().output == "<paid x> 2"
+    assert (done, steps) == (["x"], ["start", "side", "more"])
+
+
+@pytest.mark.parametrize("own", [False, True])
+def test_an_agent_inside_of_another_one(own, soon, project):
+    """Your own code around it is not left in the middle, because nobody could say later how far it was."""
+    done, begun = [], []
+    inner, rule, _ = asking(done)
+    inner.description = "Pays."
+
+    @tool(ask=False)
+    async def helping(task: str) -> str:
+        """Help."""
+        begun.append(task)
+        return (await inner.arun(task, user="ani")).text
+
+    name = "helping" if own else "payer"
+    outer = helper(call(name, task="x"), lambda r: r.messages[-1]["text"], tools=[helping if own else inner])
+    job = outer.later("Go", user="ani")
+
+    async def go():
+        worker = asyncio.create_task(awork(outer, look=0.01))
+        for by in ("sari", "dewi"):
+            while not (cases := await rule.awaiting(by)):
+                await asyncio.sleep(0.01)
+            await asyncio.sleep(0.8)
+            assert (await job.arefresh()).status == ("running" if own else "approval")
+            await rule.aapprove(cases[0].id, by=by)
+        assert await job.aresult(timeout=20) == "<paid x>"
+        worker.cancel()
+        await asyncio.wait([worker])
+
+    asyncio.run(go())
+    assert done == ["x"]
+    assert len(begun) == own
+
+
+# -- schedules -------------------------------------------------------------
 
 
 def test_a_schedule_makes_one_job_each_time(project, clock):
