@@ -220,7 +220,7 @@ class Masking:
                 for item in got or ():
                     kind, name = item if isinstance(item, tuple) else ("NAME", item)
                     if len(name.strip()) > 1 and not _NAME.search(name):
-                        self.found["ADDRESS" if kind == "ADDRESS" else "NAME"].add(name)
+                        self.found["ADDRESS" if kind == "ADDRESS" else "NAME"].add(name, small=name[0].islower())
             self._seen.add(text)
 
     async def ready(self, m: dict[str, Any], strict: bool = True) -> dict[str, Any]:

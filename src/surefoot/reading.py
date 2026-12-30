@@ -16,7 +16,7 @@ from .files import PDF, File, _jpeg, _pillow, pdf_pages
 
 _WORD = re.compile(r"\w+(?:['\u2019-]\w+)*")
 _ENDING = re.compile(r"(?:['\u2019]s|-(?:nya|lah|ku|mu))$")  # Ani's, Ani-nya
-_BETWEEN = re.compile(r"[\s.,]{1,3}")
+_BETWEEN = re.compile(r"[\s.,#/-]{1,4}")
 _PIECE, _OVERLAP = 1200, 200  # characters that a finder reads at once
 _LABELS = {"person": "NAME", "street address": "ADDRESS"}
 
@@ -28,10 +28,11 @@ class Names:
         self.parts = parts  # also "Wijaya" if "Ani Wijaya" is known
         self.whole: dict[str, set[tuple[str, ...]]] = {}
         self.single: set[str] = set()
+        self.small: set[str] = set()  # single words that also count in small letters
         for name in given:
             self.add(name)
 
-    def add(self, name: str) -> None:
+    def add(self, name: str, small: bool = False) -> None:
         if not isinstance(name, str):
             raise SurefootError(f"names must be texts, not {type(name).__name__}.")
         words = _WORD.findall(name)
@@ -41,6 +42,8 @@ class Names:
                 self.whole.setdefault(order[0], set()).add(order)
         if len(words) == 1 or self.parts:
             self.single.update(w.casefold() for w in words if len(w) > 2 and not w.isdigit())
+        if small and len(words) == 1 and len(words[0]) > 2:
+            self.small.add(folded[0])
 
     def sub(self, replace: Callable[[Any], str], text: str) -> str:
         """Like the method of a pattern."""
@@ -52,7 +55,7 @@ class Names:
                 (len(n) for n in self.whole.get(folded[i], ()) if self._fits(n, folded, words, i, text)), default=0
             )
             # One word alone counts only with a capital letter: Bunga is a name, and bunga is interest or a flower.
-            if not size and folded[i] in self.single and words[i][0][0].isupper():
+            if not size and (folded[i] in self.small or (folded[i] in self.single and words[i][0][0].isupper())):
                 size = 1
             if size:
                 start, end = words[i].start(), words[i + size - 1].end()
@@ -94,15 +97,66 @@ def finder(given: str | Callable[[str], Any]) -> Callable[[str], Any]:
         raise SurefootError('find must be a function, or a model such as "gliner/urchade/gliner_multi_pii-v1".')
 
     def find(text: str) -> list[tuple[str, str]]:
-        found = []
+        found = [("ADDRESS", m[0]) for p in _STREETS for m in p.finditer(text)]
+        forms = [text]
+        # People write chats in small letters, and the model knows names mostly with large ones.
+        if text == text.lower() and len(large := re.sub(r"[^\W\d_]+", lambda m: m[0].capitalize(), text)) == len(text):
+            forms.append(large)
         with _one:
             model = _gliner(name)
-            for start in range(0, max(len(text) - _OVERLAP, 1), _PIECE - _OVERLAP):
-                for e in model.predict_entities(text[start : start + _PIECE], list(_LABELS), threshold=0.4):
-                    found.append((_LABELS[e["label"]], str(e["text"])))
+            for form in forms:
+                for start in range(0, max(len(text) - _OVERLAP, 1), _PIECE - _OVERLAP):
+                    for e in model.predict_entities(form[start : start + _PIECE], list(_LABELS), threshold=0.4):
+                        words = text[start + e["start"] : start + e["end"]]
+                        if words := words if e["label"] != "person" else _only_name(words):
+                            found.append((_LABELS[e["label"]], words))
         return found
 
     return find
+
+
+# Streets are written in a fixed way, so no model has to guess them.
+_NUMBER = r"(?:(?:no|nomor|kav|km|blok|blk|lot)\b\.? ?)?[a-z]{0,2}\d+[a-z]?(?:[-/]\d+)?\b"
+_HOUSE = rf"(?i:rt\.? ?\d+ ?/ ?(?:rw\.? ?)?\d+|gg\. ?\w+|{_NUMBER})"
+_END = rf"(?:,? {_HOUSE})"
+_ROAD = "Jalan|Gang|Soi|Lorong|Perumahan|Kompleks|Komplek|Dusun"
+_STREETS = [
+    re.compile(p)
+    for p in (
+        # Jl. Melati Raya No. 5, Jalan Kenanga, Gang Mawar II No. 8
+        rf"\b(?:\d+ )?(?:J[Ll][Nn]?\b\.?|G[Gg]\.|{_ROAD}|{_ROAD.upper()})(?: (?!R[Tt]\b)[A-Z][\w.]*){{1,5}}{_END}*",
+        # jl. melati raya 5, but "jalan" only with "no": jalan kaki 10 menit is a walk
+        rf"\b(?:jln?\b\.?|gg\.)(?: [a-z][\w.]*){{1,5}}?{_END}+",
+        rf"\b(?:{_ROAD.lower()})(?: (?!no\b|blok\b|rt\b)[a-z]\w*){{1,4}} (?=(?:no|blok|rt)\b){_HOUSE}{_END}*",
+        # 14 Maple Street, and 1600 Elm Road, Apt 4B
+        r"(?i:\b\d+[a-z]?(?: (?!(?:on|in|near|of|off|to|from|the|a|this|that|by|and|or|down|at)\b)[a-z][\w'-]*){1,4} "
+        r"(?:street|avenue|road|boulevard|lane|drive|crescent|close|terrace)\b"
+        r"(?: \d+\b)?(?:,? (?:apt\.? ?|unit ?|suite ?|#)[\w-]+)?)",
+        r"\b[A-Z]\w+(?:strasse|straße|weg|platz) \d+\w?\b",
+        r"\b\d+,? (?:Rue|rue|RUE|Avenue|avenue|Via|via|VIA|Calle|calle|CALLE)"
+        r"(?: (?:de|la|du|des|del|di|DE|LA))* [A-Z]\w+",
+    )
+]
+# Words that a model takes for a name, or together with one. Not here: words that are names as well, such as Min or Gan.
+_PRONOUNS = frozenset("saya aku kami kita kamu anda mereka my our your his her their me us we you gue lo the".split())  # noqa: SIM905
+_TITLES = frozenset(
+    """pak bapak bu ibu mas mbak mbk kak kakak bang abang bung adik adek tante sis bro encik puan tuan nyonya nona sdr
+    sdri saudara saudari yth mr mrs ms miss sir madam dr drs dra ir prof dear halo hai hi hello admin dokter doctor
+    presiden president direktur director manajer manager bos boss supir sopir driver kurir courier karyawan staf staff
+    pegawai employee pelanggan customer pembeli buyer penjual seller pasien patient kasir cashier satpam teacher menteri
+    minister gubernur governor ketua chairman kepala""".split()  # noqa: SIM905
+)
+_AND = frozenset(("dan", "and"))  # Dan is a name
+
+
+def _only_name(found: str) -> str:
+    """Without titles and jobs in front: nobody is called Pak, and "our manager" is not a name."""
+    words = [w for w in re.finditer(r"[\w'\u2019-]+", found) if w[0]]
+    if words and words[-1][0].casefold() in _PRONOUNS:  # "laptop saya"
+        return ""
+    while words and (words[0][0].casefold() in _PRONOUNS | _TITLES or words[0][0] in _AND):
+        words.pop(0)
+    return found[words[0].start() :] if words else ""
 
 
 # -- pictures and PDFs -----------------------------------------------------

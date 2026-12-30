@@ -44,3 +44,4 @@ First version.
 - Ctrl+C during `bulk` stops the runs, too, and not only the waiting.
 - Verdicts of local models (`Rules`, source checks, reranking, `Auto`) no longer depend on chance.
 - `surefoot forget NAME --mentions TEXT --in-files` reads pictures, PDFs and other files in the runs of others, and deletes those that show the text. Documents of `Knowledge` with the text are named.
+- `Mask(find="gliner/...")` hides single names in small letters and addresses with # or /, finds streets by their form, and leaves titles and jobs such as "Pak" or "our manager" alone.
