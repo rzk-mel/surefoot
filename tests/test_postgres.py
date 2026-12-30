@@ -317,6 +317,7 @@ def test_a_user_of_postgres_without_rights(project, monkeypatch):
         settings.cache_clear()
         Memory().add("x", "ani")
         assert Agent(name="a", durable=True, model=Scripted("Hi")).run("?", user="ani").text == "Hi"
+        assert record.list_runs()[0]["output"] == "Hi"
     finally:
         postgres.close_all()
         ask(f"drop owned by {name}")
@@ -436,6 +437,33 @@ def test_the_data_of_files_can_be_brought(sealed, project, monkeypatch, capsys):
     assert [i.output for i in Agent(name="later", durable=True, model=Scripted("Hi")).resume_all()] == ["Hi"]
     assert main(["database", "--copy"]) == 1
     assert "There is data in Postgres already" in capsys.readouterr().err
+
+
+@real
+def test_the_record_goes_on_after_an_error(project, monkeypatch):
+    """Everybody waits for this thread, so nothing may end it."""
+    Agent(model=Scripted("one")).run("?")
+    record.flush()
+    wrong = record.Recorder._write
+
+    def broken(*_):
+        raise SurefootError("no rights")
+
+    monkeypatch.setattr(record.Recorder, "_write", broken)
+    Agent(model=Scripted("two")).run("?")
+    started = time.monotonic()
+    record.flush()
+    assert time.monotonic() - started < 4
+    monkeypatch.setattr(record.Recorder, "_write", wrong)
+    Agent(model=Scripted("three")).run("?")
+    assert record.list_runs()[0]["output"] == "three"
+
+
+@real
+def test_a_forgotten_connection_gives_its_place_back(project):
+    store = Path(settings().path) / "memory.db"
+    for _ in range(30):
+        database.open_database(store, "").execute("select 1").fetchall()
 
 
 def test_the_command_needs_an_address(project, monkeypatch, capsys):

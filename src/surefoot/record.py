@@ -94,7 +94,7 @@ class Recorder:
                     if self.shared:  # others need the connection, too
                         db.close()
                         db = None
-            except (OSError, sqlite3.Error) as error:
+            except Exception as error:  # whatever it is, this thread must live, because others wait for it
                 if self.shared and db:
                     db.close()
                     db = None

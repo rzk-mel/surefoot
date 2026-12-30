@@ -187,44 +187,50 @@ class Pool:
     pid: int = field(default_factory=os.getpid)
     idle: list[tuple[float, Any]] = field(default_factory=list)
     lock: threading.Lock = field(default_factory=threading.Lock)
-    mine: threading.local = field(default_factory=threading.local)
+    mine: threading.local = field(default_factory=threading.local)  # how many each thread has now
 
     def __post_init__(self) -> None:
         self.slots = threading.BoundedSemaphore(self.most)
 
-    def take(self) -> Any:
-        """A connection that works. A thread that has one already never waits for another."""
-        inside = getattr(self.mine, "count", 0)
-        if not inside and not self.slots.acquire(timeout=_WAIT):
+    def take(self) -> tuple[Any, list[int]]:
+        """A connection that works, and the count of this thread. One that has a connection never waits for another."""
+        if not hasattr(self.mine, "count"):
+            self.mine.count = [0]
+        count: list[int] = self.mine.count
+        if not count[0] and not self.slots.acquire(timeout=_WAIT):
             raise DatabaseError(f"All {self.most} connections to Postgres are busy. See `connections` in the guide.")
-        self.mine.count = inside + 1
+        with self.lock:
+            count[0] += 1
         try:
             while True:
                 with self.lock:
                     since, db = self.idle.pop() if self.idle else (0.0, None)
                 if db is None:
-                    return _connect(self.url)
+                    return _connect(self.url), count
                 quiet = time.monotonic() - since
                 if db.closed or quiet > _OLD or (quiet > _IDLE and not _answers(db)):
                     db.close()
                     continue
-                return db
+                return db, count
         except BaseException:
-            self.done()
+            self.done(count)
             raise
 
-    def give(self, db: Any) -> None:
+    def give(self, db: Any, count: list[int]) -> None:
         """Put it back, or away if it is broken."""
         if db.closed or db.info.transaction_status != 0:
             db.close()
         else:
             with self.lock:
                 self.idle.append((time.monotonic(), db))
-        self.done()
+        self.done(count)
 
-    def done(self) -> None:
-        self.mine.count -= 1
-        if not self.mine.count:
+    def done(self, count: list[int]) -> None:
+        """Another thread may close it than the one that has opened it."""
+        with self.lock:
+            count[0] -= 1
+            last = not count[0]
+        if last:
             self.slots.release()
 
     def close(self) -> None:
@@ -242,16 +248,16 @@ def _answers(db: Any) -> bool:
     return True
 
 
-_pools: dict[tuple[str, int], Pool] = {}
+_pools: dict[tuple[str, int, int], Pool] = {}
 _ready: set[tuple[str, str, str, str]] = set()  # what is known to be there
 _lock = threading.Lock()
 
 
 def pool(url: str, most: int) -> Pool:
-    key = (url, os.getpid())
+    key = (url, most, os.getpid())
     with _lock:
         if key not in _pools:
-            if len(_pools) and all(pid != os.getpid() for _, pid in _pools):
+            if len(_pools) and all(pid != os.getpid() for *_, pid in _pools):
                 _inherited.extend(_pools.values())  # of the program that has made this one: do not touch them
                 _pools.clear()
             _pools[key] = Pool(url, most)
@@ -263,7 +269,7 @@ _inherited: list[Pool] = []
 
 def close_all() -> None:
     """For tests, and before a program ends."""
-    for (_, pid), p in list(_pools.items()):
+    for (*_, pid), p in list(_pools.items()):
         if pid == os.getpid():
             p.close()
     _pools.clear()
@@ -329,7 +335,8 @@ class Connection:
 
     def __init__(self, url: str, schema: str, most: int, store: str) -> None:
         self.pool, self.schema, self.store = pool(url, most), schema, store
-        self.db = self.pool.take()
+        self.over = True  # until there is something to close
+        self.db, self.count = self.pool.take()
         self.row_factory: Any = None
         self.waiting: list[tuple[str, Cursor | None]] = []
         self.inside = False  # of a transaction, also if it was not sent yet
@@ -461,7 +468,10 @@ class Connection:
         if not self.over:
             self.over = True
             self.rollback()
-            self.pool.give(self.db)
+            self.pool.give(self.db, self.count)
+
+    def __del__(self) -> None:
+        self.close()  # so that a forgotten one does not take a place for ever
 
     def _vacuum(self) -> None:
         """Take what was deleted off the disk of the server. Copies of its log and its backups are not reached."""
@@ -519,7 +529,9 @@ def open_postgres(url: str, schema: str, most: int, store: str, script: str,
 
 def _make(db: Any, schema: str, tables: Iterable[Table], indexes: Iterable[tuple[str, str, str]],
           later: dict[str, dict[str, str]]) -> None:  # fmt: skip
-    query = "select table_name, column_name from information_schema.columns where table_schema = %s"
+    query = """select c.relname, a.attname from pg_attribute a join pg_class c on c.oid = a.attrelid
+               join pg_namespace n on n.oid = c.relnamespace
+               where n.nspname = %s and c.relkind in ('r', 'p') and a.attnum > 0 and not a.attisdropped"""
 
     def missing() -> list[str]:
         have = set(db.execute(query, (schema,)).fetchall())
