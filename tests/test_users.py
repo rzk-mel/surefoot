@@ -5,6 +5,7 @@ import shutil
 import sqlite3
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from pathlib import Path
 
 import httpx
@@ -429,6 +430,14 @@ def test_nobody_can_blame_somebody_else_in_the_log():
 # -- backups and what others have said --------------------------------------
 
 
+def put_back(backup):
+    """Through SQLite, because Windows does not let anybody replace a file that is open."""
+    for file in Path(backup).glob("*.db"):
+        with closing(sqlite3.connect(file)) as old, closing(sqlite3.connect(Path(".surefoot") / file.name)) as now:
+            old.backup(now)
+    shutil.copytree(Path(backup) / "files", ".surefoot/files", dirs_exist_ok=True)
+
+
 @pytest.mark.parametrize("sealed", [True, False])
 def test_a_backup_does_not_bring_anybody_back(sealed, password, project, monkeypatch, capsys):
     if sealed:
@@ -441,9 +450,7 @@ def test_a_backup_does_not_bring_anybody_back(sealed, password, project, monkeyp
     main(["forget", "zoraya", "--yes"])
     assert "zoraya" not in "".join(p.read_bytes().decode("latin-1") for p in (project / "state").rglob("*.db"))
     record.flush()
-    record._recorders.clear()  # a program that puts back a backup is not running
-    shutil.rmtree(".surefoot")
-    shutil.copytree("backup", ".surefoot")
+    put_back("backup")
     capsys.readouterr()
     if sealed:
         with pytest.raises(Tampered):
