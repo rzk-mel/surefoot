@@ -115,6 +115,24 @@ def test_rules_ask_a_model():
             Agent(model=Scripted("x"), guards=[Rules("x", model=Scripted(answer))]).run("x")
 
 
+def test_several_judges_and_examples():
+    def judge(broken):
+        return Scripted({"what_the_text_does": "x", "breaks_a_rule": broken})
+
+    judges = [judge(True), judge(False), judge(False)]
+    rules = Rules("Only tea.", model=judges, fine=["Tea is warm."], wrong=["Cars are fast."])
+    assert Agent(model=Scripted("ok"), guards=[rules]).run("x").text == "ok"  # one of three is not enough
+    asked = judges[0].requests[0].messages[0]["text"]
+    assert '<example breaks_a_rule="false">\nTea is warm.\n</example>' in asked
+    assert '<example breaks_a_rule="true">\nCars are fast.\n</example>' in asked
+    with pytest.raises(Blocked):
+        rules = Rules("x", model=[judge(True), judge(True), judge(False)], on="question")
+        Agent(model=Scripted("never"), guards=[rules]).run("x")
+    for wrong in ({"model": []}, {"model": judge(True), "fine": "x"}):
+        with pytest.raises(SurefootError):
+            Rules("x", **wrong)
+
+
 @pytest.mark.parametrize(
     "text",
     [

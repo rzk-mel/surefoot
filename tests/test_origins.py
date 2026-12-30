@@ -156,3 +156,67 @@ def test_where_arguments_come_from():
     }
     with pytest.raises(SurefootError, match="outside must be"):
         Agent(model=Scripted("x"), outside="maybe")
+
+
+# -- tools that only read, but send their words to others ------------------
+
+
+@tool(effect="read", outside=True)
+def search_web(words: str) -> str:
+    """Search."""
+    return "found something"
+
+
+@tool(effect="read")
+def customers() -> str:
+    """List the customers."""
+    return "Ani, 0812"
+
+
+@tool(effect="read", private=False)
+def clock() -> str:
+    """The time."""
+    return "noon"
+
+
+def searcher(*answers, tools=(search_web, customers, clock), **more):
+    return Agent(model=Scripted(*answers), tools=list(tools), outside="block", **more)
+
+
+def test_a_search_must_not_carry_your_data_away():
+    a = searcher(call("search_web", words="a"), call("customers"), call("search_web", words="Ani"), "ok")
+    result = a.run("go")
+    assert result.messages[2]["text"].count("found something") == 1
+    assert result.messages[4]["private"]
+    assert "This tool must not run after data from outside" in result.messages[6]["text"]
+
+
+def test_only_web_pages_or_only_own_data_are_no_problem():
+    a = searcher(*[call("search_web", words="a")] * 3, call("clock"), call("search_web", words="b"), "ok")
+    assert all(not m["error"] for m in a.run("go").messages if m["role"] == "tool")
+    a = searcher(call("customers"), call("search_web", words="Ani"), "ok")  # nobody outside had a say yet
+    assert all(not m["error"] for m in a.run("go").messages if m["role"] == "tool")
+
+
+def test_own_data_stays_known():
+    first = searcher(call("customers"), "ok").run("go").messages
+    a = searcher(call("search_web", words="a"), call("search_web", words="b"), "ok")
+    said = [m for m in a.run("go", history=first).messages if m["role"] == "tool"][1:]
+    assert [m["error"] for m in said] == [False, True]
+    # Also what an agent inside has read, and what the memory knows.
+    inner = Agent(model=Scripted(call("customers"), "Ani"), tools=[customers], name="i", description="x")
+    a = searcher(call("search_web", words="a"), call("i", task="x"), call("search_web", words="Ani"), "ok",
+                 tools=(search_web, inner))  # fmt: skip
+    assert [m["error"] for m in a.run("go").messages if m["role"] == "tool"] == [False, False, True]
+    a = searcher(call("search_web", words="a"), call("search_web", words="b"), "ok", memory=True)
+    a.memory.add("likes tea", "ani")
+    assert [m["error"] for m in a.run("go", user="ani").messages if m["role"] == "tool"] == [False, True]
+
+
+def test_whoever_is_asked_reads_why():
+    asked = []
+    a = searcher(call("search_web", words="a"), call("customers"), call("search_web", words="Ani"), "ok",
+                 approve=lambda ask: asked.append(ask) or True).copy(outside="ask")  # fmt: skip
+    a.run("go")
+    assert len(asked) == 1
+    assert "It sends its arguments to others, and it has read your own data before (customers)." in asked[0].preview

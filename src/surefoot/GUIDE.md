@@ -194,6 +194,8 @@ agent = Agent(
 - `Guard(function, on="question", say="...")`; the function can also ask for `user`, `question` and `instructions` by name.
 - `Links` stops links and pictures of other sites, because a picture in an answer can carry data away. `Leaks` stops API keys
   and copies of the instructions. `Rules` asks a model, which can be wrong, so use a function where one is enough.
+- Examples make `Rules` better, above all with small models: `Rules("...", model=m, fine=["Please ask a doctor."],
+  wrong=["Take two pills."])`. With a list of models, more than half have to say that a rule is broken.
 
 ### Data from outside
 
@@ -215,8 +217,10 @@ Agent("You sort mail.", tools=[read_mail, pay], outside="ask")
 - Whoever has to agree reads what was read before, and which arguments come from there word for word, with every setting.
 - It stays so in the rest of the conversation, in agents inside, and for `agent.run(mail, outside=True)`, if the text itself
   comes from others. `Knowledge(..., outside=True)` is for documents that others can write.
-- Tools with `effect="read"` still run freely. One that sends its arguments somewhere, such as a web search, can carry data
-  away, so give it no `effect="read"` if that matters.
+- A tool that only reads can still carry data away in its arguments, such as the words of a web search. After the run has read
+  both something from outside and something of your own, such tools ask or are blocked, too. Pure web research goes on freely.
+  This is so for tools from outside with arguments; `@tool(sends=True)` and `sends=False` say it for yours, and
+  `private=False` says that a result is no secret, such as the time.
 
 ### Run code of the model
 
@@ -233,6 +237,57 @@ result.files  # what the code has written
 - `image=` is one of your own with pandas and the like; the normal one has only Python. It is fetched once.
 - `network=True` lets the code reach the internet and your network, so every run asks first.
 - A container shares the kernel with your computer. For code of strangers, `runtime="runsc"` (gVisor) is a stronger wall.
+
+### Ask less after an agent has been right
+
+```python
+from surefoot import Agent, Approval, Earned
+
+Agent("You refund orders.", name="refunds", tools=[refund], approve=Earned(Approval(rule, people=people), after=20))
+```
+
+- After people have agreed 20 times in a row to one tool of an agent, it runs without a question. `tools=["refund"]` allows
+  it only for some.
+- It still asks for something new: a number that is higher or lower than all before, or a text that is not one of the few
+  that were agreed to. After more than five different texts, an argument can be anything.
+- A no, a changed argument or an undo starts the count again. Of the rest, people still see 5 in 100 (`check=`), and at
+  least one every 30 days (`again=`). After data from outside was read, `outside="ask"` asks in any case.
+- `surefoot trust` shows how far every tool has come, and `--reset` takes it back.
+
+### Act with the rights of the user
+
+```python
+from surefoot import MCP, Agent, Wallet, current_user, tool
+
+wallet = Wallet()
+wallet.put("ani", "crm", token)  # after Ani has connected the service in your app
+
+
+@tool(effect="read")
+def my_orders() -> list[str]:
+    """The orders of the user."""
+    return orders_of(current_user())  # comes from agent.run(user=...), and never from the model
+
+
+agent = Agent("You help.", tools=[my_orders, MCP("https://crm.example.com/mcp", as_user=wallet.of("crm"))])
+agent.run("What is open?", user="ani")
+```
+
+- The service sees who it is, and allows only what this person may do. Every user has a connection of their own, and without
+  a user the run ends. `from_openapi(..., as_user=...)` works the same.
+- `as_user=` is any function that gets the user and returns a token, also an async one, for example one that renews it.
+- `Wallet` keeps tokens encrypted, like your own logins: with the keychain, or `SUREFOOT_LOGIN_KEY` on a server. It does
+  not renew them. The model never sees a token.
+- The list of tools comes from the first user and stays the same for all.
+
+### Show or delete the data of a user
+
+- `surefoot export ani` writes everything that is stored about a user as JSON, and `surefoot forget ani` deletes it: memory,
+  runs with their files, requests, actions, usage, keys and tokens. From your code: `export("ani")`, `forget("ani")`.
+- The log keeps its lines, so that it stays complete, but nobody can find out any more whose they were.
+- Databases with their own `path=` are named: `surefoot forget ani --also notes.db`.
+- Not reached: texts of other users that mention the name, runs without `user=`, your own databases, backups, and what a
+  provider has kept. After you have put back a backup, delete again.
 
 ### Limits and the emergency stop
 

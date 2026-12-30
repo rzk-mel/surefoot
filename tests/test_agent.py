@@ -36,6 +36,7 @@ def test_a_run_uses_tools_and_answers():
     assert (result.text, result.output, str(result), result.cost, result.stopped) == ("12 left",) * 3 + (0.0, False)
     assert model.requests[1].messages[-1] == {
         "role": "tool", "id": "call_0_0", "name": "stock", "text": "12", "error": False,
+        "private": True,
     }  # fmt: skip
     assert "stock(product='coffee') -> '12'" in result.trace()
 

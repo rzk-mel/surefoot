@@ -70,6 +70,9 @@ surefoot dev
 | Checks of questions and answers | `Agent(guards=[Links(["example.com"]), Leaks(), my_function])` |
 | To be careful after reading web pages or e-mails | `Agent(outside="ask")` |
 | To let the model write and run code | `Agent(tools=[Sandbox()])`, in a closed container |
+| To act with the rights of the user | `MCP(url, as_user=wallet.of("crm"))`, and `current_user()` in your own tools |
+| To ask less after it was right often enough | `Agent(approve=Earned(after=20))` |
+| To show or delete everything about a user | `surefoot export ani`, `surefoot forget ani` |
 | To stop everything at once | `surefoot stop` |
 | Several agents that work together | `Agent(tools=[other_agent])` |
 | Tests without a model | `surefoot.testing.Scripted` |

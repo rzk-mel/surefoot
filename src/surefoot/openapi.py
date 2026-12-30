@@ -6,7 +6,7 @@ import asyncio
 import json
 import re
 import warnings
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from functools import partial
 from pathlib import Path
 from typing import Any
@@ -31,6 +31,7 @@ def from_openapi(
     read: Iterable[str] = (),
     timeout: float = 30,
     trusted: bool = False,
+    as_user: Callable[[Any], Any] | None = None,
 ) -> Source:
     """The operations of a web API, for ``Agent(tools=[from_openapi(...)])``.
 
@@ -44,10 +45,14 @@ def from_openapi(
         read: Operations that only look things up. All others ask before they run. ``["GET"]``
             stands for all GET requests.
         timeout: Seconds for one request.
+        as_user: Gets the user and returns the token of that user, so that the service sees who it is and allows only
+            what this person may do: ``as_user=Wallet().of("crm")``, or a function of your own.
         trusted: Nobody outside can write what it returns. See ``Agent(outside=...)``.
     """
     made = OpenAPI(spec, name, base_url, key, headers, only, read, timeout)
-    made.trusted = trusted
+    if as_user and (key or "authorization" in {h.lower() for h in headers or {}}):
+        raise SurefootError("as_user= goes without key= and Authorization.")
+    made.trusted, made.as_user = trusted, as_user
     return made
 
 
@@ -125,10 +130,14 @@ class OpenAPI(Source):
             raise SurefootError(f"{self.label} does not say where the API is. Pass base_url='https://...'.")
         return url.rstrip("/")
 
-    async def _send(self, method: str, url: str, query: Any, headers: dict[str, str], body: Any = None) -> Any:
+    async def _send(self, method: str, url: str, query: Any, headers: dict[str, str], body: Any = None,
+                    token: str = "") -> Any:  # fmt: skip
         import httpx
 
         all_headers = {**headers, **headers_with(self.key, self.headers)}
+        if token:
+            all_headers = {k: v for k, v in all_headers.items() if k.lower() != "authorization"}
+            all_headers["Authorization"] = f"Bearer {token}"
         try:
             return await _client().request(
                 method, url, params=query or None, headers=all_headers, json=body, timeout=self.timeout
@@ -157,7 +166,8 @@ class OpenAPI(Source):
                 query += [(name, _plain(v)) for v in (value if isinstance(value, list) else [value])]
         if missing := re.search(r"\{([^}]+)\}", path):
             raise BadValue(f"missing field {missing[1]}")
-        response = await self._send(method, base + path, query, headers, arguments.get("body"))
+        token = await self.token_of(self.user()) if self.as_user else ""
+        response = await self._send(method, base + path, query, headers, arguments.get("body"), token)
         text = response.text
         if response.status_code >= 300:
             where = response.headers.get("location")

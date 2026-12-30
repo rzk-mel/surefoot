@@ -5,10 +5,14 @@ With a secret in SUREFOOT_SECRET, nobody who can only write to the folder can fo
 
 from __future__ import annotations
 
+import hashlib
 import hmac
 import json
+import re
+import secrets
 import sqlite3
 import time
+import warnings
 from collections.abc import Iterable, Sequence
 from contextlib import closing
 from dataclasses import dataclass
@@ -23,7 +27,11 @@ from .settings import settings
 
 _TABLES = """
 create table if not exists log (n integer primary key, at real, what text, who text, data text, before text, hash text);
+create table if not exists people (id text primary key, salt text, name text);
+create index if not exists people_name on people (name);
 """
+
+_NAMES = ("person",)  # data that is the name of somebody
 
 
 def seal(kind: str, values: Sequence[Any]) -> str:
@@ -62,18 +70,63 @@ def _open() -> closing[sqlite3.Connection]:
 
 def write(what: str, who: str = "", **data: Any) -> str:
     """Add a line. Each one contains the mark of the line before."""
-    text = json.dumps(data, ensure_ascii=False, default=str)
     key = secret()
     newest = noted(_file(), "log") if key else 0
     with _open() as db, db:
         db.execute("begin immediate")
         last = _last(db, newest, key)
+        # The log has only a mark for each person, so that a name can be deleted later without a hole in the log.
+        data |= {k: _mark_of(db, str(v)) for k, v in data.items() if k in _NAMES and v}
+        text, who = json.dumps(data, ensure_ascii=False, default=str), _mark_of(db, who) if who else ""
         line = (last[0] + 1, time.time(), what, who, text, last[1])
         made = mark("log", line, key)
         db.execute("insert into log values (?,?,?,?,?,?,?)", (*line, made))
     if key:
         note(_file(), "log", line[0])
     return made
+
+
+def _mark_of(db: sqlite3.Connection, name: str) -> str:
+    row = db.execute("select id from people where name = ?", (name,)).fetchone()
+    if row:
+        return str(row[0])
+    salt = secrets.token_hex(16)
+    made = _person(salt, name)
+    db.execute("insert into people values (?,?,?)", (made, salt, name))
+    return made
+
+
+def _person(salt: str, name: str) -> str:
+    return "p-" + hashlib.sha256(f"{salt}{name}".encode()).hexdigest()[:32]
+
+
+def _name_of(people: dict[str, tuple[str, str]], mark: str) -> str:
+    """The name behind a mark. The mark is made from the name, so nobody can put another one there."""
+    if not re.fullmatch(r"p-[0-9a-f]{32}", mark):
+        return mark
+    salt, name = people.get(mark, ("", ""))
+    if not name:
+        return f"(deleted {mark[2:8]})"
+    if _person(salt, name) != mark:
+        raise Tampered(f"Somebody has changed a name in the log ({mark[2:8]}).")
+    return name
+
+
+def forget_name(name: str) -> int:
+    """Take a name out of the log. The lines stay, and nobody can find out any more whose they were."""
+    with _open() as db:
+        db.execute("pragma secure_delete=on")
+        with db:
+            db.execute("begin immediate")
+            marks = [r[0] for r in db.execute("select id from people where name = ?", (name,))]
+            query = "select count(*) from log where who = ? or instr(data, ?)"
+            count = sum(db.execute(query, (m, m)).fetchone()[0] for m in marks)
+            db.execute("delete from people where name = ?", (name,))
+            old = db.execute("select count(*) from log where who = ?", (name,)).fetchone()[0]
+        db.execute("pragma wal_checkpoint(truncate)")
+    if old:
+        warnings.warn(f"{old} lines of the log are from an older version and still have the name.", stacklevel=3)
+    return count
 
 
 def _last(db: sqlite3.Connection, newest: int, key: bytes) -> tuple[int, str]:
@@ -98,7 +151,12 @@ def entries(limit: int = 50) -> list[Entry]:
     """The newest lines, newest first."""
     with _open() as db:
         rows = db.execute("select * from log order by n desc limit ?", (limit,)).fetchall()
-    return [Entry(r[0], r[1], r[2], r[3], json.loads(r[4]), r[5], r[6]) for r in rows]
+        people = {r[0]: (r[1], r[2]) for r in db.execute("select id, salt, name from people")}
+    made = []
+    for r in rows:
+        data = {k: _name_of(people, str(v)) if k in _NAMES else v for k, v in json.loads(r[4]).items()}
+        made.append(Entry(r[0], r[1], r[2], _name_of(people, r[3]), data, r[5], r[6]))
+    return made
 
 
 def check(expect: str = "") -> tuple[int, str]:
@@ -129,12 +187,13 @@ def reseal(files: Iterable[str | Path] = ()) -> dict[str, int]:
     """
     if not secret():
         raise SurefootError(f"Set {SECRET} first. `surefoot secret` makes a good one.")
-    from . import actions, approvals, identity, limits, memory, switch
+    from . import actions, approvals, earned, identity, limits, memory, switch
 
     kinds = {
         "keys": ("keys.db", identity.TABLES),
         "notes": ("memory.db", memory.TABLES),
         "used": ("limits.db", limits.TABLES),
+        "earned": ("earned.db", earned.TABLES),
         "stops": ("stop.db", switch.TABLES),
         "cases": ("approvals.db", approvals.TABLES),
         "actions": ("actions.db", actions.TABLES),

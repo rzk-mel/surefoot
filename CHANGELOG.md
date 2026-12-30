@@ -34,3 +34,8 @@ First version.
 - `Agent(outside="ask")` asks before changes after data from outside was read, and shows which arguments come from there.
 - `Sandbox()` runs Python code of the model in a closed container.
 - `@tool(max_cost=...)` sets money aside before a tool runs.
+- `as_user=` for `MCP` and `from_openapi`, `Wallet` and `current_user()`: agents act with the rights of their user.
+- `Earned(...)` asks less after people have agreed often enough, and starts again after a no or an undo.
+- `surefoot export` and `surefoot forget` show and delete everything about a user.
+- With `outside=`, tools that send their arguments away ask, too, after your own data was read.
+- `Rules` takes examples, and several models that vote.

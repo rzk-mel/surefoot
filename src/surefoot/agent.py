@@ -10,6 +10,7 @@ from typing import Any, Literal, Self
 from .actions import Action, undo_run
 from .approvals import Approval
 from .auto import Auto
+from .earned import Earned
 from .engine import Answer, Ask, Event, Result, Run, run_agent
 from .errors import SurefootError
 from .files import attach
@@ -26,7 +27,7 @@ from .schema import schema_of
 from .settings import settings
 from .tools import Tool, as_tools
 
-Approve = Literal["ask", "auto"] | Callable[[Ask], Answer | Awaitable[Answer]]
+Approve = Literal["ask", "auto"] | Earned | Callable[[Ask], Answer | Awaitable[Answer]]
 Emit = Callable[[Event], None]
 
 
@@ -84,7 +85,8 @@ class Agent(Runnable):
         limits: ``Limits(cost_per_day=1, runs_per_minute=5)`` for each user, and for all together.
         approve: ``"ask"`` asks in the terminal before a tool changes something, ``"auto"`` never asks, and a
             function decides itself. It returns True, False, ``"always"``, a text with the reason for no, or a dict
-            with other arguments. ``Approval(...)`` asks the right people, one after the other.
+            with other arguments. ``Approval(...)`` asks the right people, one after the other, and
+            ``Earned(...)`` asks less and less.
         options: Extra fields for the model's API, passed on unchanged.
     """
 
@@ -129,9 +131,13 @@ class Agent(Runnable):
         self.memory = Memory() if memory is True else memory or None
         self._extra = self.memory.tools() if self.memory else []  # not in _own, because copy() makes them again
         self.tools = as_tools([*self._own, *self._extra])
-        if approve not in ("ask", "auto") and not callable(approve):
+        if approve not in ("ask", "auto") and not callable(approve) and not isinstance(approve, Earned):
             raise SurefootError('approve must be "ask", "auto" or a function.')
         self.approve = approve
+        if isinstance(approve, Earned) and not name:
+            raise SurefootError("Earned counts for each agent by its name, so this one needs Agent(name=...).")
+        inner = approve.approve if isinstance(approve, Earned) else approve
+        self.approval = inner if isinstance(inner, Approval) else None
         self.require_sources = require_sources if isinstance(require_sources, bool) else find(require_sources)
         self.mask, self.limits = Mask() if mask is True else mask or None, limits
         if limits is not None and not isinstance(limits, Limits):
@@ -203,8 +209,8 @@ class Agent(Runnable):
             run.limits = self.limits
         for t in self.tools.values():
             t.check(run.user)
-        if isinstance(self.approve, Approval):
-            self.approve.check(run.user)
+        if self.approval:
+            self.approval.check(run.user)
         return run, run_agent(self, message, list(history or ()), run)
 
     def chat(self, messages: list[Message] | None = None, *, user: Any = None) -> Chat:
