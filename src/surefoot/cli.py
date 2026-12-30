@@ -138,6 +138,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     gone.add_argument("--by", default="", help="who does it, for the log")
     gone.add_argument("--mentions", nargs="*", default=[], metavar="TEXT",
                       help="also take these texts out of what is stored about others, such as a full name")  # fmt: skip
+    gone.add_argument("--in-files", action="store_true",
+                      help="with --mentions: also delete files in the runs of others with these texts")  # fmt: skip
     gone.add_argument("--again", action="store_true", help="after a backup was put back: everybody forgotten before")
     runs = sub.add_parser("runs", help="list recorded runs")
     runs.add_argument("--limit", type=int, default=20)
@@ -431,7 +433,7 @@ def _export(args: argparse.Namespace) -> None:
 
 
 def _forget(args: argparse.Namespace) -> None:
-    from .persons import export, find_mentions, forget, forget_again
+    from .persons import export, find_documents, find_in_files, find_mentions, forget, forget_again
 
     if args.again:
         gone = forget_again(args.also)
@@ -443,17 +445,31 @@ def _forget(args: argparse.Namespace) -> None:
     sent = stored.pop("sent_to")
     found = {k: len(v) for k, v in stored.items() if k != "user" and v}
     others = find_mentions(args.user, args.mentions, args.also)
-    if not found and not (others and args.mentions):
+    if args.in_files and not args.mentions:
+        raise SurefootError("--in-files needs the texts to look for: --mentions NAME")
+    if documents := find_documents(args.mentions, args.also) if args.mentions else []:
+        print(f"These documents of your Knowledge have it in them. Change them yourself: {', '.join(documents)}")
+    shown = None
+    if args.in_files:
+        print("Reading the files of others. That takes about a second for each picture.", flush=True)
+        shown = find_in_files(args.user, args.mentions, args.also)
+        for file in shown.found:
+            print(f"  shows it: {file}")
+        for file in shown.unread:
+            print(f"  not read, so look yourself: {file}")
+    if not found and not (others and args.mentions) and not (shown and shown.found):
         print(f"Nothing is stored about {args.user}.")
         return
-    print(f"Stored about {args.user}: {', '.join(f'{n} {what}' for what, n in found.items())}.")
+    print(f"Stored about {args.user}: {', '.join(f'{n} {what}' for what, n in found.items()) or 'nothing'}.")
     if others:
         note = "They are cleared, too." if args.mentions else "To clear them, too: --mentions NAME."
         print(f"{others} places of other users mention this. {note}")
+    if shown and shown.found:
+        print(f"{len(shown.found)} files are deleted as a whole. The runs of the others stay, without these files.")
     if not args.yes and input("This cannot be undone. Write the name again to delete it: ").strip() != args.user:
         print("Nothing was deleted.")
         return
-    gone = forget(args.user, args.also, by=args.by, mentions=args.mentions)
+    gone = forget(args.user, args.also, by=args.by, mentions=args.mentions, in_files=shown or False)
     print(f"Deleted: {', '.join(f'{n} {what}' for what, n in gone.items())}. The log keeps its lines without the name.")
     if sent:
         print(f"Texts went to {', '.join(sent)}. What they have kept is up to your contract with them, so ask them.")

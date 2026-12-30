@@ -18,6 +18,7 @@ from .errors import SurefootError
 from .guard import clean_marks, drop_part, guarded, remember_forgotten, when_forgotten
 from .loop import in_thread
 from .record import flush
+from .seek import FileMentions, documents_with, kept_files, look_into
 from .settings import settings
 from .wallet import name_of
 
@@ -87,20 +88,35 @@ def sent_to(user: Any, files: Iterable[str | Path] = ()) -> list[str]:
 
 
 def forget(
-    user: Any, files: Iterable[str | Path] = (), *, by: str = "", mentions: Iterable[str] = ()
+    user: Any,
+    files: Iterable[str | Path] = (),
+    *,
+    by: str = "",
+    mentions: Iterable[str] = (),
+    in_files: bool | FileMentions = False,
 ) -> dict[str, int]:
     """Delete everything about a user. In the log, only the name is taken away, so that it stays complete.
 
     ``mentions`` are texts such as a full name or an address that are also taken out of what is stored about others. See
-    ``find_mentions()``. Your own databases and what a model provider has kept are not reached: ``sent_to(user)``, asked
-    before, says who that is. After a backup was put back, ``forget_again()`` deletes what came back with it.
+    ``find_mentions()``. With ``in_files``, pictures, PDFs and other files in the runs of others that show one of these
+    texts are deleted, too, as a whole. It is ``True``, or what ``find_in_files()`` has found.
+
+    Your own databases and what a model provider has kept are not reached: ``sent_to(user)``, asked before, says who
+    that is. After a backup was put back, ``forget_again()`` deletes what came back with it.
     """
-    who, words = name_of(user), _pattern(mentions)
+    who, mentions = name_of(user), mentions if isinstance(mentions, str) else list(mentions)
+    words = _pattern(mentions)
+    if in_files and not words:
+        raise SurefootError("in_files needs mentions=, the texts to look for.")
     flush()
     query = "select id from cases where requester = ? and status = 'waiting' and seen > ?"
     if any(_rows(f, query, (who, time.time() - 30)) for f in _files(files).get("cases", ())):
         raise SurefootError(f"An agent of {who} waits for an approval right now. Stop it first, or wait for its end.")
+    # Reading comes first: if it fails, nothing is half deleted.
+    shown = find_in_files(who, mentions, files) if in_files is True else in_files or None
     counts = _forget(who, files, float("inf"), None)
+    if shown:
+        counts["files"] = _drop_files(shown, files)
     if words:
         counts["mentions"] = _mentions(files, words, who, write=True)[0]
     audit.write("forgotten", by)
@@ -246,8 +262,9 @@ def _pattern(texts: Iterable[str]) -> re.Pattern[str] | None:
     found = [" ".join(t.split()) for t in texts]
     if short := next((t for t in found if len(t) < 3), None):
         raise SurefootError(f"{short!r} is too short to look for. It would hit too much.")
-    parts = [r"\s+".join(map(re.escape, t.split())) for t in sorted(found, key=len, reverse=True)]
-    return re.compile(rf"(?<!\w)(?:{'|'.join(parts)})(?!\w)", re.IGNORECASE) if parts else None
+    # Names of files have _ in the place of a space.
+    parts = [r"[\s_]+".join(map(re.escape, t.split())) for t in sorted(found, key=len, reverse=True)]
+    return re.compile(rf"(?<![^\W_])(?:{'|'.join(parts)})(?![^\W_])", re.IGNORECASE) if parts else None
 
 
 def find_mentions(user: Any, texts: Iterable[str] = (), files: Iterable[str | Path] = ()) -> int:
@@ -256,6 +273,41 @@ def find_mentions(user: Any, texts: Iterable[str] = (), files: Iterable[str | Pa
     words = _pattern([t for t in (who, *texts) if len(t.strip()) > 2])
     flush()
     return sum(_mentions(files, words, who, write=False)) if words else 0
+
+
+def find_in_files(user: Any, texts: Iterable[str], files: Iterable[str | Path] = ()) -> FileMentions:
+    """Read the pictures, PDFs and other files in the runs of others, and say which show one of these texts.
+
+    It happens on this computer and takes about a second for each picture: pip install "surefoot[mask]".
+    """
+    flush()
+    return look_into(kept_files(_files(files).get("runs", ()), name_of(user)), texts)
+
+
+def find_documents(texts: Iterable[str], files: Iterable[str | Path] = ()) -> list[str]:
+    """The documents of ``Knowledge`` that have one of these texts in them. Change them yourself, the index follows."""
+    return documents_with(_files(files).get("passages", ()), texts)
+
+
+def _drop_files(shown: FileMentions, files: Iterable[str | Path]) -> int:
+    """Delete the copies, and their names in the runs."""
+    keys = {f.path.name for f in shown.found}
+
+    def nameless(value: Any) -> Any:
+        if isinstance(value, dict):
+            new = {k: nameless(v) for k, v in value.items()}
+            return new | {"name": GONE} if value.get("key") in keys and "name" in value else new
+        return [nameless(v) for v in value] if isinstance(value, list) else value
+
+    for database in _files(files).get("runs", ()) if keys else ():
+        with _wiped(database, "") as db, db:
+            for id, data in db.execute("select id, data from events").fetchall():
+                if keys.intersection(_KEY.findall(data)):
+                    new = json.dumps(nameless(json.loads(data)), ensure_ascii=False)
+                    db.execute("update events set data = ? where id = ?", (new, id))
+    for file in shown.found:
+        file.path.unlink(missing_ok=True)
+    return len(shown.found)
 
 
 def _replace(value: Any, words: re.Pattern[str]) -> Any:
@@ -340,3 +392,4 @@ def _mentions(files: Iterable[str | Path], words: re.Pattern[str], who: str, wri
 
 aexport, asent_to = in_thread(export), in_thread(sent_to)
 aforget, aforget_again, afind_mentions = in_thread(forget), in_thread(forget_again), in_thread(find_mentions)
+afind_in_files, afind_documents = in_thread(find_in_files), in_thread(find_documents)

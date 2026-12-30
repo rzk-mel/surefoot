@@ -43,7 +43,7 @@ PAIRS = {
     Keys: ["verify", "add", "list", "revoke"],
     Wallet: ["put", "get", "services", "delete"],
     Limits: ["usage"],
-    persons: ["export", "forget", "forget_again", "find_mentions", "sent_to"],
+    persons: ["export", "forget", "forget_again", "find_mentions", "find_in_files", "find_documents", "sent_to"],
 }
 
 

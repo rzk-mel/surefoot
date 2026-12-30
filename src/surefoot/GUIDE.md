@@ -299,7 +299,13 @@ MCP("https://crm.example.com/mcp", as_user=wallet.of("crm", renew=renew))
 - The log keeps its lines, so that it stays complete, but nobody can find out any more whose they were.
 - Databases with their own `path=` are named: `surefoot forget ani --also notes.db`.
 - What others have said about the user stays, and the command says how much that is. `--mentions "Ani Wijaya" ani@example.com`
-  takes these texts out of it. Actions that can still be undone, and files, are left as they are.
+  takes these texts out of it. Actions that can still be undone are left as they are.
+- With `--in-files`, this computer also reads the pictures, PDFs and other files in the runs of others
+  (`pip install "surefoot[mask]"`, about a second for each picture). It shows which ones have the texts in them, and deletes
+  those copies as a whole. It names files that it cannot read, such as sound or a PDF with a password: look at them yourself.
+  A picture reader misses handwriting, blurred and very small print. From your code: `find_in_files("ani", texts)`, and
+  `forget("ani", mentions=texts, in_files=True)`.
+- Documents of `Knowledge` that have the texts in them are named, too (`find_documents(texts)`). Change them yourself.
 - After you have put back a backup: `surefoot forget --again` deletes everybody again who was forgotten before, and keeps what
   is newer. `surefoot secret --seal` does it by itself. For that, a fingerprint of the name is kept outside of `.surefoot`,
   next to the versions (`SUREFOOT_MARKS`).
@@ -530,7 +536,7 @@ async def more(rows):  # rows is a list, or an async iterator such as from a dat
 | `Wallet` | `aput`, `aget`, `aservices`, `adelete` |
 | `Limits` | `ausage` |
 | `surefoot` | `aexport`, `aforget` |
-| `surefoot.persons` | `asent_to`, `afind_mentions`, `aforget_again` |
+| `surefoot.persons` | `asent_to`, `afind_mentions`, `afind_in_files`, `afind_documents`, `aforget_again` |
 
 Cancelling `arun` or `abulk` stops the work. What `abulk` has finished stays in the `save` file.
 Everything else that reads files, such as `result.actions`, takes a moment only: `await asyncio.to_thread(...)` if it matters.
