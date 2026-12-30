@@ -36,6 +36,8 @@ class Tool:
     undo: Callable[..., Any] | None = None
     undo_within: float | None = None
     quiet = False  # True for changes that nobody has to hear about, such as notes in the memory
+    repeat = False  # True if it does no harm to run twice, after a crash in the middle of it
+    was_done: Callable[..., Any] | None = None  # looks whether a call that was interrupted was done
     max_cost = 0.0  # dollars that one call can cost at most
     outside = False  # True if others can write what it returns, such as web pages or e-mails
     sends = False  # True if what it is called with goes to others, such as the words of a web search
@@ -59,6 +61,8 @@ class Tool:
         outside: bool = False,
         sends: bool | None = None,
         private: bool = True,
+        repeat: bool = False,
+        was_done: Callable[..., Any] | None = None,
     ) -> None:
         if effect not in (None, "read", "write"):
             raise SurefootError(f"effect must be 'read' or 'write', not {effect!r}.")
@@ -71,6 +75,7 @@ class Tool:
         if isinstance(max_cost, bool) or not 0 <= max_cost < 10**6:
             raise SurefootError(f"max_cost must be in dollars, not {max_cost!r}.")
         self.max_cost, self.outside, self.private = max_cost, outside, private
+        self.repeat, self.was_done = repeat, was_done
         if undo and effect == "read":
             raise SurefootError(f"{self.name} only reads, so there is nothing to undo.")
         self.ask = effect != "read" if ask is None else ask
@@ -114,6 +119,17 @@ class Tool:
             raise TimeoutError(f"no answer within {self.timeout:g} seconds") from None
 
 
+async def offer(function: Callable[..., Any], offers: dict[str, Any]) -> Any:
+    """Call a function with what it asks for by name."""
+    takes = inspect.signature(function).parameters
+    every = any(p.kind is p.VAR_KEYWORD for p in takes.values())
+    ready = offers if every else {name: offers[name] for name in takes if name in offers}
+    if inspect.iscoroutinefunction(function):
+        return await function(**ready)
+    work = functools.partial(contextvars.copy_context().run, function, **ready)
+    return await asyncio.get_running_loop().run_in_executor(_threads, work)
+
+
 @overload
 def tool(function: Callable[..., Any], /) -> Tool: ...
 @overload
@@ -131,6 +147,8 @@ def tool(
     outside: bool = ...,
     sends: bool | None = ...,
     private: bool = ...,
+    repeat: bool = ...,
+    was_done: Callable[..., Any] | None = ...,
 ) -> Callable[[Callable[..., Any]], Tool]: ...
 def tool(function: Callable[..., Any] | None = None, /, **options: Any) -> Any:
     """Make a function available to agents.
@@ -146,6 +164,11 @@ def tool(function: Callable[..., Any] | None = None, /, **options: Any) -> Any:
     web pages and e-mails. See ``Agent(outside=...)``. ``sends`` says that
     its arguments go to others, which is so for tools from outside, and
     ``private=False`` that its result is no secret.
+
+    For ``Agent(durable=True)``: ``repeat=True`` says that it may run again if
+    the program died in the middle of it. ``was_done`` is a function that
+    looks whether it was done. It gets the arguments that it names, and
+    ``key``, which is ``call_id()``, and returns the result, or None if not.
     """
     if function is not None:
         return Tool(function)

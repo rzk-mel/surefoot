@@ -314,7 +314,7 @@ function walk(r,deep,start,span,rows){
     else if(e.kind==="search"){const c=d.candidates||[],used=c.filter(x=>x.after).length;
       rows.push(row("inner","ranked "+c.length+" passages",e.at,e.seconds,[["Question",d.question],["Passages, "+used+" of "+c.length+" used",ranking(c)],["Reranker",d.reranker||"none"],["Time",Object.entries(d.seconds||{}).map(([k,v])=>k+" "+secs(v)).join(", ")]],deep,start,span))}
     else if(e.kind==="error")rows.push(row("bad",e.name,e.at,0,[["Error",d.error],["Where",d.trace]],deep,start,span));
-    else if(!["tool_start","step_start"].includes(e.kind)){const names={say:"user added",answer:"permission: "+d.answer,waiting:"waits for "+d.role,approval:"approval: "+d.status,shrink:"shortened context",summary:"summary",retry:"retry",switch:"to "+e.name,memory:(d.used??0)+" of "+(d.found??0)+" notes remembered",choose:"easy or hard?",check:"sources checked",sources:"sources of the answer",question:"question: "+d.answer};
+    else if(!["tool_start","step_start"].includes(e.kind)){const names={say:"user added",answer:"permission: "+d.answer,waiting:"waits for "+d.role,approval:"approval: "+d.status,shrink:"shortened context",summary:"summary",retry:"retry",switch:"to "+e.name,memory:(d.used??0)+" of "+(d.found??0)+" notes remembered",choose:"easy or hard?",check:"sources checked",sources:"sources of the answer",question:"question: "+d.answer,resume:"went on after an interruption"};
       rows.push(row("",names[e.kind]||e.kind,e.at,e.seconds,[["Details",d]],deep,start,span))}
   }
 }

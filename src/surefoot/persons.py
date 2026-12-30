@@ -12,7 +12,7 @@ from contextlib import closing
 from pathlib import Path
 from typing import Any
 
-from . import actions, approvals, audit, identity, limits, memory, wallet
+from . import actions, approvals, audit, identity, journal, limits, memory, wallet
 from .database import open_database
 from .errors import SurefootError
 from .guard import clean_marks, drop_part, guarded, remember_forgotten, when_forgotten
@@ -23,6 +23,8 @@ from .settings import settings
 from .wallet import name_of
 
 GONE = "(deleted)"
+# The journal has a text, a number, or a proven person with the proof.
+_KEPT_USER = "cast(json_extract(user, case json_type(user) when 'array' then '$[0]' else '$' end) as text)"
 _KEY = re.compile(r"[0-9a-f]{32}\.[a-z]{3}")
 
 
@@ -70,6 +72,8 @@ def export(user: Any, files: Iterable[str | Path] = ()) -> dict[str, Any]:
     made["actions"] = every("actions", "select * from actions where person = ? order by id", who)
     made["usage"] = every("used", "select space, at, runs, cost from used where user = ? order by at", f"u:{who}")
     made["keys"] = every("keys", "select id, created, expires, used, revoked from keys where person = ?", who)
+    mine = f"select id, name, status, started, error from kept where root = id and {_KEPT_USER} = ? order by id"  # noqa: S608
+    made["unfinished"] = every("kept", mine, who)
     made["connected"] = [r["service"] for r in every("wallet", "select service from wallet where user = ?", who)]
     made["sent_to"] = sent_to(who, files)
     made["log"] = [{"at": e.at, "what": e.what, "data": e.data} for e in audit.entries(1_000_000)
@@ -137,6 +141,8 @@ def forget_again(files: Iterable[str | Path] = ()) -> dict[str, int]:
         for file in _files(files).get(table, ()):
             query = f"select distinct user as name from {table} where user like 'u:%'"  # noqa: S608
             names |= {r["name"][2:] for r in _rows(file, query, ())}
+    for file in _files(files).get("kept", ()):
+        names |= {r["name"] for r in _rows(file, f"select {_KEPT_USER} as name from kept", ()) if r["name"]}  # noqa: S608
     total = dict[str, int]()
     found = when_forgotten(Path(settings().path), sorted(names))
     for who, (at, marks) in found.items():
@@ -168,6 +174,11 @@ def _forget(who: str, files: Iterable[str | Path], before: float, marks: list[st
         with guarded(file, identity.TABLES, ("keys",), write=True, wipe=True) as db:
             query = "delete from keys where person = ? and created < ?"
             add("keys", db.execute(query, (who, before)).rowcount)
+    for file in have.get("kept", ()):  # a program that works on one of them right now stops
+        query = f"select id from kept where id = root and started < ? and {_KEPT_USER} = ?"  # noqa: S608
+        for row in _rows(file, query, (before, who)):
+            journal.delete(row["id"])
+            add("unfinished", 1)
     for file in have.get("wallet", ()):
         with _wiped(file, wallet.TABLES) as db, db:
             query = "delete from wallet where user = ? and changed < ?"
@@ -385,8 +396,12 @@ def _mentions(files: Iterable[str | Path], words: re.Pattern[str], who: str, wri
                 found += 1
                 if write:
                     actions._put(db, (*row[:5], *new[:2], *row[7:11], new[2], *row[12:14]))
+    for file in have.get("kept", ()):  # a run that somebody goes on with must find what it has written
+        for row in _rows(file, f"select id from kept where id = root and {_KEPT_USER} is not ?", (who,)):  # noqa: S608
+            left += any(words.search(t) for t in journal.texts(file, row["id"]))
     if write and left:
-        warnings.warn(f"{left} places still have it, because an open request or an undo needs them.", stacklevel=3)
+        why = "an open request, an unfinished run or an undo needs them"
+        warnings.warn(f"{left} places still have it, because {why}.", stacklevel=3)
     return found, left
 
 

@@ -23,6 +23,7 @@ from .database import open_database
 from .errors import SurefootError
 from .guard import Tampered
 from .identity import Identity, Person
+from .journal import holds, place
 from .loop import in_thread
 from .record import new_id
 from .settings import settings
@@ -168,16 +169,22 @@ class Approval:
 
     async def __call__(self, ask: engine.Ask) -> bool | str | dict[str, Any]:
         ask.requester = self._name(ask.user)
-        roles = await self._roles(ask)
-        if not isinstance(roles, list):
-            return roles
-        now = time.time()
-        case = Case(new_id(), ask.run, ask.agent, ask.tool, ask.arguments, ask.preview, ask.requester, roles,
+        run, told, shown = engine.current.get(), "", ask.arguments
+        case = await self._asked_before(run)
+        if case is None:
+            roles = await self._roles(ask)
+            if not isinstance(roles, list):
+                return roles
+            now = time.time()
+            case = Case(new_id(), ask.run, ask.agent, ask.tool, ask.arguments, ask.preview, ask.requester, roles,
                     created=now, deadline=now + self.seconds, seen=now)  # fmt: skip
-        await asyncio.to_thread(self._save, case)
-        run, told, shown = engine.current.get(), "", case.arguments
+            await asyncio.to_thread(self._save, case)
+            if run and run.kept:  # so that the same request goes on if this program dies
+                await run.kept.save(calls=[(place.get(), "asking", {"case": case.id})])
         try:
             while case.status == "waiting":
+                if run:
+                    run.put_down()
                 if run and run.halted:
                     return "The run was stopped before anybody decided."
                 if case.arguments != shown:
@@ -189,7 +196,7 @@ class Approval:
                 await asyncio.sleep(_LOOK)
                 case = await asyncio.to_thread(self._look, case.id, True)
         finally:
-            if case.status == "waiting":
+            if case.status == "waiting" and not (run and run.paused):
                 await asyncio.shield(asyncio.to_thread(self._cancel, case.id))
         if run:
             data = {"case": case.id, "status": case.status, "reason": case.reason, "steps": case.given}
@@ -200,6 +207,19 @@ class Approval:
             return f"Nobody decided in time ({_story(case)})."
         by = case.given[-1]["by"] if case.given else ""
         return f"{by} said no{f': {case.reason}' if case.reason else '.'}"
+
+    async def _asked_before(self, run: engine.Run | None) -> Case | None:
+        """The request that this call has made before its program died. Somebody may have decided meanwhile."""
+        known = run.kept.calls.get(place.get(), {}) if run and run.kept else {}
+        if known.get("status") != "asking":
+            return None
+        try:
+            case = await asyncio.to_thread(self._look, known["case"], True)
+        except Tampered:
+            raise
+        except SurefootError:  # it was deleted
+            return None
+        return None if case.status == "cancelled" else case
 
     async def _show_again(self, case: Case, run: engine.Run | None) -> None:
         """Whoever decides next must not read a preview of the old arguments."""
@@ -435,7 +455,7 @@ class Approval:
 
     @staticmethod
     def _alive(case: Case) -> bool:
-        return time.time() - case.seen < _ALIVE
+        return time.time() - case.seen < _ALIVE or holds(case.run)  # a durable run comes back
 
     def _still_open(self, case: Case) -> None:
         if case.status != "waiting":

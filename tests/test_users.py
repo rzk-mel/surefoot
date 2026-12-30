@@ -339,6 +339,7 @@ def test_everything_about_a_user_can_be_seen_and_deleted(sealed, password, proje
         "actions": 1,
         "usage": 1,
         "keys": 1,
+        "unfinished": 0,
         "connected": 1,
         "log": 3,
     }

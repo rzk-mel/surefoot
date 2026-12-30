@@ -194,6 +194,7 @@ class Masking:
 
     def __init__(self, mask: Mask) -> None:
         self.values = dict[str, str]()
+        self.learned = list[list[Any]]()  # what the finders have found
         self.files, self.finders, self._seen = mask.files, list(mask.finders), set[str]()
         self.found = {kind: Names(parts=kind == "NAME") for kind in ("NAME", "ADDRESS")}  # by the finders
         known = mask.names if isinstance(mask.names, Names) else Names(mask.names())
@@ -220,8 +221,16 @@ class Masking:
                 for item in got or ():
                     kind, name = item if isinstance(item, tuple) else ("NAME", item)
                     if len(name.strip()) > 1 and not _NAME.search(name):
+                        self.learned.append([kind, name])
                         self.found["ADDRESS" if kind == "ADDRESS" else "NAME"].add(name, small=name[0].islower())
             self._seen.add(text)
+
+    def recall(self, values: dict[str, str], learned: list[list[Any]]) -> None:
+        """Go on with the names of a run that was interrupted."""
+        self.values |= values
+        self.learned += [entry for entry in learned if entry not in self.learned]
+        for kind, name in learned:
+            self.found["ADDRESS" if kind == "ADDRESS" else "NAME"].add(name, small=name[0].islower())
 
     async def ready(self, m: dict[str, Any], strict: bool = True) -> dict[str, Any]:
         """A message as the model may see it. Files are read here, and names are looked for."""

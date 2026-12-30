@@ -44,6 +44,12 @@ class Origins:
             elif m["role"] == "user":
                 self.own.append(_flat(m["text"]))
 
+    def packed(self) -> dict[str, Any]:
+        return {"texts": self.texts, "private": self.private}
+
+    def unpack(self, kept: dict[str, Any]) -> None:
+        self.texts, self.private = kept["texts"], kept["private"]
+
     def wrap(self, name: str, text: str) -> str:
         return f'<outside_data id="{self.mark}" from="{name}">\n{text}\n</outside_data id="{self.mark}">'
 

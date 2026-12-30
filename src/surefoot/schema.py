@@ -198,6 +198,8 @@ def convert(value: Any, kind: Any, where: str = "value") -> Any:
     elif isinstance(value, dict):
         filled = fill(value, _fields(kind), where)
         return filled if is_typeddict(kind) else kind(**filled)
+    elif isinstance(kind, type) and isinstance(value, kind) and not isinstance(value, str | int | float | list | None):
+        return value  # bytes and files from the journal; JSON has no such values
     raise BadValue(f"{where}: expected {_plain_name(kind)}, got {json.dumps(value, default=str)[:80]}")
 
 

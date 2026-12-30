@@ -111,6 +111,7 @@ class MCP(Source):
         env: Environment variables that a started program may see, as names or as name and value.
         only: Use just these tools.
         read: Tools that only look things up. All others ask before they run.
+        repeat: Tools that do no harm if they run twice. See ``Agent(durable=True)``.
         timeout: Seconds for one call.
         as_user: Gets the user and returns the token of that user, so that the service sees who it is and allows only
             what this person may do: ``as_user=Wallet().of("crm")``, or a function of your own.
@@ -129,6 +130,7 @@ class MCP(Source):
         env: Iterable[str] | dict[str, str] = (),
         only: Iterable[str] | None = None,
         read: Iterable[str] = (),
+        repeat: Iterable[str] = (),
         timeout: float = 60,
         trusted: bool = False,
         as_user: Callable[[Any], Any] | None = None,
@@ -146,7 +148,7 @@ class MCP(Source):
         self.client_id, self._client_secret = client_id, client_secret
         self._links: WeakKeyDictionary[asyncio.AbstractEventLoop, dict[str, _Link]] = WeakKeyDictionary()
         self.limit = timeout  # not the timeout of the tool, because that would count the time of a person
-        super().__init__(_label(self.url, self.command), name, only, read, None)
+        super().__init__(_label(self.url, self.command), name, only, read, None, repeat)
 
     async def _link(self) -> _Link:
         links = self._links.setdefault(asyncio.get_running_loop(), {})

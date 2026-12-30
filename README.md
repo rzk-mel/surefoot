@@ -56,6 +56,7 @@ surefoot dev
 | Pictures and flowcharts in documents | `agent.run("Explain the process", files=["leave.docx"])` |
 | Your own code for pictures and files | `Agent(read_images=my_function, readers={".vsdx": read_visio})` |
 | Thousands of inputs | `agent.bulk("in.csv", prompt="Classify: {text}", save="out.jsonl")` |
+| To go on after a crash, without doing anything twice | `Agent(name="payer", durable=True)` and `agent.resume_all()` |
 | Async code, such as FastAPI | `await agent.arun(...)`, `agent.astream(...)`, `await agent.abulk(...)` |
 | Costs of images, sound or searches in the total | `used("flux-2-pro", 1, "megapixel")` inside a tool |
 | Tools of an MCP server | `Agent(tools=[MCP("https://...")])`, or `MCP("npx -y some-server")` |
@@ -172,6 +173,21 @@ flow.run("coffee")
 Functions get what their parameters name: `input`, `state`, or any earlier step. Steps that do not wait for each other
 run at the same time. `flow.mermaid()` draws the picture.
 
+## After a crash
+
+```python
+agent = Agent("You pay invoices.", name="payer", tools=[pay], durable=True)
+agent.resume_all()  # when your program starts
+```
+
+Every step is written down before the next one begins, so another program can go on where this one has died. What was done is
+not done again. If it died in the middle of a payment, nobody can know whether the money has left: surefoot does not guess,
+it asks. Tools can also answer that themselves, with `@tool(was_done=...)`, or give `call_id()` to the bank, which stays the
+same.
+
+Our tests kill the program at every moment at which something is written, also with encrypted and sealed data, and let
+another one go on each time. Nothing was done twice, and nothing was lost.
+
 ## Do I need LangChain, or OpenAI?
 
 No. surefoot stands on its own, and its only dependency is an HTTP client. `from_langchain()` is there for people who
@@ -211,8 +227,7 @@ of scripts and serverless functions, a small install, and less code. Repeat it w
 What makes real runs faster: connections stay open between calls, lookups run at the same time, repeated context is
 cached where the provider supports it, and the record is written in the background.
 
-LangGraph has a large community, many integrations, JavaScript support and runs that survive a restart. surefoot 0.1 has
-none of these.
+LangGraph has a large community, many integrations and JavaScript support. surefoot 0.1 has none of these.
 
 ## Your data
 
@@ -228,7 +243,9 @@ none of these.
 
 ## Limits of this version
 
-- A run that is interrupted by a crash does not continue. `bulk` with `save` does.
+- Durable runs are kept in a file (SQLite). Programs on one computer share it. For several computers, each needs a folder of
+  its own, or a shared disk with working file locks.
+- If a program dies in the middle of a tool, surefoot asks whether it was done, unless the tool can say so itself.
 - Costs are estimates at standard list prices for current Claude, GPT and Gemini models, checked on 29 December 2026,
   with reads from and writes to the provider's cache. Your bill counts. A model without a known price shows "unknown",
   never zero. Set a price yourself under `[prices."model-name"]` in `surefoot.toml`.
@@ -241,7 +258,7 @@ none of these.
 - MCP: tools only, no resources or prompts.
 - Local models often have a small context. Set `context_limit` to match yours.
 
-Planned next: a server, evaluation, and generated documentation.
+Planned next: a queue, a server, evaluation, and generated documentation.
 
 ## Contributing
 

@@ -7,9 +7,6 @@ another program.
 from __future__ import annotations
 
 import asyncio
-import contextvars
-import functools
-import inspect
 import json
 import sqlite3
 import time
@@ -28,7 +25,7 @@ from .guard import Tampered
 from .record import new_id
 from .schema import plain, to_text
 from .settings import settings
-from .tools import Tool, _threads
+from .tools import Tool, offer
 
 TABLES = """
 create table if not exists actions (
@@ -150,7 +147,8 @@ async def undo_action(id: str, tools: Finder, by: str = "") -> Action:
     if not await asyncio.to_thread(_claim, action):
         raise SurefootError("Somebody else is undoing this right now.")
     try:
-        said = await _call(tool.undo, action)
+        # It gets what it asks for by name: arguments of the tool, and the result.
+        said = await offer(tool.undo, {**action.arguments, "result": action.result})
     except BaseException as error:
         await asyncio.shield(asyncio.to_thread(_finish, action.id, "failed", f"{type(error).__name__}: {error}", by))
         raise
@@ -169,20 +167,6 @@ def _finish(id: str, status: str, note: str, by: str) -> None:
     if status == "undone":
         action = get_action(id)
         lose(action.agent, action.tool, "it was taken back")
-
-
-async def _call(undo: Callable[..., Any], action: Action) -> Any:
-    """The function gets what it asks for by name: arguments of the tool, and ``result``."""
-    offers = {**action.arguments, "result": action.result}
-    takes = inspect.signature(undo).parameters
-    if any(p.kind is p.VAR_KEYWORD for p in takes.values()):
-        ready = offers
-    else:
-        ready = {name: offers[name] for name in takes if name in offers}
-    if inspect.iscoroutinefunction(undo):
-        return await undo(**ready)
-    work = functools.partial(contextvars.copy_context().run, undo, **ready)
-    return await asyncio.get_running_loop().run_in_executor(_threads, work)
 
 
 async def undo_run(run: str, tools: Finder, by: str = "") -> list[Action]:

@@ -10,13 +10,18 @@ from pathlib import Path
 _WAIT = 30.0  # seconds
 
 
-def open_database(file: Path, tables: str, columns: dict[str, dict[str, str]] | None = None) -> sqlite3.Connection:
-    """Open the file, and make it with its tables if it is new. ``columns`` were added to a table later."""
+def open_database(
+    file: Path, tables: str, columns: dict[str, dict[str, str]] | None = None, shared: bool = False
+) -> sqlite3.Connection:
+    """Open the file, and make it with its tables if it is new. ``columns`` were added to a table later.
+
+    A ``shared`` one can be closed by another thread.
+    """
     file.parent.mkdir(parents=True, exist_ok=True)
     ignore = file.parent / ".gitignore"
     if not ignore.exists():
         ignore.write_text("*\n", "utf-8")  # prompts, answers and documents do not belong in a repository
-    db = sqlite3.connect(file, timeout=_WAIT)
+    db = sqlite3.connect(file, timeout=_WAIT, check_same_thread=not shared)
     try:
         if os.name != "nt":
             file.chmod(0o600)

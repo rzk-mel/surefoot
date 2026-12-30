@@ -191,7 +191,7 @@ def reseal(files: Iterable[str | Path] = ()) -> dict[str, int]:
     """
     if not secret():
         raise SurefootError(f"Set {SECRET} first. `surefoot secret` makes a good one.")
-    from . import actions, approvals, earned, identity, limits, memory, switch
+    from . import actions, approvals, earned, identity, journal, limits, memory, switch
 
     kinds = {
         "keys": ("keys.db", identity.TABLES),
@@ -201,6 +201,7 @@ def reseal(files: Iterable[str | Path] = ()) -> dict[str, int]:
         "stops": ("stop.db", switch.TABLES),
         "cases": ("approvals.db", approvals.TABLES),
         "actions": ("actions.db", actions.TABLES),
+        "kept": ("journal.db", journal.TABLES),
     }
     folder, counts = Path(settings().path), dict[str, int]()
     places = [(folder / name, table) for table, (name, _) in kinds.items()]

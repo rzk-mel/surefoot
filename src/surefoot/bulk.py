@@ -6,12 +6,14 @@ import asyncio
 import csv
 import hashlib
 import json
+import os
 import sys
 from collections.abc import AsyncIterable, Iterable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from . import journal
 from .errors import LimitReached, NeedsApproval, SurefootError
 from .loop import check_outside, wait_for
 from .schema import plain
@@ -76,17 +78,19 @@ def bulk(
     max_cost: float | None = None,
     progress: bool | None = None,
     user: Any = None,
+    doubt: Any = None,
 ) -> BulkResult:
     """Run many inputs. One failure does not stop the others.
 
     ``inputs`` is a list, or a .csv or .jsonl file. ``prompt`` turns a row into text, for example
     ``"Classify: {review}"``. With ``save``, results go to a .jsonl file as they arrive. Run the same call
-    again to continue after a crash: finished inputs are skipped, and failed ones are tried again.
+    again to continue after a crash: finished inputs are skipped, and failed ones are tried again. An agent with
+    ``durable=True`` also goes on in the middle of an input, and ``doubt`` is the same as for ``resume()``.
     """
     check_outside("bulk", "await agent.abulk(...)")
     given = inputs if isinstance(inputs, str | Path) else list(inputs)
     return wait_for(abulk(what, given, prompt=prompt, parallel=parallel, save=save, max_cost=max_cost,
-                          progress=progress, user=user))  # fmt: skip
+                          progress=progress, user=user, doubt=doubt))  # fmt: skip
 
 
 async def abulk(
@@ -99,6 +103,7 @@ async def abulk(
     max_cost: float | None = None,
     progress: bool | None = None,
     user: Any = None,
+    doubt: Any = None,
 ) -> BulkResult:
     """bulk() for async code. ``inputs`` can also be an async iterator, such as the rows of a database.
 
@@ -117,7 +122,7 @@ async def abulk(
     await _nobody_to_ask(what)
     if progress is None:
         progress = sys.stderr.isatty()
-    return await _all(what, rows, parallel, Path(save) if save else None, max_cost, progress, user)
+    return await _all(what, rows, parallel, Path(save) if save else None, max_cost, progress, user, doubt)
 
 
 async def _nobody_to_ask(what: Any) -> None:
@@ -142,8 +147,11 @@ async def _all(
     max_cost: float | None,
     progress: bool,
     user: Any,
+    doubt: Any,
 ) -> BulkResult:
     finished = await asyncio.to_thread(_load, save)
+    safe = f"{await asyncio.to_thread(os.path.abspath, save)}#" if save and what.durable else ""
+    begun = await asyncio.to_thread(journal.jobs, what.name, what._what) if safe else {}
     result = BulkResult([Item(r) for r in rows])
     waiting = iter(enumerate(rows))
     spent, done = 0.0, 0
@@ -160,7 +168,11 @@ async def _all(
                 item.error = f"not started: max_cost of ${max_cost:.2f} was reached"
             else:
                 try:
-                    made = await what.arun(row, user=user)
+                    if id := begun.get(safe + key):
+                        made = await what.aresume(id, doubt=doubt)
+                    else:
+                        journal.job.set(safe and safe + key)
+                        made = await what.arun(row, user=user)
                     item.output, item.cost, item.run = made.output, made.cost, made.id
                     if max_cost is not None and made.cost is None:
                         raise LimitReached("max_cost needs a known price. Add it under [prices] in surefoot.toml.")
@@ -175,6 +187,9 @@ async def _all(
                     line = {"key": key, "input": row, "output": item.output, "error": item.error, "run": item.run}
                     out.write(json.dumps(line, ensure_ascii=False, default=plain) + "\n")
                     out.flush()
+                    if safe and item.ok:
+                        await asyncio.to_thread(os.fsync, out.fileno())
+                        await asyncio.to_thread(journal.delete, item.run)  # only now is nobody interested in it
             done += 1
             if progress:
                 print(f"\r{done}/{len(rows)}  ${spent:.4f}", end="", file=sys.stderr, flush=True)

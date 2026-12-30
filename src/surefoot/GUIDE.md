@@ -20,7 +20,7 @@ result.text, result.output, result.cost, result.saved, result.usage, result.seco
 print(result.trace())
 ```
 
-`Agent(instructions, *, model, tools, output, memory, require_sources, mask, limits, guards, outside, name, description, approve, max_steps, max_cost, context_limit, options, read_images, readers)`
+`Agent(instructions, *, model, tools, output, memory, require_sources, mask, limits, guards, outside, name, description, approve, max_steps, max_cost, context_limit, options, read_images, readers, durable)`
 
 - `model`: `claude-...`, `gpt-...`, `gemini-...`, `ollama/<name>`, `mistral/<name>` (also deepseek, xai, moonshot,
   zai, groq, cerebras, together, fireworks, huggingface, openrouter), a list to fall back on, or
@@ -363,7 +363,7 @@ agent = Agent("You help customers.", tools=[files, issues, shop, from_langchain(
   password in `SUREFOOT_LOGIN_KEY`.
 - A server can ask the user something while its tool runs, or want a page to be opened. The question appears in the
   terminal or as a form in `surefoot dev`. Where nobody is there, the server gets no answer.
-- `from_openapi`: `only=` and `read=` also take tags, and `"GET"` for all GET requests. YAML needs `pip install pyyaml`.
+- `from_openapi`: `only=`, `read=` and `repeat=` also take tags, and `"GET"` for all GET requests. YAML needs `pip install pyyaml`.
 - `surefoot lock app.py` writes `surefoot.lock`. From then on a tool that changes its description or parameters is refused
   until somebody runs the command again. Keep the file in git.
 
@@ -615,6 +615,48 @@ Everything else that reads files, such as `result.actions`, takes a moment only:
 
 Event types: `text`, `tool_start`, `tool_end`, `ask`, `approval`, `question`, `say`, `shrink`, `retry`, `switch`, `step_start`, `step_end`, `done`.
 
+### Go on after a crash
+
+```python
+from surefoot import Agent, call_id, tool
+
+
+@tool
+def pay(invoice: str, amount: float) -> str:
+    """Pay an invoice."""
+    return bank.pay(invoice, amount, key=call_id())  # the same key if it is repeated
+
+
+agent = Agent("You pay invoices.", name="payer", tools=[pay], durable=True)
+agent.resume_all()  # when your program starts: go on with everything that was interrupted
+```
+
+- `durable=True`, also for `Flow("name", durable=True)`, writes each step to `.surefoot/journal.db` before the next one begins.
+  After a crash, a new version or a power failure, `resume_all()` goes on from there. Finished tools and steps are not run
+  again, the model is not asked again for what it has said, and costs and limits are not counted twice. Agents inside of
+  an agent or a flow are part of it. It needs a `name`, and the folder has to survive, for example as a volume in Docker.
+- **If the program died in the middle of a tool, nobody knows whether it was done.** surefoot does not guess: the run waits
+  with `InDoubt`. Look, and then `agent.resume(id, doubt="done")`, `"again"`, `"stop"`, or `Done(result)` with what it has
+  returned. A function can decide, too: `resume_all(doubt=decide)` gets a `Doubt` with `tool`, `arguments` and `key`.
+- Better, so that nobody has to look: `@tool(effect="read")` and `@tool(repeat=True)` simply run again. `@tool(was_done=check)`
+  asks your function, which gets the arguments that it names, and `key`. It returns the result, `True` if that is not known,
+  or `None` if it was not done. For steps: `flow.step(..., repeat=True)`; a step with `retry` may run again anyway.
+  For tools from outside: `MCP(..., repeat=["set_status"])`, `from_openapi(..., repeat=["PUT", "DELETE"])`.
+- `call_id()` inside of a tool or step is a key that stays the same when it is repeated. Many payment services take one.
+- `resume_all()` returns the same as `bulk`: `.outputs`, and `.failed` for runs that need somebody. It leaves runs alone that
+  are at work in another program. For 30 seconds after the last sign of life it is not sure, and waits (6 on the same computer).
+- `surefoot resume app.py` does it in the terminal and asks about each doubt. `--list` only shows them, `--failed` also tries
+  those again that have ended with an error. From your code: `agent.interrupted()`, `agent.resume_all(failed=True)`.
+- Before you end a server, `await surefoot.pause_all()`: tools that are at work may finish, and nothing new begins.
+- A request of `Approval` stays open while the program is gone, and somebody can decide it meanwhile.
+- `bulk(..., save=...)` with a durable agent goes on in the middle of an input. Repeat the call as usual.
+- A step has to return something that can be written down: texts, numbers, lists, dicts, files, and dataclasses or pydantic
+  models that its function names: `def load(input) -> Order`.
+- Finished runs are deleted from the journal, others after 30 days. With `mask=`, it is encrypted. With `SUREFOOT_SECRET`,
+  changes and older copies are noticed. `surefoot forget` also deletes unfinished runs of the user. Those of others that
+  mention the user stay until they have ended.
+- Each step takes about 4 ms longer. Runs without `durable` are as fast as before.
+
 ## Flow
 
 Use a flow only when you must fix the order yourself. Otherwise give one agent several tools.
@@ -633,7 +675,7 @@ result.output, result.state["write"]
 
 - A step function gets values by parameter name: `input`, `state`, or the name of any step.
 - Steps that do not wait for each other run at the same time. `after=["a", "b"]` waits for both.
-- `step(..., retry=2, timeout=30)`. `flow.mermaid()` draws the flow.
+- `step(..., retry=2, timeout=30)`. `Flow("article", durable=True)` goes on after a crash, see above. `flow.mermaid()` draws the flow.
 - `run`, `stream`, `bulk` and their async forms work like on an agent.
 
 ## Tests

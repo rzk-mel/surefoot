@@ -42,7 +42,7 @@ class OutsideTool(Tool):
     """A tool whose function lives elsewhere. Its source checks the arguments."""
 
     def __init__(self, offer: Offer, name: str, reads: bool, timeout: float | None, source: str,
-                 trusted: bool = False, source_of: Source | None = None) -> None:  # fmt: skip
+                 trusted: bool = False, source_of: Source | None = None, repeat: bool = False) -> None:  # fmt: skip
         self.offer, self.name, self.source = offer, name, source
         self.__name__, self.__doc__ = name, offer.description
         self.description, self.schema = offer.description, offer.schema
@@ -50,6 +50,7 @@ class OutsideTool(Tool):
         self.ask, self.timeout = not reads, timeout
         self.outside = self.sends = not trusted
         self.source_of = source_of
+        self.repeat = repeat
         self.function, self.fields, self.is_async = self.__call__, {}, True
 
     def check(self, user: Any) -> None:
@@ -79,12 +80,19 @@ class Source:
     trusted = False  # True if nobody outside can write what its tools return
 
     def __init__(
-        self, label: str, name: str, only: Iterable[str] | None, read: Iterable[str], timeout: float | None
+        self,
+        label: str,
+        name: str,
+        only: Iterable[str] | None,
+        read: Iterable[str],
+        timeout: float | None,
+        repeat: Iterable[str] = (),
     ) -> None:
-        if isinstance(only, str) or isinstance(read, str):
-            raise SurefootError("only= and read= take a list of tool names.")
+        if isinstance(only, str) or isinstance(read, str) or isinstance(repeat, str):
+            raise SurefootError("only=, read= and repeat= take a list of tool names.")
         self.label, self.name, self.timeout = name or label, name, timeout
         self.only, self.read = None if only is None else list(only), list(read)
+        self.repeat = list(repeat)
         self._tools: list[Tool] | None = None
         self._busy: WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock] = WeakKeyDictionary()
 
@@ -102,7 +110,7 @@ class Source:
 
     def _choose(self, offers: list[Offer]) -> list[Offer]:
         names = {o.name for o in offers} | {t for o in offers for t in o.tags}
-        for wanted in [*(self.only or ()), *self.read]:
+        for wanted in [*(self.only or ()), *self.read, *self.repeat]:
             if wanted not in names:
                 some = ", ".join(sorted(o.name for o in offers)[:30]) or "none"
                 raise SurefootError(f"{self.label} has no tool {wanted!r}. It has: {some}.")
@@ -139,9 +147,9 @@ class Source:
         return token
 
     def _tool(self, offer: Offer) -> Tool:
-        reads = offer.name in self.read or bool(set(offer.tags) & set(self.read))
+        reads, repeat = (bool({offer.name, *offer.tags} & set(names)) for names in (self.read, self.repeat))
         return OutsideTool(offer, plain_name(f"{self.name}_{offer.name}" if self.name else offer.name), reads,
-                           self.timeout, self.label, self.trusted, self)  # fmt: skip
+                           self.timeout, self.label, self.trusted, self, repeat)  # fmt: skip
 
     def __repr__(self) -> str:
         return f"{type(self).__name__}({self.label})"
