@@ -96,6 +96,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     cases.add_argument("--no", metavar="ID", help="refuse a request")
     cases.add_argument("--reason", default="", help="why not; the agent reads it")
     cases.add_argument("--change", metavar="JSON", help="with --yes: agree, but with these arguments")
+    place = sub.add_parser("database", help="look at the Postgres of SUREFOOT_DATABASE, and make its tables")
+    place.add_argument("--copy", action="store_true", help="bring the data from the files in .surefoot to it")
     again = sub.add_parser("resume", help="go on with runs of durable=True that were interrupted")
     again.add_argument("file", nargs="?", default="app.py")
     again.add_argument("id", nargs="?", default="", help="one run; the beginning is enough. Without it: all of them")
@@ -301,6 +303,15 @@ def _approvals(args: argparse.Namespace) -> None:
         else:
             print(approval.approve(wanted, by=by, arguments=change))
         return
+
+
+def _database(args: argparse.Namespace) -> None:
+    from .move import copy, prepare
+
+    print(prepare())
+    if args.copy:
+        found = ", ".join(f"{n} {what}" for what, n in copy().items())
+        print(f"Copied: {found or 'nothing'}. The files stay as they are. Delete them when everything works.")
 
 
 def _resume(args: argparse.Namespace) -> int:

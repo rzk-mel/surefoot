@@ -50,6 +50,7 @@ def password(monkeypatch):
 # -- acting for a user -----------------------------------------------------
 
 
+@pytest.mark.files_only
 def test_the_wallet(password, project):
     w = Wallet()
     w.put("ani", "crm", "token-of-ani")
@@ -320,6 +321,7 @@ def fill(user, picture=None):
     return result
 
 
+@pytest.mark.files_only
 @pytest.mark.parametrize("sealed", [True, False])
 def test_everything_about_a_user_can_be_seen_and_deleted(sealed, password, project, monkeypatch, capsys):
     if sealed:
@@ -383,6 +385,7 @@ def test_decisions_for_others_stay_without_the_name():
     assert "(deleted)" in text
 
 
+@pytest.mark.files_only
 def test_a_picture_of_two_users_stays():
     fill("ani")
     fill("budi")
@@ -439,6 +442,7 @@ def put_back(backup):
     shutil.copytree(Path(backup) / "files", ".surefoot/files", dirs_exist_ok=True)
 
 
+@pytest.mark.files_only
 @pytest.mark.parametrize("sealed", [True, False])
 def test_a_backup_does_not_bring_anybody_back(sealed, password, project, monkeypatch, capsys):
     if sealed:
@@ -474,6 +478,7 @@ def test_a_backup_does_not_bring_anybody_back(sealed, password, project, monkeyp
     assert "zoraya" in [e.who for e in audit.entries()]
 
 
+@pytest.mark.files_only
 def test_only_what_is_older_is_deleted_again(project):
     fill("ani")
     record.flush()

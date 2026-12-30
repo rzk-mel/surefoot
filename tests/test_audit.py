@@ -92,6 +92,7 @@ def test_missing_last_lines_are_noticed_with_a_mark():
         audit.check(mark[:16])
 
 
+@pytest.mark.files_only
 def test_an_older_copy_of_the_whole_folder_is_noticed(secret, project):
     keys, memory = Keys(), Memory()
     mine = keys.add("budi")
@@ -135,6 +136,7 @@ def test_nobody_can_change_the_memory(change, secret):
         memory.add("more", "ani")
 
 
+@pytest.mark.files_only
 def test_nobody_can_reset_the_limits_or_the_stop(secret, project):
     agent = Agent(model=Scripted(*["ok"] * 9), limits=Limits(runs_per_day=1))
     agent.run("x", user="ani")
@@ -321,6 +323,7 @@ def test_the_secret_can_come_later(monkeypatch, capsys):
     assert "none was changed" in capsys.readouterr().out
 
 
+@pytest.mark.files_only
 def test_files_from_before_get_their_new_column(monkeypatch):
     import os
 

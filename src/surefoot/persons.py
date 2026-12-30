@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from . import actions, approvals, audit, identity, journal, limits, memory, wallet
-from .database import open_database
+from .database import begin, file_of, open_database, rows_of, tables_of
 from .errors import SurefootError
 from .guard import clean_marks, drop_part, guarded, remember_forgotten, when_forgotten
 from .loop import in_thread
@@ -23,30 +23,30 @@ from .settings import settings
 from .wallet import name_of
 
 GONE = "(deleted)"
-# The journal has a text, a number, or a proven person with the proof.
-_KEPT_USER = "cast(json_extract(user, case json_type(user) when 'array' then '$[0]' else '$' end) as text)"
 _KEY = re.compile(r"[0-9a-f]{32}\.[a-z]{3}")
 
 
 def _files(more: Iterable[str | Path]) -> dict[str, list[Path]]:
     """Every database by the tables that it has."""
-    folder = Path(settings().path)
-    found: dict[str, list[Path]] = {}
     extra = [Path(m) for m in more]
     for file in extra:
         if not file.is_file():
             raise SurefootError(f"{file} does not exist.")
-    for file in [*sorted(folder.glob("*.db")), *extra]:
-        with closing(sqlite3.connect(file, timeout=30)) as db:
-            for (table,) in db.execute("select name from sqlite_master where type = 'table'"):
-                found.setdefault(table, []).append(file)
-    return found
+    return tables_of(extra)
 
 
 def _rows(file: Path, query: str, values: tuple[Any, ...]) -> list[dict[str, Any]]:
-    with closing(sqlite3.connect(file, timeout=30)) as db:
-        db.row_factory = sqlite3.Row
+    with closing(rows_of(file)) as db:
         return [{k: v for k, v in dict(r).items() if k != "seal"} for r in db.execute(query, values)]
+
+
+def _kept(file: Path) -> list[dict[str, Any]]:
+    """The unfinished runs. Their user is a text, a number, or a proven person with the proof."""
+    found = _rows(file, "select id, name, user, status, started, error from kept where id = root order by id", ())
+    for row in found:
+        user = json.loads(row["user"] or "null")
+        row["user"] = "" if user is None else str(user[0] if isinstance(user, list) else user)
+    return found
 
 
 def export(user: Any, files: Iterable[str | Path] = ()) -> dict[str, Any]:
@@ -72,8 +72,8 @@ def export(user: Any, files: Iterable[str | Path] = ()) -> dict[str, Any]:
     made["actions"] = every("actions", "select * from actions where person = ? order by id", who)
     made["usage"] = every("used", "select space, at, runs, cost from used where user = ? order by at", f"u:{who}")
     made["keys"] = every("keys", "select id, created, expires, used, revoked from keys where person = ?", who)
-    mine = f"select id, name, status, started, error from kept where root = id and {_KEPT_USER} = ? order by id"  # noqa: S608
-    made["unfinished"] = every("kept", mine, who)
+    made["unfinished"] = [{k: r[k] for k in ("id", "name", "status", "started", "error")}
+                          for file in have.get("kept", ()) for r in _kept(file) if r["user"] == who]  # fmt: skip
     made["connected"] = [r["service"] for r in every("wallet", "select service from wallet where user = ?", who)]
     made["sent_to"] = sent_to(who, files)
     made["log"] = [{"at": e.at, "what": e.what, "data": e.data} for e in audit.entries(1_000_000)
@@ -84,10 +84,15 @@ def export(user: Any, files: Iterable[str | Path] = ()) -> dict[str, Any]:
 def sent_to(user: Any, files: Iterable[str | Path] = ()) -> list[str]:
     """The models and services outside of this computer that have got texts of a user, as far as it was recorded."""
     flush()
-    query = """select distinct e.name from events e join runs r on r.id = e.run
-               where r.user = ? and (json_extract(e.data, '$.model') is not null or
-               (e.kind = 'use' and json_extract(e.data, '$.cost') is not 0))"""
-    names = {r["name"] for f in _files(files).get("runs", ()) for r in _rows(f, query, (name_of(user),))}
+    query = "select e.name, e.kind, e.data from events e join runs r on r.id = e.run where r.user = ?"
+    names = set[str]()
+    for file in _files(files).get("runs", ()):
+        for row in _rows(file, query, (name_of(user),)):
+            data = json.loads(row["data"])
+            if isinstance(data, dict) and (
+                data.get("model") is not None or (row["kind"] == "use" and data.get("cost") != 0)
+            ):
+                names.add(row["name"])
     return sorted(n for n in names if n and not n.startswith(("ollama/", "local/")))
 
 
@@ -142,7 +147,7 @@ def forget_again(files: Iterable[str | Path] = ()) -> dict[str, int]:
             query = f"select distinct user as name from {table} where user like 'u:%'"  # noqa: S608
             names |= {r["name"][2:] for r in _rows(file, query, ())}
     for file in _files(files).get("kept", ()):
-        names |= {r["name"] for r in _rows(file, f"select {_KEPT_USER} as name from kept", ()) if r["name"]}  # noqa: S608
+        names |= {r["user"] for r in _kept(file) if r["user"]}
     total = dict[str, int]()
     found = when_forgotten(Path(settings().path), sorted(names))
     for who, (at, marks) in found.items():
@@ -175,10 +180,10 @@ def _forget(who: str, files: Iterable[str | Path], before: float, marks: list[st
             query = "delete from keys where person = ? and created < ?"
             add("keys", db.execute(query, (who, before)).rowcount)
     for file in have.get("kept", ()):  # a program that works on one of them right now stops
-        query = f"select id from kept where id = root and started < ? and {_KEPT_USER} = ?"  # noqa: S608
-        for row in _rows(file, query, (before, who)):
-            journal.delete(row["id"])
-            add("unfinished", 1)
+        for row in _kept(file):
+            if row["user"] == who and row["started"] < before:
+                journal.delete(row["id"])
+                add("unfinished", 1)
     for file in have.get("wallet", ()):
         with _wiped(file, wallet.TABLES) as db, db:
             query = "delete from wallet where user = ? and changed < ?"
@@ -234,13 +239,13 @@ def _drop_runs(file: Path, who: str, before: float) -> int:
                        "and at < ? and instr(data, ?)", (name, json.dumps(GONE), before, name))  # fmt: skip
         for key in used:  # the same picture can belong to somebody else, too
             if not db.execute("select 1 from events where instr(data, ?) limit 1", (key,)).fetchone():
-                (file.parent / "files" / key).unlink(missing_ok=True)
+                file_of(file, key).unlink(missing_ok=True)
     return count
 
 
 def _drop_cases(file: Path, who: str, before: float) -> int:
     with _wiped(file, approvals.TABLES) as db, db:
-        db.execute("begin immediate")
+        begin(db)
         count = db.execute("delete from cases where requester = ? and created < ?", (who, before)).rowcount
         # What this person has decided for others stays, without the name.
         name = json.dumps(who, ensure_ascii=False)
@@ -255,7 +260,7 @@ def _drop_cases(file: Path, who: str, before: float) -> int:
 
 def _drop_actions(file: Path, who: str, before: float) -> int:
     with _wiped(file, actions.TABLES) as db, db:
-        db.execute("begin immediate")
+        begin(db)
         count = db.execute("delete from actions where person = ? and at < ?", (who, before)).rowcount
         query = "select * from actions where by = ? and coalesce(undone, at) < ?"
         for row in db.execute(query, (who, before)).fetchall():
@@ -370,7 +375,7 @@ def _mentions(files: Iterable[str | Path], words: re.Pattern[str], who: str, wri
                         db.execute("update notes set text = ? where id = ?", (words.sub(GONE, r["text"]), r["id"]))
     for file in have.get("cases", ()):
         with _wiped(file, approvals.TABLES) as db, db:
-            db.execute("begin immediate")
+            begin(db)
             for (id,) in db.execute("select id from cases where requester != ?", (who,)).fetchall():
                 case = approvals._read(db, id)
                 old = [case.arguments, case.preview, case.reason, case.given]
@@ -384,7 +389,7 @@ def _mentions(files: Iterable[str | Path], words: re.Pattern[str], who: str, wri
                         approvals._put(db, case)
     for file in have.get("actions", ()):
         with _wiped(file, actions.TABLES) as db, db:
-            db.execute("begin immediate")
+            begin(db)
             for row in db.execute("select * from actions where person != ?", (who,)).fetchall():
                 action = actions._read(row)
                 new = [_in_json(row[5], words), _in_json(row[6], words), words.sub(GONE, row[11] or "")]
@@ -397,8 +402,8 @@ def _mentions(files: Iterable[str | Path], words: re.Pattern[str], who: str, wri
                 if write:
                     actions._put(db, (*row[:5], *new[:2], *row[7:11], new[2], *row[12:14]))
     for file in have.get("kept", ()):  # a run that somebody goes on with must find what it has written
-        for row in _rows(file, f"select id from kept where id = root and {_KEPT_USER} is not ?", (who,)):  # noqa: S608
-            left += any(words.search(t) for t in journal.texts(file, row["id"]))
+        for row in _kept(file):
+            left += row["user"] != who and any(words.search(t) for t in journal.texts(file, row["id"]))
     if write and left:
         why = "an open request, an unfinished run or an undo needs them"
         warnings.warn(f"{left} places still have it, because {why}.", stacklevel=3)

@@ -24,7 +24,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypeVar, get_type_hints
 
-from .database import open_database
+from .database import begin, exists, open_database
 from .errors import BadValue, SurefootError
 from .files import File
 from .guard import forget_old_marks, guarded, secret
@@ -57,6 +57,10 @@ deciding: ContextVar[Any] = ContextVar("deciding", default=None)  # who answers 
 
 class Taken(SurefootError):
     """Another program goes on with this run, or it was deleted."""
+
+
+class NotKept(SurefootError):
+    """The disk or the database does not work. The run must not go on, because nobody could take it up later."""
 
 
 class Paused(SurefootError):
@@ -220,7 +224,7 @@ def _change(root: str) -> Iterator[sqlite3.Connection]:
             yield db
         return
     with _open() as db, db:
-        db.execute("begin immediate")
+        begin(db, ("kept", root))
         yield db
 
 
@@ -343,7 +347,7 @@ def texts(file: str | Path, root: str) -> list[str]:
 
 
 def _row(id: str) -> dict[str, Any]:
-    if not _file().exists():
+    if not exists(_file()):
         raise SurefootError(f"There is no unfinished run {id!r}.")
     with _open() as db:
         rows = db.execute(f"{_EVERY} where root = id and substr(id, 1, ?) = ? limit 2", (len(id), id)).fetchall()
@@ -405,7 +409,6 @@ class _Heart:
         self.journals: dict[str, Journal] = {}
         self.lock = threading.Lock()
         self.pid = 0
-        self.anchor: sqlite3.Connection | None = None  # SQLite tidies up when the last one closes, which takes long
 
     @property
     def owners(self) -> set[str]:
@@ -414,27 +417,20 @@ class _Heart:
     def add(self, journal: Journal) -> None:
         with self.lock:
             if self.pid != os.getpid():  # new, or a fork without this thread
-                self.pid, self.journals, self.anchor = os.getpid(), {}, None
+                self.pid, self.journals = os.getpid(), {}
                 threading.Thread(target=self._beat, args=(self.pid,), name="surefoot-alive", daemon=True).start()
-            if self.anchor is None:
-                with contextlib.suppress(sqlite3.Error, OSError):  # whoever writes will say what is wrong
-                    self.anchor = open_database(_file(), TABLES, shared=True)
-                    self.anchor.execute("select 1 from kept").fetchone()  # only now is the file open
             self.journals[journal.owner] = journal
 
     def remove(self, journal: Journal) -> None:
         with self.lock:
             self.journals.pop(journal.owner, None)
-            if not self.journals and self.anchor:
-                self.anchor.close()
-                self.anchor = None
 
     def _beat(self, pid: int) -> None:
         while pid == os.getpid():
             time.sleep(BEAT)
             with self.lock:
                 owners = list(self.journals)
-            if not owners or not _file().exists():
+            if not owners or not exists(_file()):
                 continue
             with contextlib.suppress(sqlite3.Error, OSError), _open() as db, db:
                 db.executemany("update kept set seen = ? where owner = ?", [(time.time(), o) for o in owners])
@@ -463,7 +459,7 @@ async def pause_all(timeout: float = 30) -> int:
 
 def jobs(name: str, kind: str) -> dict[str, str]:
     """The runs that bulk() has begun and not written to its save file, by their place in it."""
-    if not _file().exists():
+    if not exists(_file()):
         return {}
     with _open() as db:
         query = "select place, id from kept where id = root and place != '' and name = ? and kind = ?"
@@ -472,7 +468,7 @@ def jobs(name: str, kind: str) -> dict[str, str]:
 
 def unfinished(name: str = "", kind: str = "") -> list[Unfinished]:
     """All runs that wait for somebody to go on with them, oldest first. Also those that are at work right now."""
-    if not _file().exists():
+    if not exists(_file()):
         return []
     with _open() as db:
         query = """select id, name, user, status, started, seen, error from kept
@@ -483,7 +479,7 @@ def unfinished(name: str = "", kind: str = "") -> list[Unfinished]:
 
 def holds(run: str) -> bool:
     """Whether a run is written down here, so that somebody will go on with it."""
-    if not _file().exists():
+    if not exists(_file()):
         return False
     with _open() as db:
         query = """select 1 from kept r join kept k on r.id = k.root
@@ -557,7 +553,7 @@ class Kept:
         with _open() as db:
             messages = db.execute("select data from kept_messages where run = ? order by n", (id,)).fetchall()
             calls = db.execute("select place, status, at, data from kept_calls where run = ? order by at, place", (id,))
-            self.calls = {p: {"status": s, "at": at, **loads(self._open(d))} for p, s, at, d in calls.fetchall()}
+            self.calls = {p: {"at": at, **loads(self._open(d)), "status": s} for p, s, at, d in calls.fetchall()}
         self.input, self.state = (loads(self._open(row[k]) or "{}") for k in ("input", "state"))
         self.messages = [loads(self._open(m[0])) for m in messages]
         self._last = list(self.messages)
@@ -588,7 +584,7 @@ class Kept:
             db.executemany("insert or replace into kept_messages values (?,?,?)", rows)
         for where, how, data in calls:
             db.execute("insert or replace into kept_calls values (?,?,?,?,?)",
-                       (id, where, how, now, self._close(dumps(data))))  # fmt: skip
+                       (id, where, how, now, self._close(dumps({"at": now, **data}))))  # fmt: skip
 
     async def save(self, state: dict[str, Any] | None = None, messages: list[Any] | None = None,
                    calls: Iterable[tuple[str, str, dict[str, Any]]] = (), status: str = "running") -> None:  # fmt: skip
@@ -622,7 +618,7 @@ class Kept:
         try:
             await asyncio.to_thread(write)
         except (OSError, sqlite3.Error) as error:
-            raise SurefootError(f"The run cannot be written down, so it stops here: {error}") from error
+            raise NotKept(f"The run cannot be written down, so it stops here: {error}") from error
         self.exists = True
         if messages is not None:
             self._last = messages

@@ -179,6 +179,7 @@ def test_what_is_recorded(docs, monkeypatch):
     assert event["data"]["candidates"][0]["after"] == 1
 
 
+@pytest.mark.files_only
 def test_only_numbers_are_recorded_if_wanted(docs, monkeypatch):
     from surefoot.settings import settings
 

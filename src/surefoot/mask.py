@@ -18,6 +18,7 @@ from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
 from typing import Any, Literal
 
+from .database import changing
 from .errors import SurefootError
 from .files import unpack
 from .reading import Names, finder, read_here
@@ -345,6 +346,10 @@ def _outside_names(text: str, pattern: re.Pattern[str] | Names, replace: Callabl
 
 def _key() -> bytes:
     """Stays the same, so that a conversation keeps its names after a restart."""
+    if settings().database:  # all servers have to use the same
+        with changing("mask.key") as now:
+            now[0] = found = now[0] or secrets.token_hex(32)
+            return bytes.fromhex(found)
     file = Path(settings().path) / "mask.key"
     try:
         return file.read_bytes()

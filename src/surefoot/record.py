@@ -20,7 +20,7 @@ from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any
 
-from .database import open_database
+from .database import drop_old_files, exists, file_of, open_database, rows_of, shared
 from .schema import plain
 from .settings import environment, settings
 
@@ -70,7 +70,7 @@ class Recorder:
 
     def __init__(self, folder: Path) -> None:
         self.folder, self.queue = folder, queue.SimpleQueue[Any]()
-        self.failed = False
+        self.failed, self.shared = False, shared(folder / "runs.db")
         self.thread = threading.Thread(target=self._work, name="surefoot-record", daemon=True)
         self.thread.start()
 
@@ -91,9 +91,16 @@ class Recorder:
                 if items and not self.failed:
                     db = db or self._open()
                     self._write(db, items)
+                    if self.shared:  # others need the connection, too
+                        db.close()
+                        db = None
             except (OSError, sqlite3.Error) as error:
-                self.failed = True
-                warnings.warn(f"surefoot stopped recording: {error}", stacklevel=1)
+                if self.shared and db:
+                    db.close()
+                    db = None
+                self.failed = not self.shared  # a server comes back, a full disk does not
+                what = "lost some lines of its record" if self.shared else "stopped recording"
+                warnings.warn(f"surefoot {what}: {error}", stacklevel=1)
             for event in waiting:
                 event.set()
 
@@ -125,9 +132,12 @@ class Recorder:
                             warnings.warn(f"an on_event listener failed: {error!r}", stacklevel=1)
 
     def _store(self, key: str, data: bytes) -> None:
-        folder = self.folder / "files"
-        folder.mkdir(exist_ok=True)
-        file = folder / key
+        file = file_of(self.folder / "runs.db", key)
+        if self.shared:
+            if not file.touch():
+                file.write_bytes(data)
+            return
+        file.parent.mkdir(exist_ok=True)
         if file.exists():
             file.touch()  # clear() goes by the time of the last use
             return
@@ -141,7 +151,7 @@ def stored_file(key: str) -> bytes | None:
     flush()
     if not re.fullmatch(r"[0-9a-f]{32}\.[a-z]{3}", key):
         return None
-    file = Path(settings().path) / "files" / key
+    file = file_of(Path(settings().path) / "runs.db", key)
     return file.read_bytes() if file.is_file() else None
 
 
@@ -152,7 +162,7 @@ _lock = threading.Lock()
 def recorder() -> Recorder | None:
     if settings().record == "off":
         return None
-    key = (os.getpid(), settings().path)
+    key = (os.getpid(), f"{settings().path} {settings().database} {settings().schema}")
     if key not in _recorders:
         with _lock:
             if key not in _recorders:
@@ -179,11 +189,11 @@ def connect() -> sqlite3.Connection | None:
     """The record for reading, or None if there is none yet."""
     flush()
     file = Path(settings().path) / "runs.db"
-    if not file.is_file():
+    if not exists(file):
         return None
-    db = sqlite3.connect(f"{file.absolute().as_uri()}?mode=ro", uri=True, timeout=10)
-    db.row_factory = sqlite3.Row
-    return db
+    if shared(file):
+        open_database(file, _TABLES, {"runs": _LATER}).close()  # it may be the first time
+    return rows_of(file)
 
 
 def _run(row: sqlite3.Row) -> dict[str, Any]:
@@ -234,16 +244,15 @@ def clear(older_than_days: float = 0) -> int:
     if db is None:
         return 0
     db.close()
-    db = sqlite3.connect(Path(settings().path) / "runs.db", timeout=10)
+    file = Path(settings().path) / "runs.db"
+    db = open_database(file, _TABLES, {"runs": _LATER})
     try:
         with db:
             limit = time.time() - older_than_days * 86400
             db.execute("delete from events where run in (select id from runs where started <= ?)", (limit,))
             count = db.execute("delete from runs where started <= ?", (limit,)).rowcount
         db.execute("vacuum")
-        for file in (Path(settings().path) / "files").glob("*"):
-            if file.stat().st_mtime <= limit:
-                file.unlink()
+        drop_old_files(file, limit)
         return count
     finally:
         db.close()

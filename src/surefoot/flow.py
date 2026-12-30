@@ -15,7 +15,7 @@ from .agent import Agent, Emit, Runnable
 from .engine import Result, Run, _money
 from .engine import running as around
 from .errors import LimitReached, SurefootError
-from .journal import Done, Doubt, InDoubt, Paused, Taken, ask_about, dumps, keepable, kind_of, place, revive
+from .journal import Done, Doubt, InDoubt, NotKept, Paused, Taken, ask_about, dumps, keepable, kind_of, place, revive
 from .schema import to_text
 from .switch import Stopped
 from .tools import _threads
@@ -408,7 +408,7 @@ class Flow(Runnable):
                 async with asyncio.timeout(step.timeout):
                     value = await self._call(step, state)
                 break
-            except (InDoubt, Paused, Stopped, Taken):
+            except (InDoubt, NotKept, Paused, Stopped, Taken):
                 raise
             except Exception as error:
                 if isinstance(error, TimeoutError) and step.timeout:

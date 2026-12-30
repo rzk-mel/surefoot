@@ -57,6 +57,7 @@ surefoot dev
 | Your own code for pictures and files | `Agent(read_images=my_function, readers={".vsdx": read_visio})` |
 | Thousands of inputs | `agent.bulk("in.csv", prompt="Classify: {text}", save="out.jsonl")` |
 | To go on after a crash, without doing anything twice | `Agent(name="payer", durable=True)` and `agent.resume_all()` |
+| To run on several servers or in the cloud | `SUREFOOT_DATABASE=postgresql://...` |
 | Async code, such as FastAPI | `await agent.arun(...)`, `agent.astream(...)`, `await agent.abulk(...)` |
 | Costs of images, sound or searches in the total | `used("flux-2-pro", 1, "megapixel")` inside a tool |
 | Tools of an MCP server | `Agent(tools=[MCP("https://...")])`, or `MCP("npx -y some-server")` |
@@ -186,7 +187,22 @@ it asks. Tools can also answer that themselves, with `@tool(was_done=...)`, or g
 same.
 
 Our tests kill the program at every moment at which something is written, also with encrypted and sealed data, and let
-another one go on each time. Nothing was done twice, and nothing was lost.
+another one go on each time. They also take away everything that had not reached the disk yet, as a power failure would.
+Nothing was done twice, and nothing was lost.
+
+## In production
+
+On your laptop, the data is in files in `.surefoot`, and there is nothing to set up. In the cloud, containers lose their
+files, and there are often several servers. Then one variable moves everything to Postgres, and your code stays the same:
+
+```bash
+pip install "surefoot[postgres]"
+export SUREFOOT_DATABASE="postgresql://user:password@host:5432/name"
+surefoot database
+```
+
+All servers share limits, approvals, memory, the emergency stop and unfinished runs, and go on with the work of one that has
+died. The [guide](src/surefoot/GUIDE.md#in-the-cloud-or-on-several-servers) has an example for a web server, and what to set.
 
 ## Do I need LangChain, or OpenAI?
 
@@ -243,8 +259,6 @@ LangGraph has a large community, many integrations and JavaScript support. suref
 
 ## Limits of this version
 
-- Durable runs are kept in a file (SQLite). Programs on one computer share it. For several computers, each needs a folder of
-  its own, or a shared disk with working file locks.
 - If a program dies in the middle of a tool, surefoot asks whether it was done, unless the tool can say so itself.
 - Costs are estimates at standard list prices for current Claude, GPT and Gemini models, checked on 29 December 2026,
   with reads from and writes to the provider's cache. Your bill counts. A model without a known price shows "unknown",

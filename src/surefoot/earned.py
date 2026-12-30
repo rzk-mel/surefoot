@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from . import audit
+from .database import exists
 from .errors import SurefootError
 from .guard import guarded
 from .settings import settings
@@ -107,7 +108,7 @@ class Earned:
 
 def lose(agent: str = "", tool: str = "", why: str = "") -> int:
     """Start to count again for a tool of an agent. Without names, for all."""
-    if not _file().exists():
+    if not exists(_file()):
         return 0
     with _open(write=True) as db:
         query = "? in ('', agent) and ? in ('', tool)"

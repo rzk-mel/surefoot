@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from . import audit
-from .database import open_database
+from .database import begin, open_database
 from .earned import lose
 from .errors import SurefootError
 from .guard import Tampered
@@ -106,7 +106,7 @@ def _put(db: sqlite3.Connection, values: Sequence[Any]) -> None:
 def _change(id: str, given: str | None, status: str, note: str, undone: float | None, by: str) -> bool:
     """Write a new state. With ``given``, only if the old one is still that."""
     with _open() as db, db:
-        db.execute("begin immediate")
+        begin(db, ("actions", id))
         row = db.execute("select * from actions where id = ?", (id,)).fetchone()
         if _read(row).status != (given or row[10]):
             return False

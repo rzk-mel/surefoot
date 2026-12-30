@@ -36,6 +36,7 @@ def test_keys():
         keys.add(" ")
 
 
+@pytest.mark.files_only
 def test_only_the_fingerprint_is_stored(project):
     key = Keys().add("budi")
     data = b"".join(f.read_bytes() for f in (project / ".surefoot").glob("keys.db*"))

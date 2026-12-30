@@ -3,6 +3,8 @@
 import asyncio
 import json
 import os
+import shutil
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -24,6 +26,7 @@ from surefoot import (
     Limits,
     SurefootError,
     call_id,
+    database,
     export,
     forget,
     from_openapi,
@@ -103,10 +106,11 @@ def killed_inside(done, **options):
 # -- real programs that are killed -----------------------------------------
 
 
-@pytest.mark.skipif(not hasattr(os, "fork"), reason="starting Python for every moment would take minutes")
 @pytest.mark.parametrize("what", ["agent", "flow"])
 @pytest.mark.parametrize("how", ["plain", "sealed", "masked"])
 def test_it_can_die_at_every_moment(what, how, project):
+    if how == "masked" and not hasattr(os, "fork"):
+        pytest.skip("starting Python for every moment takes a minute, and this is the same as elsewhere")
     env = os.environ | {"PYTHONWARNINGS": "ignore"}
     if how == "sealed":
         env["SUREFOOT_SECRET"] = SECRET
@@ -115,6 +119,25 @@ def test_it_can_die_at_every_moment(what, how, project):
         env |= {"MASKED": "1", "SUREFOOT_LOGIN_KEY": "a password"}
     command = [sys.executable, PROGRAM, what, "sweep"]
     done = subprocess.run(command, capture_output=True, text=True, env=env, check=False)
+    assert done.returncode == 0, done.stderr
+    assert int(done.stdout) >= 28
+
+
+@pytest.mark.files_only
+@pytest.mark.skipif(sys.platform != "linux" or not shutil.which("cc"), reason="needs Linux and a compiler")
+@pytest.mark.parametrize("what", ["agent", "flow"])
+@pytest.mark.parametrize("how", ["plain", "sealed"])
+def test_the_power_can_fail_at_every_moment(what, how, project):
+    """The next program finds only what was sure to be on the disk."""
+    subprocess.run(["cc", "-shared", "-fPIC", "-o", "power.so", PROGRAM.with_name("power.c"), "-ldl"], check=True)
+    (project / "disk").mkdir()
+    (project / "at").mkdir()
+    env = os.environ | {"PYTHONWARNINGS": "ignore", "LD_PRELOAD": str(project / "power.so"),
+                        "POWER_FROM": str(project / "at"), "POWER_TO": str(project / "disk")}  # fmt: skip
+    if how == "sealed":
+        env["SUREFOOT_SECRET"] = SECRET
+    command = [sys.executable, PROGRAM, what, "sweep"]
+    done = subprocess.run(command, capture_output=True, text=True, env=env, cwd=project / "at", check=False)
     assert done.returncode == 0, done.stderr
     assert int(done.stdout) >= 28
 
@@ -265,6 +288,7 @@ def test_the_conversation_goes_on_without_asking_the_model_again(project):
     assert [(r["id"], r["status"]) for r in list_runs()] == [(id, "done")]
 
 
+@pytest.mark.files_only
 def test_only_durable_runs_are_written_down(project):
     Agent(name="a", model=Scripted("Hi")).run("Hello")
     assert not journal._file().exists()
@@ -598,13 +622,16 @@ def test_a_changed_run_is_refused(project, monkeypatch):
         agent.resume(id, doubt="again")
 
 
+@pytest.mark.files_only
 def test_an_older_copy_is_refused(project, monkeypatch):
     monkeypatch.setenv(guard.SECRET, SECRET)
     done = []
     agent = killed_inside(done)
     id = agent.interrupted()[0].id
+    database.let_go()
     old = journal._file().read_bytes()
     agent.resume(id, doubt="again")
+    database.let_go()
     for file in journal._file().parent.glob("journal.db*"):
         file.unlink()
     journal._file().write_bytes(old)
@@ -636,6 +663,7 @@ def test_a_mask_keeps_the_journal_unreadable(project, monkeypatch):
     assert set(paid) == {"ani@example.com"}
 
 
+@pytest.mark.files_only
 def test_a_user_can_see_and_delete_unfinished_runs(project):
     agent = Agent(name="a", durable=True, model=Scripted("Hi", "Hi", "Hi"))
     id = die(agent, "Ask budi@example.com", moment=1, user="ani")
@@ -647,11 +675,14 @@ def test_a_user_can_see_and_delete_unfinished_runs(project):
     assert b"budi@example" not in journal._file().read_bytes()
 
 
+@pytest.mark.files_only
 def test_a_backup_does_not_bring_unfinished_runs_back(project):
     agent = Agent(name="a", durable=True, model=Scripted("Hi"))
     die(agent, moment=1, user="ani")
+    database.let_go()
     old = journal._file().read_bytes()
     forget("ani")
+    database.let_go()
     for file in journal._file().parent.glob("journal.db*"):
         file.unlink()
     journal._file().write_bytes(old)
@@ -729,12 +760,39 @@ def test_the_command(project, monkeypatch, capsys):
     assert main(["resume"]) == 0
 
 
+@pytest.mark.files_only
 def test_the_journal_says_when_it_cannot_write(project):
     settings.cache_clear()
     Path(".surefoot").write_text("a file, not a folder")
     agent = Agent(name="a", durable=True, model=Scripted("Hi"))
     with pytest.raises(SurefootError):
         agent.run("Go")
+
+
+def test_the_model_does_not_go_on_when_nothing_can_be_written(project, monkeypatch):
+    done = []
+
+    @tool(ask=False)
+    def pay() -> str:
+        """Pay."""
+        done.append(1)
+        return "paid"
+
+    def breaks(request):
+        monkeypatch.setattr(journal.Journal, "change", broken)
+        return call("pay")
+
+    def broken(self):
+        raise sqlite3.OperationalError("the disk is full")
+
+    change = journal.Journal.change
+    model = Scripted(breaks, "I could not pay.", "Paid.")
+    agent = Agent(name="a", durable=True, tools=[pay], model=model)
+    with pytest.raises(journal.NotKept, match="the disk is full"), pytest.warns(UserWarning, match="disk is full"):
+        agent.run("Go")
+    assert (done, len(model.requests)) == ([], 1)
+    monkeypatch.setattr(journal.Journal, "change", change)
+    assert len(agent.interrupted()) == 1
 
 
 def test_values():

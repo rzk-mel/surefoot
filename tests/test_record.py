@@ -26,6 +26,7 @@ def run(text="secret question", x="a"):
     return Agent("secret rules", model=Scripted(call("look", x=x), "secret answer"), tools=[look], name="a").run(text)
 
 
+@pytest.mark.files_only
 def test_everything_is_recorded_once(project):
     result = run()
     kept = record.get_run(result.id[:14])
@@ -58,6 +59,7 @@ def test_off_writes_nothing(project, monkeypatch):
     assert (record.list_runs(), record.get_run("x"), record.clear()) == ([], None, 0)
 
 
+@pytest.mark.files_only
 def test_a_broken_disk_does_not_stop_agents(project):
     (project / ".surefoot").write_text("a file, not a folder")
     with pytest.warns(UserWarning, match="stopped recording"):
@@ -210,6 +212,7 @@ def test_import_is_light():
     assert not {"httpx", "pydantic", "http.server", "anthropic", "openai"} & set(loaded)
 
 
+@pytest.mark.files_only
 def test_a_record_of_the_first_version_still_works(project):
     (project / ".surefoot").mkdir()
     db = sqlite3.connect(project / ".surefoot" / "runs.db")

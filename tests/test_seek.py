@@ -72,6 +72,7 @@ def test_short_and_other_texts():
         Wanted(["A."])
 
 
+@pytest.mark.files_only
 def test_pictures_of_others_that_show_somebody(reader, project, capsys):
     shows, other = saved(draw("KARTU PELANGGAN", "Nama : ZORAYA PUTRI", "Kota : Solo")), saved(draw("Order 4711"))
     look("budi", shows, other)
@@ -125,6 +126,7 @@ def test_a_picture_on_a_page_with_text_is_seen(reader, project):
     assert len(find_in_files("x", [NAME]).found) == 1
 
 
+@pytest.mark.files_only
 def test_other_files_names_and_what_cannot_be_read(reader, project, capsys):
     made = [
         File(b"name,city\nZoraya Putri,Solo\n", "list.csv"),
@@ -150,6 +152,7 @@ def test_other_files_names_and_what_cannot_be_read(reader, project, capsys):
     assert "zoraya_putri" not in json.dumps(export("budi"))
 
 
+@pytest.mark.files_only
 def test_nothing_is_half_deleted_without_the_reader(project, monkeypatch):
     look("budi", saved(draw("x")))
     look("ani", saved(draw("y")))

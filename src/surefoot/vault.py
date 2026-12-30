@@ -16,6 +16,7 @@ from functools import lru_cache
 from typing import Any
 
 from .errors import SurefootError
+from .settings import settings
 
 PASSWORD = "SUREFOOT_LOGIN_KEY"  # noqa: S105  the name of the variable, not a password
 _SERVICE, _NAME = "surefoot", "login-key"
@@ -64,6 +65,8 @@ def seal(text: str) -> str:
         salt = secrets.token_hex(16)
         about = {"by": "password", "salt": salt}
         key = _from_password(password, salt)
+    elif settings().database:
+        raise SurefootError(f"Other computers cannot use the keychain of this one. Set the same {PASSWORD} on all.")
     else:
         about, key = {"by": "keychain"}, _from_keychain(_SERVICE, True)
     return json.dumps({**about, "logins": fernet(key).encrypt(text.encode()).decode()})

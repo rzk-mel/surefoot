@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from . import engine
-from .database import open_database
+from .database import begin, open_database
 from .errors import SurefootError
 from .loop import in_thread
 from .record import new_id
@@ -209,7 +209,7 @@ class Wallet:
     def _claim(self, who: str, service: str, mine: str) -> bool:
         now = time.time()
         with self._open() as db, db:
-            db.execute("begin immediate")
+            begin(db, ("renewing", who, service))
             row = db.execute("select until from renewing where user = ? and service = ?", (who, service)).fetchone()
             if row and row[0] > now:
                 return False

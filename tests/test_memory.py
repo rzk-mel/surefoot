@@ -52,6 +52,7 @@ def test_nobody_touches_the_notes_of_others():
     assert memory.notes("ani") == []
 
 
+@pytest.mark.files_only
 def test_forgotten_means_gone(project):
     memory = Memory()
     memory.add("zanzibar", "ani")

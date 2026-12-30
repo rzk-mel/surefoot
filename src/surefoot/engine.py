@@ -23,12 +23,13 @@ from . import seeing
 from .actions import Action, list_actions, undo_run, write_down
 from .auto import hand_over_tool
 from .context import Gauge, shrink, size
+from .database import at_work
 from .earned import Earned
 from .errors import BadValue, LimitReached, ModelError, NeedsApproval, SurefootError
 from .files import PDF, File, Handed, Part, compose, handed, light, open_parts, pack, smaller, unpack
 from .guard import Tampered
 from .guards import Blocked, Guard
-from .journal import Done, Doubt, InDoubt, Kept, Paused, Taken, ask_about, dumps, enter, place, revive
+from .journal import Done, Doubt, InDoubt, Kept, NotKept, Paused, Taken, ask_about, dumps, enter, place, revive
 from .limits import Limits
 from .loop import check_outside, submit
 from .mask import RULE, Masking, Restorer
@@ -38,7 +39,7 @@ from .record import Recorder, new_id, recorder, run_row
 from .schema import convert, schema_of, to_text
 from .settings import settings
 from .sources import RULES, NoSources, Source, SourceList, clean, judge, packed
-from .switch import LOOK, Stopped, stopped
+from .switch import LOOK, Stopped, astopped
 from .tools import Tool, offer
 
 if TYPE_CHECKING:
@@ -213,7 +214,7 @@ class Run:
 
     async def enter(self) -> None:
         """Whether this run may begin: nobody has stopped it, and the user has something left."""
-        if why := stopped(self.name):
+        if why := await astopped(self.name):
             go_on = "" if "--seal" in why else " `surefoot start` lets it go on."
             raise Stopped(f"{self.name or self.kind} does not run, because {why.rstrip('.')}.{go_on}")
         limits, self.limits = self.limits, None  # a run that is refused is not counted
@@ -226,7 +227,7 @@ class Run:
         """End the run when somebody uses `surefoot stop` while it waits for something."""
         while not self.stopping:
             await asyncio.sleep(LOOK)
-            if why := stopped(self.name):
+            if why := await astopped(self.name):
                 self.note("stop", data={"reason": why}, line=f"  {why}")
                 self.stop()
 
@@ -444,6 +445,13 @@ _HARMLESS = frozenset(
 @asynccontextmanager
 async def running(run: Run, durable: bool, question: str) -> AsyncIterator[None]:
     """Everything around a run that is the same for agents and flows."""
+    with at_work():
+        async with _running(run, durable, question):
+            yield
+
+
+@asynccontextmanager
+async def _running(run: Run, durable: bool, question: str) -> AsyncIterator[None]:
     token = current.set(run)
     try:
         run.kept = await enter(run, durable, question)
@@ -1017,7 +1025,7 @@ class _Loop:
             run.put_down()
             if run.halted:
                 raise _Refused("The user stopped the run before this tool started.")
-            if why := stopped(self.agent.name, name):
+            if why := await astopped(self.agent.name, name):
                 if begun:
                     raise Stopped(f"{name} must not run now, because {why}. Nobody knows whether it was done before.")
                 raise _Refused(f"This tool must not run now, because {why}.")
@@ -1065,7 +1073,7 @@ class _Loop:
                 action = await self._write_down(tool, args, value, blind)
             if run.sources is not None and tool is not self.help:
                 text, named = _numbered(run.sources, name, args, value, text)
-        except (NeedsApproval, LimitReached, InDoubt, Paused, Stopped, Taken, asyncio.CancelledError):
+        except (NeedsApproval, LimitReached, InDoubt, NotKept, Paused, Stopped, Taken, asyncio.CancelledError):
             raise
         except _Refused as error:
             text = str(error)

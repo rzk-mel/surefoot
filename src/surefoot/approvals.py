@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from . import audit, engine
-from .database import open_database
+from .database import begin, open_database
 from .errors import SurefootError
 from .guard import Tampered
 from .identity import Identity, Person
@@ -230,7 +230,7 @@ class Approval:
 
         def write() -> None:
             with self._open() as db, db:
-                db.execute("begin immediate")
+                begin(db)
                 now = _read(db, case.id)
                 if now.arguments == case.arguments:
                     now.preview = case.preview
@@ -409,7 +409,7 @@ class Approval:
 
     def _move_on(self, id: str, why: str, deadline: float | None = None) -> None:
         with self._open() as db, db:
-            db.execute("begin immediate")
+            begin(db)
             case = _read(db, id)
             if case.status != "waiting" or (deadline is not None and case.deadline != deadline):
                 return  # somebody was faster
@@ -429,7 +429,7 @@ class Approval:
         self, seen: Case, step: dict[str, Any], needed: list[str], arguments: dict[str, Any], status: str, reason: str
     ) -> None:
         with self._open() as db, db:
-            db.execute("begin immediate")
+            begin(db)
             case = _read(db, seen.id)
             self._still_open(case)
             if (case.needed, case.arguments, case.given) != (seen.needed, seen.arguments, seen.given):
@@ -445,7 +445,7 @@ class Approval:
 
     def _cancel(self, id: str) -> None:
         with self._open() as db, db:
-            db.execute("begin immediate")
+            begin(db)
             case = _read(db, id)
             if case.status != "waiting":
                 return

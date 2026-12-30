@@ -15,6 +15,7 @@ from importlib.util import find_spec
 from pathlib import Path
 from typing import Any
 
+from .database import files_of, rows_of
 from .documents import READERS, Unreadable, pdf_texts, read
 from .errors import SurefootError
 from .files import IMAGES, PDF, File, pdf_pages, pictured_pages, sniff, usable
@@ -28,13 +29,14 @@ _ALIKE = {c: f"[{re.escape(group)}]" for group in ("il1|!", "o0", "s5$", "b8", "
 class KeptFile:
     """A copy of a picture or document in .surefoot."""
 
-    path: Path
+    path: Any  # or the same in Postgres
     names: list[str] = field(default_factory=list)
     why: str = ""  # it could not be read
 
     def __str__(self) -> str:
         name = ", ".join(self.names) or "without a name"
-        return f"{name} ({self.path})" + (f": {self.why}" if self.why else "")
+        where = self.path if isinstance(self.path, Path) else self.path.name
+        return f"{name} ({where})" + (f": {self.why}" if self.why else "")
 
 
 @dataclass(slots=True)
@@ -85,10 +87,9 @@ def kept_files(databases: Iterable[Path], who: str) -> list[KeptFile]:
     """All copies next to these databases, without those that only runs of this user have."""
     made = []
     for database in databases:
-        folder = database.parent / "files"
-        there = {f.name: KeptFile(f) for f in sorted(folder.glob("*")) if _KEY.fullmatch(f.name)}
+        there = {f.name: KeptFile(f) for f in files_of(database) if _KEY.fullmatch(f.name)}
         others, own = set[str](), set[str]()
-        with closing(sqlite3.connect(database, timeout=30)) as db:
+        with closing(rows_of(database)) as db:
             query = "select r.user, e.data from events e left join runs r on r.id = e.run"
             for user, data in db.execute(query):
                 keys = set(_KEY.findall(data)) & there.keys()

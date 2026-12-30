@@ -53,3 +53,6 @@ First version.
 - `Agent(durable=True)` and `Flow(durable=True)` go on after a crash: `resume_all()`, `resume()`, `interrupted()`, `pause_all()` and `surefoot resume`. What was finished is not done again.
 - `@tool(repeat=True)`, `@tool(was_done=...)`, `call_id()` and `repeat=` for tools from outside say what may happen twice. Otherwise surefoot asks.
 - `bulk(..., save=...)` with a durable agent goes on in the middle of an input.
+- `SUREFOOT_DATABASE=postgresql://...` keeps everything in Postgres instead of in files, for containers and several servers. `surefoot database` makes the tables, and `--copy` brings the data of the files.
+- Files stay open while runs are at work. Agents whose tools change something are about three times as fast.
+- A durable run stops when nothing can be written down, instead of telling the model that a tool has failed.
