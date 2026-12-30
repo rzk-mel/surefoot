@@ -56,6 +56,11 @@ if TYPE_CHECKING:
     from .sources import NoSources as NoSources
     from .tools import tool as tool
     from .units import used as used
+    from .waiting import Job as Job
+    from .waiting import afind_job as afind_job
+    from .waiting import awork as awork
+    from .waiting import find_job as find_job
+    from .waiting import work as work
     from .wallet import OAuth as OAuth
     from .wallet import Wallet as Wallet
     from .wallet import current_user as current_user
@@ -75,6 +80,11 @@ _HOME = {
     "END": "flow",
     "File": "files",
     "Flow": "flow",
+    "Job": "waiting",
+    "awork": "waiting",
+    "work": "waiting",
+    "find_job": "waiting",
+    "afind_job": "waiting",
     "Done": "journal",
     "Doubt": "journal",
     "InDoubt": "journal",

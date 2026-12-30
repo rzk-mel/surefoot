@@ -56,3 +56,5 @@ First version.
 - `SUREFOOT_DATABASE=postgresql://...` keeps everything in Postgres instead of in files, for containers and several servers. `surefoot database` makes the tables, and `--copy` brings the data of the files.
 - Files stay open while runs are at work. Agents whose tools change something are about three times as fast.
 - A durable run stops when nothing can be written down, instead of telling the model that a tool has failed.
+- `agent.later(...)` puts work into a queue, `agent.every("mon-fri 08:00", ...)` does it again and again, and `surefoot work app.py` is the worker. `surefoot jobs` and `surefoot schedule` show what there is. The same for flows.
+- `bulk(..., save=...)` with a durable agent also goes on if the program died between the end of a run and the note about it.

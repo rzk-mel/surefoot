@@ -1,4 +1,5 @@
 import json
+import threading
 
 import pytest
 
@@ -41,15 +42,19 @@ def test_a_question_is_checked_before_the_model_reads_it():
 
 
 def test_messages_during_the_run_are_checked_too():
+    ready = threading.Event()  # the tool can be faster than the line that gives the stream its name
+
     @tool(effect="read")
     def wait() -> str:
         """Wait."""
+        ready.wait(10)
         stream.say("bad words")
         return "ok"
 
     model = Scripted(call("wait"), "never")
     agent = Agent(model=model, tools=[wait], guards=[Guard(lambda t: "bad" not in t, on="question", say="No.")])
     stream = agent.stream("hi")
+    ready.set()
     assert stream.result().text == "No."
     assert len(model.requests) == 1
 

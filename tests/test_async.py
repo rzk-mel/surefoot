@@ -12,6 +12,7 @@ from surefoot import (
     Agent,
     Approval,
     Flow,
+    Job,
     Keys,
     Knowledge,
     Limits,
@@ -32,7 +33,8 @@ from surefoot.loop import background, submit, wait_for
 from surefoot.testing import Scripted, call
 
 PAIRS = {
-    Agent: ["run", "bulk", "undo", "resume", "resume_all", "interrupted"],
+    Agent: ["run", "bulk", "undo", "resume", "resume_all", "interrupted", "later"],
+    Job: ["refresh", "result", "cancel", "again", "decide"],
     Flow: ["run", "bulk", "resume", "resume_all", "interrupted"],
     Chat: ["run"],
     Result: ["undo"],

@@ -704,6 +704,54 @@ For structured answers, script a dict: `Scripted({"ok": True, "reason": "x"})`.
 `--tools` also offers the `@tool` functions. Give each agent a `description`, because the other side chooses by it.
 Nobody can be asked there, so tools that ask are refused. Use `approve=` with a function, or `ask=False`.
 
+## Later, and again and again
+
+```python
+from surefoot import Agent
+
+reporter = Agent("You write short reports.", name="reporter", tools=[read_sales])
+
+job = reporter.later("Report for the board", user="ani")  # returns at once
+reporter.later("Remind Budi", at="2027-01-31 08:00")  # or delay="2h"
+reporter.every("mon-fri 08:00", "Report of yesterday", zone="Asia/Jakarta")
+
+job.status  # as it was when it was read; job.refresh() reads it again
+job.result(timeout=60)  # waits for the end; in async code: await job.aresult()
+```
+
+```bash
+surefoot work app.py       # does the jobs and schedules, until you stop it
+surefoot jobs              # what waits, what was done, and what needs you
+surefoot schedule app.py   # when it begins the next time
+```
+
+- Jobs are in `.surefoot/queue.db`, or in Postgres. The program that calls `later()` may end. Agents and flows need a `name`,
+  and the worker needs the file in which they are.
+- Start as many workers as you like, on as many servers as you like. Every job is done by one of them.
+- A job is written down step by step, also without `durable=True`. If a worker dies, another one goes on where it was. If it
+  died in the middle of a tool that changes something, the job waits with the status `doubt`: `surefoot jobs --done ID` or
+  `--again ID`, or `job.decide(...)`. See "Go on after a crash" for how tools can answer that themselves.
+- What fails is tried again after 10 seconds, 1 minute, 5 minutes and so on, `tries=3` times. It goes on where it has failed, so
+  finished tools are not run again. After that it is `failed`, and `surefoot jobs --again ID` tries once more.
+- `key="order-7"`: the same key makes only one job. In a tool, `key=call_id()` keeps a repeated tool from making a second one.
+- `first=5` comes before jobs with a lower number. `files=` are read when the job is made.
+- `every()` takes `"15m"`, `"2h"`, `"08:00"`, `"mon-fri 08:00"`, or cron such as `"0 8 1 * *"`. For a time of the day it needs
+  `zone=`, or `zone = "Asia/Jakarta"` in `surefoot.toml`, because servers in the cloud use UTC. When the clocks change, nothing is
+  left out or done twice. `"15m"` means at 0, 15, 30 and 45 minutes past the hour.
+- The input of `every()` can be a function: `lambda day: f"Report for {day:%d %B}"`. It gets the time that was planned, and `None`
+  leaves this one out.
+- If no worker was there at the time, it is done if it is not more than `late="1h"` too late. It does not begin while the one
+  before is not over, unless `overlap=True`. Give it a `name=` if you want to change the rest later.
+- Nobody sits in front of a worker. Tools that ask need `approve="auto"`, a function, or `Approval(...)`. A job that waits for an
+  `Approval` takes one of the places in `--parallel 20`.
+- In your own program: `work(reporter)`, or beside a web server `asyncio.create_task(awork(reporter))`. A worker also goes on
+  with interrupted runs of `durable=True`, so it replaces the loop with `aresume_all()`.
+- When you end a worker (Ctrl+C, or SIGTERM from your cloud), tools at work may finish within 25 seconds, and the rest goes on in
+  the next one. For services that start a program by their own clock: `surefoot work app.py --once`.
+- `find_job(id)` finds a job again. Jobs that are over can be looked at for 7 days: `work(..., keep="30d")`.
+- `surefoot stop` holds all jobs until `surefoot start`. With `SUREFOOT_SECRET`, nobody can put work into the queue from outside,
+  or change for whom it is. With `mask=`, inputs and results are encrypted. `surefoot forget` deletes the jobs of a user.
+
 ## In the cloud, or on several servers
 
 Without anything else, surefoot keeps its data in SQLite files in `.surefoot`. That is right for one computer with a disk.
@@ -716,8 +764,8 @@ surefoot database          # makes the tables, and shows how long one question t
 surefoot database --copy   # once, if you want to bring what is in .surefoot
 ```
 
-Nothing in your code changes. All servers with the same address share runs, approvals, memory, limits, logins, stops, and
-unfinished runs of `durable=True`. Any Postgres from version 14 works, such as RDS, Cloud SQL, Azure, Supabase or Neon.
+Nothing in your code changes. All servers with the same address share runs, approvals, memory, limits, logins, stops,
+unfinished runs of `durable=True`, and the queue. Any Postgres from version 14 works, such as RDS, Cloud SQL, Azure, Supabase or Neon.
 
 A web server that goes on with the work of others that have died:
 
@@ -772,7 +820,7 @@ app = FastAPI(lifespan=lifespan)
 ## Settings, record and commands
 
 `surefoot.toml` has `[default]` and one section per environment, chosen with `SUREFOOT_ENV`. Keys: `model`, `max_steps`,
-`max_cost`, `context_limit`, `record` (`full`, `metadata`, `off`), `path`, `schema`, `connections`. Prices in dollars per million tokens go under
+`max_cost`, `context_limit`, `record` (`full`, `metadata`, `off`), `path`, `schema`, `connections`, `zone`. Prices in dollars per million tokens go under
 `[prices."model-name"]` with `input`, `output`, and optionally `cached`, `cache_write`, `cache_write_long`. Prices of
 other units go there too, in dollars for one unit. API keys stay in environment variables.
 

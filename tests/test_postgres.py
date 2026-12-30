@@ -25,6 +25,7 @@ from surefoot import (
     SurefootError,
     audit,
     database,
+    earned,
     export,
     forget,
     guard,
@@ -34,6 +35,7 @@ from surefoot import (
     record,
     switch,
     tool,
+    waiting,
 )
 from surefoot.cli import main
 from surefoot.settings import settings
@@ -377,6 +379,22 @@ def test_an_older_copy_is_noticed_and_forgets_again(project, monkeypatch):
     ask(f"update {schema}.notes set text = 'x'")
     with pytest.raises(guard.Tampered, match="changed from outside"):
         Memory().notes("zoraya")
+
+
+@real
+def test_tidying_up_leaves_the_seals_of_others_alone(project, monkeypatch):
+    """All tables have their seals in the same place here."""
+    monkeypatch.setenv(guard.SECRET, SECRET)
+    earned.lose("a", "pay", "it was wrong")
+    Memory().add("one", "ani")
+    job = Agent(name="a", model=Scripted("Hi")).later("x")
+    monkeypatch.setattr(journal, "_cleaned", 0.0)
+    journal._clean()
+    waiting.clean(3600)
+    with earned._open() as db:
+        assert db.execute("select count(*) from earned").fetchone() == (0,)
+    assert job.refresh().status == "waiting"
+    assert len(Memory().notes("ani")) == 1
 
 
 @real

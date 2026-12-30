@@ -10,7 +10,21 @@ from contextlib import closing
 from pathlib import Path
 from typing import Any
 
-from . import actions, approvals, audit, earned, guard, identity, journal, limits, memory, record, switch, wallet
+from . import (
+    actions,
+    approvals,
+    audit,
+    earned,
+    guard,
+    identity,
+    journal,
+    limits,
+    memory,
+    record,
+    switch,
+    waiting,
+    wallet,
+)
 from .database import SharedFile, changing, open_database, open_file, thing
 from .errors import SurefootError
 from .postgres import _known, where
@@ -29,6 +43,7 @@ STORES: dict[str, tuple[str, dict[str, dict[str, str]]]] = {
     "stop": (switch.TABLES + _HEADS, {}),
     "journal": (journal.TABLES + _HEADS, {}),
     "wallet": (wallet.TABLES, {}),
+    "queue": (waiting.TABLES + _HEADS, {}),
 }
 
 

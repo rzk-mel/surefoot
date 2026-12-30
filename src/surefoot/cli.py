@@ -96,6 +96,20 @@ def main(argv: Sequence[str] | None = None) -> int:
     cases.add_argument("--no", metavar="ID", help="refuse a request")
     cases.add_argument("--reason", default="", help="why not; the agent reads it")
     cases.add_argument("--change", metavar="JSON", help="with --yes: agree, but with these arguments")
+    worker = sub.add_parser("work", help="do the jobs of later() and every(), until you stop it")
+    worker.add_argument("file", nargs="?", default="app.py")
+    worker.add_argument("--parallel", type=int, default=20, help="how many jobs at the same time")
+    worker.add_argument("--once", action="store_true", help="end when nothing is left that can be done now")
+    line = sub.add_parser("jobs", help="see what waits, what was done, and what needs you")
+    line.add_argument("id", nargs="?", default="", help="show one with its result; the beginning is enough")
+    line.add_argument("--status", default="", help="waiting, running, done, failed, doubt or cancelled")
+    line.add_argument("--limit", type=int, default=30)
+    line.add_argument("--cancel", metavar="ID", help="do not do it, or stop it")
+    line.add_argument("--again", metavar="ID", help="try a failed one again, or repeat what was interrupted")
+    line.add_argument("--done", metavar="ID", help="what was interrupted was done, so go on after it")
+    line.add_argument("--by", default="", help="who does it, for the log")
+    clock = sub.add_parser("schedule", help="when the agents in a file begin by themselves")
+    clock.add_argument("file", nargs="?", default="app.py")
     place = sub.add_parser("database", help="look at the Postgres of SUREFOOT_DATABASE, and make its tables")
     place.add_argument("--copy", action="store_true", help="bring the data from the files in .surefoot to it")
     again = sub.add_parser("resume", help="go on with runs of durable=True that were interrupted")
@@ -303,6 +317,53 @@ def _approvals(args: argparse.Namespace) -> None:
         else:
             print(approval.approve(wanted, by=by, arguments=change))
         return
+
+
+def _work(args: argparse.Namespace) -> int:
+    from .load import load
+    from .waiting import work
+
+    apps = load(Path(args.file)).values()
+    clocks = sum(len(a.schedules) for a in apps)
+    if not args.once:
+        names = ", ".join(a.name for a in apps)
+        print(f"Works for {names}, with {clocks} schedules. Ctrl+C stops it in good order.", flush=True)
+    done, failed = work(*apps, parallel=args.parallel, once=args.once, tell=lambda text: print(text, flush=True))
+    print(f"{done} done, {failed} failed or in doubt")
+    return int(args.once and failed > 0)
+
+
+def _jobs(args: argparse.Namespace) -> None:
+    from .waiting import find, listed
+
+    if wanted := args.cancel or args.again or args.done:
+        job = find(wanted)
+        if args.cancel:
+            changed = job.cancel(by=args.by)
+        elif args.done:
+            changed = job.decide("done", by=args.by)
+        else:
+            changed = job.decide("again", by=args.by) or job.again(by=args.by)
+        print(job.refresh())
+        if not changed:
+            raise SurefootError(f"Nothing was changed, because the job is {job.status}.")
+        return
+    if args.id:
+        job = find(args.id)
+        print(job)
+        print(f"  tries {job.tries}, user {job.user or 'nobody'}, run {job.run or 'none yet'}")
+        if job.text or job.output is not None:
+            print(job.text or job.output)
+        return
+    found = listed(args.status, limit=args.limit)
+    print(*found, f"{len(found)} jobs", sep="\n")
+
+
+def _schedule(args: argparse.Namespace) -> None:
+    from .load import load
+
+    found = [s for a in load(Path(args.file)).values() for s in a.schedules]
+    print(*sorted(found, key=lambda s: s.next), f"{len(found)} schedules", sep="\n")
 
 
 def _database(args: argparse.Namespace) -> None:
