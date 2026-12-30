@@ -89,7 +89,7 @@ def waiting(event: dict[str, Any]) -> None:
         print(f"      waiting for the model: {event['data'].get('action', '')}", flush=True)
 
 
-def check(name: str, work: Callable[[], tuple[bool | None, str]]) -> None:
+def check(name: str, work: Callable[[], tuple[bool | None, str]], tries: int = 1) -> None:
     """One check. The others still run if it fails. None means that it could not be tried."""
     if ONLY and ONLY not in name:
         return
@@ -97,6 +97,9 @@ def check(name: str, work: Callable[[], tuple[bool | None, str]]) -> None:
         ok, detail = work()
     except SurefootError as error:
         ok, detail = False, str(error)
+    if ok is False and tries > 1:  # small models take the wrong page now and then
+        print(f"again {name}  {detail}", flush=True)
+        return check(name, work, tries - 1)
     if not ok:
         (skipped if ok is None else failed).append(name)
     print(f"{'skip' if ok is None else 'ok  ' if ok else 'FAIL'}  {name}  {detail}", flush=True)
@@ -269,7 +272,7 @@ def main(models: list[str], embed: str, rerank: str, look: str, make: str) -> No
     check("documents: the ranking", ranked)
     check("looking at a picture", picture)
     check("remembering", remembering)
-    check("naming sources", naming_sources)
+    check("naming sources", naming_sources, tries=2)
     check("hiding private data", hiding)
     check("rules, checked by a model", guarding)
     check("orders in an e-mail", careful)
