@@ -19,8 +19,8 @@ from typing import Any
 from PIL import Image, ImageDraw, ImageFont
 
 from surefoot import File
+from surefoot.eyes import describe
 from surefoot.files import pack
-from surefoot.knowledge import describe
 from surefoot.models import find
 
 # Boxes with their place (column, row), and arrows with what is written on them. A question gets a diamond.

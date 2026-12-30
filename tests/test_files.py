@@ -77,7 +77,7 @@ def test_large_pictures_are_made_smaller():
         (b"nonsense", "not supported"),
         (b"\0\0\0\x18ftypheic\0", "iPhones"),
         (b"\x89PNG\r\n\x1a\nbroken", "not a picture"),
-        (File(b"# x", "a.md"), "pass the path"),
+        (File(b"", "a.md"), "it is empty"),
     ],
 )
 def test_mistakes_are_explained(project, given, why):

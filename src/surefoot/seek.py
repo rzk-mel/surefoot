@@ -156,7 +156,7 @@ def _words(file: KeptFile) -> Iterator[tuple[str, bool]]:
             parts = read(copy, READERS)
         yield "\n".join(t for p in parts for t in (p.place, p.head, p.text)), False
         for figure in {f.name: f for p in parts for f in p.pictures}.values():
-            if isinstance(picture := usable(figure.data), str):
+            if isinstance(picture := usable(File(figure.data)), str):
                 raise SurefootError(f"{figure.name} in it: {picture}")
             yield _picture(picture), True
 

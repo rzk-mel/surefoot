@@ -20,7 +20,7 @@ result.text, result.output, result.cost, result.saved, result.usage, result.seco
 print(result.trace())
 ```
 
-`Agent(instructions, *, model, tools, output, memory, require_sources, mask, limits, guards, outside, name, description, approve, max_steps, max_cost, context_limit, options)`
+`Agent(instructions, *, model, tools, output, memory, require_sources, mask, limits, guards, outside, name, description, approve, max_steps, max_cost, context_limit, options, read_images, readers)`
 
 - `model`: `claude-...`, `gpt-...`, `gemini-...`, `ollama/<name>`, `mistral/<name>` (also deepseek, xai, moonshot,
   zai, groq, cerebras, together, fireworks, huggingface, openrouter), a list to fall back on, or
@@ -475,8 +475,63 @@ result.files[0].save("tea.png")
 - Flowcharts that are pictures are read by the model. `python scripts/check_diagrams.py MODEL` measures how well: of 22
   arrows in clean drawings, `ollama/qwen3-vl:4b-instruct` read 22, `ollama/gemma3:4b` 21 and `ollama/qwen2.5vl:3b` 8. Where
   arrows cross, all three also saw arrows that are not there, so have a person check what matters.
-- A model that cannot see gets the text alone, with a warning. EMF and WMF pictures, as from Visio, cannot be read: save the
-  document as PDF.
+- A model that cannot see gets the text alone, with a warning. EMF and WMF pictures, as from Visio, need a
+  function of yours (below), or the document as PDF.
+
+### Your own code for pictures and files
+
+`read_images=` and `readers=` work the same in `Agent` and in `Knowledge`.
+
+```python
+import subprocess
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from surefoot import Agent, File, Knowledge
+
+
+def my_eyes(picture: File):
+    """Return a text that takes the place of the picture, another picture, or None to leave it to the next."""
+    if picture.type in ("image/x-emf", "image/x-wmf"):  # from Visio and old drawings: LibreOffice makes a PNG
+        with TemporaryDirectory() as folder:
+            path = picture.save(Path(folder) / f"drawing.{picture.type[-3:]}")
+            own = f"-env:UserInstallation={Path(folder, 'profile').as_uri()}"  # so that several can run at once
+            subprocess.run(["soffice", own, "--headless", "--convert-to", "png", "--outdir", folder, path], check=True)
+            return File(path.with_suffix(".png").read_bytes(), "drawing.png")
+    if "stamp" in picture.name:
+        return ""  # nothing to see
+    return None
+
+
+def visio(path):
+    return "Warehouse A -> Shop East"  # or a list with texts and File objects, or a File such as the document as PDF
+
+
+agent = Agent("You explain processes.", read_images=my_eyes, readers={".vsdx": visio})
+docs = Knowledge("docs/", read_images=[my_eyes, "gemini-3.5-flash-lite"], readers={".vsdx": visio})
+```
+
+- A list is asked in its order, until somebody returns a text. In an agent, a picture that nobody has read goes to the model.
+- Functions may be `async def`. Others run in a thread, so slow ones do not hold up a server. An error in them ends the run; in
+  `Knowledge` it is the reason why that file is not used.
+- `File` has `name`, `data`, `type` and `save()`. Pictures of a document are called `report picture 2.png`, and pages of a PDF
+  `report page 3.jpg`. An agent also passes pictures that its tools return.
+- `readers=` go before the ones that are built in, so `{".docx": to_pdf}` can replace how Word files are read.
+- `Knowledge` reads every picture once. If the code of your function changes, everything is read again. It does not notice a
+  change in another function that yours calls: delete `.surefoot/knowledge-*.db` then.
+
+Where arrows cross, two models that have to agree are safer than one:
+
+```python
+async def two_agree(picture: File):
+    ask = "List every arrow of this flowchart as `from -> to`, one in a line, and nothing else."
+    first, second = [
+        set((await Agent(ask, model=m).arun("The flowchart:", files=[picture])).text.splitlines())
+        for m in ("gemini-3.5-flash-lite", "gpt-6-luna")
+    ]
+    doubt = first ^ second
+    return "\n".join(sorted(first & second)) + (f"\nNot sure: {'; '.join(sorted(doubt))}" if doubt else "")
+```
 
 ### Costs that are not tokens
 

@@ -47,3 +47,6 @@ First version.
 - `Mask(find="gliner/...")` hides single names in small letters and addresses with # or /, finds streets by their form, and leaves titles and jobs such as "Pak" or "our manager" alone.
 - Pictures inside of Word, PowerPoint, Excel and PDF files are no longer lost: the model gets them with their place, and `Knowledge(read_images=...)` writes down what they show. Flowcharts drawn with shapes, SmartArt and charts are read out of the file without a model.
 - Models that cannot see get the text of a document and a warning. Before, Ollama left pictures out without a word.
+- `Agent(read_images=...)` and `Knowledge(read_images=...)` take functions of yours, models, or a list of both. A function returns a text, another picture, or None.
+- `Agent(readers=...)` reads other kinds of files. Readers may also return a list with pictures, or another document such as a PDF, and may be async.
+- Files given to an agent are read in a thread, and all documents can also be bytes.

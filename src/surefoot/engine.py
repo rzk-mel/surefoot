@@ -24,7 +24,7 @@ from .auto import hand_over_tool
 from .context import Gauge, shrink, size
 from .earned import Earned
 from .errors import BadValue, LimitReached, ModelError, NeedsApproval, SurefootError
-from .files import PDF, File, Handed, handed, light, pack, smaller, unpack
+from .files import PDF, File, Handed, Part, compose, handed, light, open_parts, pack, smaller, unpack
 from .guard import Tampered
 from .guards import Blocked, Guard
 from .limits import Limits
@@ -405,7 +405,7 @@ _HARMLESS = frozenset(
 )
 
 
-async def run_agent(agent: Agent, given: Message, history: list[Message], run: Run) -> Result:
+async def run_agent(agent: Agent, given: Message, history: list[Message], run: Run, files: Any = None) -> Result:
     """Run an agent to the end."""
     token = current.set(run)
     run.begin()
@@ -414,6 +414,8 @@ async def run_agent(agent: Agent, given: Message, history: list[Message], run: R
     try:
         await run.enter()
         await agent.load()
+        if files:
+            given |= await _attached(agent, run, given["text"], files)
         result = await _Loop(agent, run).go(given, history)
         run.end("stopped" if result.stopped else "done", result.output)
     except asyncio.CancelledError:
@@ -437,6 +439,17 @@ async def run_agent(agent: Agent, given: Message, history: list[Message], run: R
     result.log = [f"{agent.name or 'agent'} ({result.seconds:.2f}s, {_money(run)})", *run.log]
     run.tell("done", result.text, data=result)
     return result
+
+
+async def _attached(agent: Agent, run: Run, text: str, files: Any) -> Message:
+    """The question with its files. They are read in a thread, because a long document must not hold up other runs."""
+    from .eyes import look_over
+
+    parts = await asyncio.to_thread(open_parts, files, agent.readers, bool(agent.eyes))
+    message = compose(text, await look_over(parts, agent.eyes) if agent.eyes else parts)
+    if run.masking and run.masking.files is False and any(not f.get("part") for f in message.get("files", ())):
+        raise SurefootError('Mask(files=False) does not allow pictures and PDFs. files="text" reads them here.')
+    return message
 
 
 def _money(run: Run) -> str:
@@ -899,8 +912,15 @@ class _Loop:
             {"ok": ok, "value": value, "seconds": seconds, "action": action},
         )
         message = {"role": "tool", "id": call["id"], "name": name, "text": text, "error": not ok}
-        if got and got.look and (shown := [pack(smaller(f)) for f in files if f.is_image or f.type == PDF]):
-            message["files"] = shown
+        shown = [f for f in files if f.is_image or f.type == PDF or (self.agent.eyes and f.type.startswith("image/"))]
+        if got and got.look and shown:
+            if self.agent.eyes:
+                from .eyes import look_over
+
+                seen = compose("", await look_over([Part(f.name, f) for f in shown], self.agent.eyes))
+                message |= {"text": f"{text}\n{seen['text']}".strip(), "files": seen.get("files", [])}
+            else:
+                message["files"] = [pack(smaller(f)) for f in shown]
             if mask:
                 message = await mask.ready(message, strict=False)
         if origin:

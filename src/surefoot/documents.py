@@ -6,16 +6,18 @@ place it comes from, such as a heading, a page or a row.
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import csv
 import datetime as dt
+import inspect
 import io
 import json
 import posixpath
 import re
 import xml.etree.ElementTree as ET
 import zipfile
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from html.parser import HTMLParser
 from importlib.util import find_spec
@@ -24,6 +26,8 @@ from typing import IO, Any
 
 from .drawings import Drawings, Figure
 from .errors import SurefootError
+from .files import PICTURES as PICTURES
+from .files import File, pictured_pages
 
 _LARGEST = 200_000_000  # bytes of an unpacked Office file; a tiny file can unpack to a huge one
 
@@ -46,7 +50,8 @@ class Section:
     pictures: list[Figure] = field(default_factory=list)  # their names stand in brackets in the text
 
 
-Reader = Callable[[Path], "str | Iterable[Section]"]
+# A reader may also return a file, such as the document as PDF, or a list with texts and pictures.
+Reader = Callable[[Path], Any]
 
 
 def _text(path: Path) -> str:
@@ -223,8 +228,6 @@ def _pdf(path: Path) -> Iterator[Section]:
         raise Unreadable('the PDF has only pictures. A model can read them: read_images="gemini-3.5-flash-lite"')
     pictured = set[int]()
     if find_spec("pypdfium2"):
-        from .files import pictured_pages
-
         with contextlib.suppress(SurefootError):
             pictured = set(pictured_pages(path.read_bytes(), large=True))
     for i, text in enumerate(texts, 1):
@@ -423,7 +426,6 @@ def _cell(cell: ET.Element, shared: list[str], dates: set[int], late: bool) -> s
     return value
 
 
-PICTURES = (".png", ".jpg", ".jpeg", ".webp", ".gif", ".heic")
 READERS: dict[str, Reader] = {
     ".md": _markdown, ".markdown": _markdown, ".txt": _plain, ".rst": _plain, ".yaml": _plain, ".yml": _plain,
     ".html": _html, ".htm": _html, ".csv": _csv, ".tsv": _csv, ".json": _json, ".jsonl": _jsonl,
@@ -431,11 +433,25 @@ READERS: dict[str, Reader] = {
 }  # fmt: skip
 
 
-def read(path: Path, readers: dict[str, Reader]) -> list[Section]:
+def read(path: Path, readers: Mapping[str, Reader]) -> list[Section]:
     """The sections of a file."""
+    found = read_own(readers[path.suffix.lower()], path)
+    if isinstance(found, File):
+        raise Unreadable("its reader returned a file")
+    return found
+
+
+def read_own(reader: Reader, path: Path) -> list[Section] | File:
+    """What a reader makes of a file. An async one gets a loop of its own, because this runs in a thread."""
     try:
-        made = readers[path.suffix.lower()](path)
-        found = [Section(made)] if isinstance(made, str) else list(made)
+        made = reader(path)
+        if inspect.isawaitable(made):
+            made = asyncio.run(_wait(made))
+        if isinstance(made, File):
+            return made
+        if isinstance(made, bytes):
+            return File(made, f"{path.stem}{'.pdf' if made[:5] == b'%PDF-' else ''}")
+        found = [Section(made)] if isinstance(made, str) else _sections(made)
     except (OSError, ET.ParseError, RecursionError) as error:
         raise Unreadable(str(error)) from None
     except Unreadable:
@@ -448,6 +464,26 @@ def read(path: Path, readers: dict[str, Reader]) -> list[Section]:
     if not found:
         raise Unreadable("it is empty")
     return found
+
+
+async def _wait(work: Awaitable[Any]) -> Any:
+    return await work
+
+
+def _sections(made: Iterable[Any]) -> list[Section]:
+    """Texts and pictures in a list become one text, with the pictures at their place."""
+    items, lines, pictures = list(made), list[str](), list[Figure]()
+    if all(isinstance(i, Section) for i in items):
+        return items
+    for item in items:
+        if isinstance(item, File):
+            pictures.append(Figure(f"picture {len(pictures) + 1}", item.data, Path(item.name).suffix.lower()))
+            lines.append(f"[{pictures[-1].name}]")
+        elif isinstance(item, str):
+            lines.append(item)
+        else:
+            raise SurefootError(f"A reader must return texts and files, not {type(item).__name__}.")
+    return [Section("\n".join(lines), pictures=pictures)]
 
 
 # -- passages --------------------------------------------------------------

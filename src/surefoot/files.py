@@ -7,18 +7,25 @@ import ctypes
 import hashlib
 import io
 import re
+import tempfile
 import warnings
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any, TypeVar
 
 from .drawings import MOST, Figure
 from .errors import SurefootError
 
+if TYPE_CHECKING:
+    from .documents import Reader
+
 IMAGES = {"image/png": ".png", "image/jpeg": ".jpg", "image/gif": ".gif", "image/webp": ".webp"}
 PDF = "application/pdf"
+PICTURES = (".png", ".jpg", ".jpeg", ".webp", ".gif", ".heic", ".bmp", ".tif", ".tiff", ".emf", ".wmf", ".svg")
+_DRAWINGS = {".emf": "image/x-emf", ".wmf": "image/x-wmf", ".svg": "image/svg+xml"}
+T = TypeVar("T")
 _LARGEST = 50_000_000  # bytes of one file
 _SIDE, _HEAVY = 2000, 3_500_000  # pixels and bytes; models make larger pictures smaller anyway, or refuse them
 
@@ -37,6 +44,10 @@ def sniff(data: bytes) -> str:
         return PDF
     if data[4:8] == b"ftyp" and data[8:12] in (b"heic", b"heix", b"mif1", b"msf1", b"heim", b"heis"):
         return "image/heic"
+    if data[:4] == b"\1\0\0\0" and data[40:44] == b" EMF":
+        return "image/x-emf"
+    if data[:4] == b"\xd7\xcd\xc6\x9a":
+        return "image/x-wmf"
     return ""
 
 
@@ -47,9 +58,10 @@ class File:
     data: bytes = field(repr=False)
     name: str = ""
     type: str = ""
+    path: Path | None = field(default=None, repr=False, compare=False)  # where it lies, if surefoot has opened it
 
     def __post_init__(self) -> None:
-        self.type = sniff(self.data) or self.type
+        self.type = sniff(self.data) or self.type or _DRAWINGS.get(Path(self.name).suffix.lower(), "")
         self.name = self.name or f"file{IMAGES.get(self.type, '.pdf' if self.type == PDF else '')}"
 
     @property
@@ -93,48 +105,100 @@ def open_file(given: Any) -> File:
     try:
         if path.stat().st_size > _LARGEST:
             raise SurefootError(f"{path} is larger than {_LARGEST // 1_000_000} MB.")
-        return File(path.read_bytes(), path.name)
+        return File(path.read_bytes(), path.name, path=path)
     except OSError as error:
         raise SurefootError(f"{path} cannot be read: {error}") from None
 
 
-def attach(text: str, given: Iterable[Any] | None) -> dict[str, Any]:
-    """A user message. Pictures and PDFs stay files, everything else becomes text."""
-    from .documents import READERS, Unreadable, read
+@dataclass(slots=True)
+class Part:
+    """One thing that was given with a question: a picture or PDF, or the text of a document with its pictures."""
 
-    message: dict[str, Any] = {"role": "user", "text": text}
+    name: str
+    file: File | None = None
+    text: str = ""
+    pictures: dict[str, File] = field(default_factory=dict)  # by the name in the text
+
+
+def attach(text: str, given: Any, readers: Mapping[str, Reader] | None = None) -> dict[str, Any]:
+    """A user message. Pictures and PDFs stay files, everything else becomes text."""
+    return compose(text, open_parts(given, readers))
+
+
+def open_parts(given: Any, readers: Mapping[str, Reader] | None = None, raw: bool = False) -> list[Part]:
+    """Read files. ``readers`` are your own ones, by ending. With ``raw``, pictures stay as they are."""
     if isinstance(given, str | bytes | Path | File):
         given = [given]
-    files, texts = [], []
-    for item in given or ():
-        file = open_file(item)
-        if file.is_image or file.type == PDF:
-            files.append(pack(smaller(file)))
-        elif file.type == "image/heic":
-            files.append(pack(_from_heic(file)))
+    return [_part(open_file(item), readers or {}, raw) for item in given or ()]
+
+
+def _part(file: File, own: Mapping[str, Reader], raw: bool) -> Part:
+    from .documents import READERS, Unreadable, read, read_own
+
+    ending = Path(file.name).suffix.lower()
+    try:
+        if ending in own:
+            made = on_disk(file, lambda path: read_own(own[ending], path))
+            if isinstance(made, File):
+                return _part(made, {}, raw)
+            sections = made
+        elif file.type == PDF or file.is_image:
+            return Part(file.name, file if raw or file.type == PDF else smaller(file))
+        elif file.type or ending in PICTURES:
+            ready = file if raw else usable(file)
+            if isinstance(ready, str):
+                raise SurefootError(f"{file.name}: {ready}.")
+            return Part(file.name, ready)
+        elif ending in READERS:
+            sections = on_disk(file, lambda path: read(path, READERS))
         else:
-            ending = Path(file.name).suffix.lower()
-            if ending not in READERS:
-                raise SurefootError(f"{file.name}: this kind of file is not supported.")
-            try:
-                parts = read(_on_disk(item, file), READERS)
-            except Unreadable as error:
-                raise SurefootError(f"{file.name}: {error}") from None
-            inside = "\n\n".join("\n".join(p for p in (s.place, s.head, s.text) if p) for s in parts)
-            shown, inside = _figures({p.name: p for s in parts for p in s.pictures}, inside, file.name)
-            files += shown
-            texts.append(f'<file name="{file.name}">\n{inside}\n</file>')
+            raise SurefootError(f"{file.name}: this kind of file is not supported. readers= can teach it.")
+    except Unreadable as error:
+        raise SurefootError(f"{file.name}: {error}") from None
+    inside = "\n\n".join("\n".join(p for p in (s.place, s.head, s.text) if p) for s in sections)
+    figures = {f.name: f for s in sections for f in s.pictures}
+    return Part(file.name, None, inside, {n: from_document(f, file.name) for n, f in figures.items()})
+
+
+def from_document(figure: Figure, document: str) -> File:
+    """A picture of a document as a file of its own."""
+    ending = IMAGES.get(sniff(figure.data)) or figure.ending
+    return File(figure.data, f"{Path(document).stem} {figure.name}{ending}")
+
+
+def on_disk(file: File, use: Callable[[Path], T]) -> T:
+    """Readers take a path, so a file that is only in memory gets one for a moment."""
+    if file.path:
+        return use(file.path)
+    with tempfile.TemporaryDirectory() as folder:
+        path = Path(folder) / Path(file.name).name
+        path.write_bytes(file.data)
+        return use(path)
+
+
+def compose(text: str, parts: Iterable[Part]) -> dict[str, Any]:
+    """The message with these parts."""
+    message: dict[str, Any] = {"role": "user", "text": text}
+    files: list[dict[str, Any]] = []
+    texts = []
+    for part in parts:
+        if part.file:
+            files.append(pack(part.file))
+            continue
+        shown, inside = _figures(part.pictures, part.text, part.name)
+        files += shown
+        texts.append(f'<file name="{part.name}">\n{inside}\n</file>')
     if files:
         message["files"] = files
     message["text"] = "\n\n".join([*texts, text])
     return message
 
 
-def _figures(figures: dict[str, Figure], text: str, document: str) -> tuple[list[dict[str, Any]], str]:
+def _figures(figures: Mapping[str, File], text: str, document: str) -> tuple[list[dict[str, Any]], str]:
     """The pictures of a document for a message, and its text, which says why some of them are missing."""
     made: list[dict[str, Any]] = []
     for name, figure in figures.items():
-        ready = usable(figure.data) if len(made) < MOST else f"it is not shown, because a file may bring {MOST}"
+        ready = usable(figure) if len(made) < MOST else f"it is not shown, because a file may bring {MOST}"
         if isinstance(ready, str):
             text = re.sub(rf"\[{name}(?=[]:])", lambda m, why=ready: f"{m[0]} ({why})", text)  # type: ignore[misc]
             warnings.warn(f"{document}, {name}: {ready}.", stacklevel=4)
@@ -145,25 +209,22 @@ def _figures(figures: dict[str, Figure], text: str, document: str) -> tuple[list
     return made, text
 
 
-def usable(data: bytes) -> File | str:
+def usable(file: File) -> File | str:
     """A picture in a form that models take, or why there is none."""
-    kind = sniff(data)
+    data, kind = file.data, sniff(file.data)
     try:
         if kind in IMAGES:
-            return smaller(File(data))
+            return smaller(File(data, file.name))
         if kind == "image/heic":
-            return _from_heic(File(data))
+            return _from_heic(file)
         if data[:2] == b"BM" or data[:4] in (b"II*\0", b"MM\0*"):
-            return _jpeg(_pillow("A BMP or TIFF picture").open(io.BytesIO(data)), "picture.jpg")
+            return _jpeg(_pillow("A BMP or TIFF picture").open(io.BytesIO(data)), Path(file.name).stem + ".jpg")
     except (SurefootError, OSError, ValueError) as error:
         return f"it cannot be read: {error}"
-    return "it is in a form that models cannot read, such as EMF; a PDF of the document would show it"
-
-
-def _on_disk(given: Any, file: File) -> Path:
-    if isinstance(given, str | Path):
-        return Path(given)
-    raise SurefootError(f"{file.name}: pass the path of this file. Only pictures and PDFs can be bytes.")
+    return (
+        "it is in a form that models cannot read, such as EMF; a PDF of the document would show it, "
+        "or read_images= with your own function"
+    )
 
 
 def pack(file: File) -> dict[str, str]:
