@@ -311,6 +311,8 @@ class Journal:
             db.execute("update kept set owner = ?, seen = ?, error = '', "
                        "status = case status when 'done' then 'done' else 'running' end where id = ?",
                        (journal.owner, time.time(), id))  # fmt: skip
+        # As it is now, and not as it was above: the last words of a dead program can still be on their way to a server.
+        row = dict(zip(_NAMES, now, strict=True))
         _heart.add(journal)
         if row["lock"]:
             from .vault import unseal

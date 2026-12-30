@@ -499,6 +499,36 @@ def test_two_programs_want_the_same_run(project, monkeypatch):
         assert sorted(ends, key=str) == ["Hi", None, None, None]
 
 
+def test_the_last_words_of_a_dead_program_count(project, monkeypatch):
+    """A server can still be writing them down when the next program begins to look."""
+    done = []
+    flow = Flow("f", durable=True).step("a", lambda input: done.append("a") or 1)
+    flow.step("b", lambda a: done.append("b") or 2, after="a")
+    id = die(flow, moment=2)  # b has begun
+    late = {}
+    with closing(sqlite3.connect(journal._file())) as db:
+        late["state"] = db.execute("select state from kept").fetchone()[0]
+        late["calls"] = db.execute("select * from kept_calls").fetchall()
+    with closing(sqlite3.connect(journal._file())) as db, db:  # as if this had not arrived yet
+        old = json.loads(late["state"]) | {"running": ["a#1"], "last": "", "visits": {"a": 1}, "count": 1}
+        db.execute("update kept set state = ?", (json.dumps(old),))
+        db.execute("delete from kept_calls where place = 'b#1'")
+        db.execute("update kept_calls set status = 'started', data = '{}' where place = 'a#1'")
+    look = journal._wait_until_gone
+
+    def and_then_it_arrives(run):
+        row = look(run)
+        with closing(sqlite3.connect(journal._file())) as db, db:
+            db.execute("update kept set state = ?", (late["state"],))
+            db.execute("delete from kept_calls")
+            db.executemany("insert into kept_calls values (?,?,?,?,?)", late["calls"])
+        return row
+
+    monkeypatch.setattr(journal, "_wait_until_gone", and_then_it_arrives)
+    assert flow.resume(id, doubt=Done(2)).output == 2
+    assert done.count("a") == 1
+
+
 def test_the_old_program_stops_when_another_one_has_its_run(project):
     done = []
 
