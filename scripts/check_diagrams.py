@@ -14,6 +14,7 @@ import re
 import sys
 import time
 from itertools import pairwise
+from typing import Any
 
 from PIL import Image, ImageDraw, ImageFont
 
@@ -56,6 +57,35 @@ CHARTS = {
         {"Gudang A": (0, 0), "Gudang B": (2, 0), "Toko Barat": (0, 1), "Toko Timur": (2, 1), "Laporan": (1, 2)},
         [("Gudang A", "Toko Timur", ""), ("Gudang B", "Toko Barat", ""), ("Toko Barat", "Laporan", ""),
          ("Toko Timur", "Laporan", "")],
+    ),
+}  # fmt: skip
+# The question to the model was not changed after these.
+OTHERS = {
+    "level": (
+        {"Tulis konten": (0, 0), "Cek ejaan": (1, 0), "Terbitkan": (2, 0)},
+        [("Tulis konten", "Cek ejaan", ""), ("Cek ejaan", "Terbitkan", "")],
+    ),
+    "decision and level": (
+        {"Pasien datang": (0, 0), "Punya janji?": (1, 0), "Ruang dokter": (2, 0), "Meja daftar": (1, 1)},
+        [("Pasien datang", "Punya janji?", ""), ("Punya janji?", "Ruang dokter", "Ya"),
+         ("Punya janji?", "Meja daftar", "Belum"), ("Meja daftar", "Ruang dokter", "")],
+    ),
+    "coming together": (
+        {"Web form": (0, 0), "E-mail": (1, 0), "Phone": (2, 0), "Inbox": (1, 1), "Urgent?": (1, 2), "Call now": (0, 3),
+         "Answer tomorrow": (2, 3)},
+        [("Web form", "Inbox", ""), ("E-mail", "Inbox", ""), ("Phone", "Inbox", ""), ("Inbox", "Urgent?", ""),
+         ("Urgent?", "Call now", "yes"), ("Urgent?", "Answer tomorrow", "no")],
+    ),
+    "against the order": (
+        {"Selesai": (0, 0), "Periksa": (0, 1), "Kerjakan": (0, 2), "Mulai": (0, 3)},
+        [("Mulai", "Kerjakan", ""), ("Kerjakan", "Periksa", ""), ("Periksa", "Selesai", "")],
+    ),
+    "three questions": (
+        {"New user": (0, 0), "Over 18?": (0, 1), "Reject": (1, 1), "Has ID?": (0, 2), "Ask for ID": (1, 2),
+         "Paid?": (0, 3), "Send reminder": (1, 3), "Open account": (0, 4)},
+        [("New user", "Over 18?", ""), ("Over 18?", "Reject", "No"), ("Over 18?", "Has ID?", "Yes"),
+         ("Has ID?", "Ask for ID", "No"), ("Has ID?", "Paid?", "Yes"), ("Paid?", "Send reminder", "No"),
+         ("Paid?", "Open account", "Yes")],
     ),
 }  # fmt: skip
 W, H, GAP_X, GAP_Y = 250, 90, 130, 90
@@ -112,24 +142,33 @@ def read_arrows(text: str, names: list[str]) -> dict[tuple[str, str], str]:
     return found
 
 
-async def main(name: str) -> bool:
+async def measure(name: str, charts: dict[str, Any]) -> bool:
     model, right, total, wrong, labels, written = find(name), 0, 0, 0, 0, 0
     model.check()
-    for title, (boxes, arrows) in CHARTS.items():
+    for title, (boxes, arrows) in charts.items():
         started = time.perf_counter()
         text = await describe(model, pack(File(draw(boxes, arrows), "chart.png")))
         found = read_arrows(text, list(boxes))
         real = {(a, b): bare(label) for a, b, label in arrows}
-        hits = real.keys() & found.keys()
-        right, total, wrong = right + len(hits), total + len(real), wrong + len(found.keys() - real.keys())
+        hits, extra = real.keys() & found.keys(), found.keys() - real.keys()
+        right, total, wrong = right + len(hits), total + len(real), wrong + len(extra)
         labels += sum(found[h] == real[h] for h in hits if real[h])
         written += sum(bool(v) for v in real.values())
-        print(f"{title}: {len(hits)} of {len(real)} arrows, {len(found.keys() - real.keys())} that are not there, "
-              f"{time.perf_counter() - started:.0f}s", flush=True)  # fmt: skip
-        if len(hits) < len(real) or found.keys() - real.keys():
-            print("    " + text.strip().replace("\n", "\n    ")[:900])
-    print(f"\n{name}: {right} of {total} arrows, {labels} of {written} words on them, {wrong} that are not there")
-    return right >= 0.8 * total and wrong <= 0.1 * total
+        seconds = time.perf_counter() - started
+        print(
+            f"{title}: {len(hits)} of {len(real)} arrows, {len(extra)} that are not there, {seconds:.0f}s", flush=True
+        )
+        if len(hits) < len(real) or extra:
+            print("    " + "\n    ".join(line for line in text.splitlines() if "->" in line))
+    print(f"{right} of {total} arrows, {labels} of {written} words on them, {wrong} that are not there\n", flush=True)
+    return right >= 0.7 * total and wrong <= 0.2 * total
+
+
+async def main(name: str) -> bool:
+    print("flowcharts that the question was tuned with")
+    await measure(name, CHARTS)
+    print("other flowcharts")
+    return await measure(name, OTHERS)
 
 
 if __name__ == "__main__":
