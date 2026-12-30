@@ -275,9 +275,20 @@ agent.run("What is open?", user="ani")
 
 - The service sees who it is, and allows only what this person may do. Every user has a connection of their own, and without
   a user the run ends. `from_openapi(..., as_user=...)` works the same.
-- `as_user=` is any function that gets the user and returns a token, also an async one, for example one that renews it.
-- `Wallet` keeps tokens encrypted, like your own logins: with the keychain, or `SUREFOOT_LOGIN_KEY` on a server. It does
-  not renew them. The model never sees a token.
+- `as_user=` is any function that gets the user and returns a token, also an async one. If it takes `refused=` as well, it is
+  called once more with the token that the service did not accept.
+- `Wallet` keeps tokens encrypted, like your own logins: with the keychain, or `SUREFOOT_LOGIN_KEY` on a server. The model
+  never sees a token.
+- Tokens that end are renewed by themselves, once also if many programs need it at the same time:
+
+```python
+wallet.put("ani", "crm", answer)  # the whole answer of the token endpoint, with refresh_token and expires_in
+renew = OAuth("https://crm.example.com/oauth/token", client_id="my-app", client_secret="CRM_SECRET")
+MCP("https://crm.example.com/mcp", as_user=wallet.of("crm", renew=renew))
+```
+
+  `renew=` can also be a function that gets the refresh token and returns such an answer. If the service does not renew it any
+  more, the tool says that the user has to connect again.
 - The list of tools comes from the first user and stays the same for all.
 
 ### Show or delete the data of a user
@@ -286,8 +297,14 @@ agent.run("What is open?", user="ani")
   runs with their files, requests, actions, usage, keys and tokens. From your code: `export("ani")`, `forget("ani")`.
 - The log keeps its lines, so that it stays complete, but nobody can find out any more whose they were.
 - Databases with their own `path=` are named: `surefoot forget ani --also notes.db`.
-- Not reached: texts of other users that mention the name, runs without `user=`, your own databases, backups, and what a
-  provider has kept. After you have put back a backup, delete again.
+- What others have said about the user stays, and the command says how much that is. `--mentions "Ani Wijaya" ani@example.com`
+  takes these texts out of it. Actions that can still be undone, and files, are left as they are.
+- After you have put back a backup: `surefoot forget --again` deletes everybody again who was forgotten before, and keeps what
+  is newer. `surefoot secret --seal` does it by itself. For that, a fingerprint of the name is kept outside of `.surefoot`,
+  next to the versions (`SUREFOOT_MARKS`).
+- At the end it names the models and services that have got texts of the user, also `sent_to("ani")`. surefoot cannot delete
+  anything there. OpenAI is asked not to store conversations (`store=false`).
+- Not reached: your own databases, and runs without `user=`.
 
 ### Limits and the emergency stop
 

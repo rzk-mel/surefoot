@@ -12,9 +12,11 @@ import hashlib
 import hmac
 import json
 import os
+import secrets
 import sqlite3
+import time
 import warnings
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import closing, contextmanager
 from pathlib import Path
 from typing import Any
@@ -91,9 +93,11 @@ def marks_folder() -> Path:
     return (Path(base) if base else Path.home() / ".local" / "state") / "surefoot"
 
 
-def _marks(work: Callable[[sqlite3.Connection], Any], wipe: bool = False) -> Any:
+def _marks(
+    work: Callable[[sqlite3.Connection], Any], wipe: bool = False, file: str = "marks.db", tables: str = _MARKS
+) -> Any:
     try:
-        with closing(open_database(marks_folder() / "marks.db", _MARKS)) as db:
+        with closing(open_database(marks_folder() / file, tables)) as db:
             if wipe:
                 db.execute("pragma secure_delete=on")
             with db:
@@ -151,6 +155,48 @@ def note(file: Path, part: str, version: int, back: bool = False) -> None:
         "seal = excluded.seal where ? or excluded.version > marks.version"
     )
     _marks(lambda db: db.execute(query, (*values, back)))
+
+
+# -- who was forgotten ------------------------------------------------------
+
+_FORGOTTEN = """
+create table if not exists salt (value text);
+create table if not exists forgotten (folder text, who text, at real, marks text, primary key (folder, who));
+"""
+
+
+def _forgotten(work: Callable[[sqlite3.Connection, Callable[[str], str]], Any]) -> Any:
+    def ready(db: sqlite3.Connection) -> Any:
+        db.execute("begin immediate")
+        if not (row := db.execute("select value from salt").fetchone()):
+            row = (secrets.token_hex(32),)
+            db.execute("insert into salt values (?)", row)
+        return work(db, lambda name: hmac.new(row[0].encode(), name.encode(), hashlib.sha256).hexdigest())
+
+    return _marks(ready, file="forgotten.db", tables=_FORGOTTEN)
+
+
+def remember_forgotten(folder: Path, name: str, marks: list[str]) -> None:
+    """Keep a fingerprint of the name outside of the folder, so that a backup does not bring this person back."""
+
+    def work(db: sqlite3.Connection, fingerprint: Callable[[str], str]) -> None:
+        key = (str(folder.resolve()), fingerprint(name))
+        old = db.execute("select marks from forgotten where folder = ? and who = ?", key).fetchone()
+        every = sorted({*marks, *(json.loads(old[0]) if old else ())})
+        db.execute("insert or replace into forgotten values (?,?,?,?)", (*key, time.time(), json.dumps(every)))
+
+    _forgotten(work)
+
+
+def when_forgotten(folder: Path, names: Iterable[str]) -> dict[str, tuple[float, list[str]]]:
+    """Those of the names that were forgotten, with the time and their marks in the log."""
+
+    def work(db: sqlite3.Connection, fingerprint: Callable[[str], str]) -> dict[str, tuple[float, list[str]]]:
+        query = "select who, at, marks from forgotten where folder = ?"
+        known = {who: (at, json.loads(m)) for who, at, m in db.execute(query, (str(folder.resolve()),))}
+        return {n: known[fingerprint(n)] for n in names if fingerprint(n) in known}
+
+    return _forgotten(work) or {}
 
 
 # -- parts of a table ------------------------------------------------------

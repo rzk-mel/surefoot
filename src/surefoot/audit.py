@@ -112,21 +112,25 @@ def _name_of(people: dict[str, tuple[str, str]], mark: str) -> str:
     return name
 
 
-def forget_name(name: str) -> int:
-    """Take a name out of the log. The lines stay, and nobody can find out any more whose they were."""
+def forget_name(name: str, only: Iterable[str] | None = None) -> tuple[int, list[str]]:
+    """Take a name out of the log. The lines stay, and nobody can find out any more whose they were.
+
+    Returns how many lines there are, and the marks in the place of the name. ``only`` are the marks to clear.
+    """
     with _open() as db:
         db.execute("pragma secure_delete=on")
         with db:
             db.execute("begin immediate")
             marks = [r[0] for r in db.execute("select id from people where name = ?", (name,))]
+            marks = [m for m in marks if only is None or m in only]
             query = "select count(*) from log where who = ? or instr(data, ?)"
             count = sum(db.execute(query, (m, m)).fetchone()[0] for m in marks)
-            db.execute("delete from people where name = ?", (name,))
+            db.executemany("delete from people where id = ?", [(m,) for m in marks])
             old = db.execute("select count(*) from log where who = ?", (name,)).fetchone()[0]
         db.execute("pragma wal_checkpoint(truncate)")
-    if old:
+    if old and only is None:
         warnings.warn(f"{old} lines of the log are from an older version and still have the name.", stacklevel=3)
-    return count
+    return count, marks
 
 
 def _last(db: sqlite3.Connection, newest: int, key: bytes) -> tuple[int, str]:

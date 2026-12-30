@@ -6,6 +6,7 @@ import json
 import re
 import sqlite3
 import time
+import warnings
 from collections.abc import Iterable
 from contextlib import closing
 from pathlib import Path
@@ -14,7 +15,7 @@ from typing import Any
 from . import actions, approvals, audit, identity, limits, memory, wallet
 from .database import open_database
 from .errors import SurefootError
-from .guard import clean_marks, drop_part, guarded
+from .guard import clean_marks, drop_part, guarded, remember_forgotten, when_forgotten
 from .record import flush
 from .settings import settings
 from .wallet import name_of
@@ -68,58 +69,120 @@ def export(user: Any, files: Iterable[str | Path] = ()) -> dict[str, Any]:
     made["usage"] = every("used", "select space, at, runs, cost from used where user = ? order by at", f"u:{who}")
     made["keys"] = every("keys", "select id, created, expires, used, revoked from keys where person = ?", who)
     made["connected"] = [r["service"] for r in every("wallet", "select service from wallet where user = ?", who)]
+    made["sent_to"] = sent_to(who, files)
     made["log"] = [{"at": e.at, "what": e.what, "data": e.data} for e in audit.entries(1_000_000)
                    if who in (e.who, e.data.get("person"))]  # fmt: skip
     return made
 
 
-def forget(user: Any, files: Iterable[str | Path] = (), *, by: str = "") -> dict[str, int]:
+def sent_to(user: Any, files: Iterable[str | Path] = ()) -> list[str]:
+    """The models and services outside of this computer that have got texts of a user, as far as it was recorded."""
+    flush()
+    query = """select distinct e.name from events e join runs r on r.id = e.run
+               where r.user = ? and (json_extract(e.data, '$.model') is not null or
+               (e.kind = 'use' and json_extract(e.data, '$.cost') is not 0))"""
+    names = {r["name"] for f in _files(files).get("runs", ()) for r in _rows(f, query, (name_of(user),))}
+    return sorted(n for n in names if n and not n.startswith(("ollama/", "local/")))
+
+
+def forget(
+    user: Any, files: Iterable[str | Path] = (), *, by: str = "", mentions: Iterable[str] = ()
+) -> dict[str, int]:
     """Delete everything about a user. In the log, only the name is taken away, so that it stays complete.
 
-    Texts of other users that mention this one, your own databases, backups, and what a model provider has kept are not
-    reached from here.
+    ``mentions`` are texts such as a full name or an address that are also taken out of what is stored about others. See
+    ``find_mentions()``. Your own databases and what a model provider has kept are not reached: ``sent_to(user)``, asked
+    before, says who that is. After a backup was put back, ``forget_again()`` deletes what came back with it.
     """
-    who = name_of(user)
+    who, words = name_of(user), _pattern(mentions)
     flush()
-    have, counts = _files(files), dict[str, int]()
     query = "select id from cases where requester = ? and status = 'waiting' and seen > ?"
-    if any(_rows(f, query, (who, time.time() - 30)) for f in have.get("cases", ())):
+    if any(_rows(f, query, (who, time.time() - 30)) for f in _files(files).get("cases", ())):
         raise SurefootError(f"An agent of {who} waits for an approval right now. Stop it first, or wait for its end.")
-    for file in have.get("notes", ()):
-        counts["notes"] = counts.get("notes", 0) + _drop(file, "notes", memory.TABLES, f"u:{who}")
-    for file in have.get("used", ()):
-        counts["usage"] = counts.get("usage", 0) + _drop(file, "used", limits.TABLES, f"u:{who}")
-    for file in have.get("runs", ()):
-        counts["runs"] = counts.get("runs", 0) + _drop_runs(file, who)
-    for file in have.get("cases", ()):
-        counts["requests"] = counts.get("requests", 0) + _drop_cases(file, who)
-    for file in have.get("actions", ()):
-        counts["actions"] = counts.get("actions", 0) + _drop_actions(file, who)
-    for file in have.get("keys", ()):
-        with guarded(file, identity.TABLES, ("keys",), write=True, wipe=True) as db:
-            counts["keys"] = counts.get("keys", 0) + db.execute("delete from keys where person = ?", (who,)).rowcount
-    for file in have.get("wallet", ()):
-        counts["connected"] = counts.get("connected", 0) + wallet.Wallet(file).delete(who)
-    counts["log"] = audit.forget_name(who)
+    counts = _forget(who, files, float("inf"), None)
+    if words:
+        counts["mentions"] = _mentions(files, words, who, write=True)[0]
     audit.write("forgotten", by)
-    for file in {f for files_of in _files(files).values() for f in files_of}:
-        with closing(open_database(file, "")) as db:
-            db.execute("vacuum")  # old versions of a row can still lie between the others
-            db.execute("pragma wal_checkpoint(truncate)")
-    clean_marks()
+    _clean(files)
     return {k: v for k, v in counts.items() if v}
 
 
-def _drop(file: Path, table: str, tables: str, who: str) -> int:
+def forget_again(files: Iterable[str | Path] = ()) -> dict[str, int]:
+    """After a backup was put back: delete everybody again who was forgotten before. Newer data of them stays."""
+    flush()
+    names = set[str]()
+    for table, column in (("runs", "user"), ("cases", "requester"), ("actions", "person"), ("keys", "person"),
+                          ("wallet", "user"), ("people", "name")):  # fmt: skip
+        for file in _files(files).get(table, ()):
+            query = f"select distinct {column} as name from {table} where {column} is not null"  # noqa: S608
+            names |= {r["name"] for r in _rows(file, query, ())}
+    for table in ("notes", "used"):
+        for file in _files(files).get(table, ()):
+            query = f"select distinct user as name from {table} where user like 'u:%'"  # noqa: S608
+            names |= {r["name"][2:] for r in _rows(file, query, ())}
+    total = dict[str, int]()
+    found = when_forgotten(Path(settings().path), sorted(names))
+    for who, (at, marks) in found.items():
+        for what, count in _forget(who, files, at, marks).items():
+            total[what] = total.get(what, 0) + count
+    if any(total.values()):
+        audit.write("forgotten again", people=len(found))
+        _clean(files)
+    return {k: v for k, v in total.items() if v}
+
+
+def _forget(who: str, files: Iterable[str | Path], before: float, marks: list[str] | None) -> dict[str, int]:
+    have, counts = _files(files), dict[str, int]()
+
+    def add(what: str, count: int) -> None:
+        counts[what] = counts.get(what, 0) + count
+
+    for file in have.get("notes", ()):
+        add("notes", _drop(file, "notes", "changed", memory.TABLES, f"u:{who}", before))
+    for file in have.get("used", ()):
+        add("usage", _drop(file, "used", "at", limits.TABLES, f"u:{who}", before))
+    for file in have.get("runs", ()):
+        add("runs", _drop_runs(file, who, before))
+    for file in have.get("cases", ()):
+        add("requests", _drop_cases(file, who, before))
+    for file in have.get("actions", ()):
+        add("actions", _drop_actions(file, who, before))
+    for file in have.get("keys", ()):
+        with guarded(file, identity.TABLES, ("keys",), write=True, wipe=True) as db:
+            query = "delete from keys where person = ? and created < ?"
+            add("keys", db.execute(query, (who, before)).rowcount)
+    for file in have.get("wallet", ()):
+        with _wiped(file, wallet.TABLES) as db, db:
+            query = "delete from wallet where user = ? and changed < ?"
+            add("connected", db.execute(query, (who, before)).rowcount)
+    lines, gone = audit.forget_name(who, marks)
+    add("log", lines)
+    if marks is None:
+        remember_forgotten(Path(settings().path), who, gone)
+    return counts
+
+
+def _clean(files: Iterable[str | Path]) -> None:
+    """Write every file anew, because old versions of a row can still lie between the others."""
+    for file in {f for files_of in _files(files).values() for f in files_of}:
+        with closing(open_database(file, "")) as db:
+            db.execute("vacuum")
+            db.execute("pragma wal_checkpoint(truncate)")
+    clean_marks()
+
+
+def _drop(file: Path, table: str, time_of: str, tables: str, who: str, before: float) -> int:
     """Take a user out of a sealed table, together with the seal, which has the name in it."""
     spaces = _rows(file, f"select distinct space from {table} where user = ?", (who,))  # noqa: S608
     count = 0
     for space in spaces:
         part = (table, space["space"], who)
         with guarded(file, tables, part, write=True, wipe=True) as db:
-            query = f"delete from {table} where space = ? and user = ?"  # noqa: S608
-            count += db.execute(query, part[1:]).rowcount
-        drop_part(file, part)
+            mine = "space = ? and user = ?"
+            count += db.execute(f"delete from {table} where {mine} and {time_of} < ?", (*part[1:], before)).rowcount  # noqa: S608
+            left = db.execute(f"select 1 from {table} where {mine} limit 1", part[1:]).fetchone()  # noqa: S608
+        if not left:
+            drop_part(file, part)
     return count
 
 
@@ -129,48 +192,146 @@ def _wiped(file: Path, tables: str) -> closing[sqlite3.Connection]:
     return closing(db)
 
 
-def _drop_runs(file: Path, who: str) -> int:
+def _drop_runs(file: Path, who: str, before: float) -> int:
     with _wiped(file, "") as db:
-        mine = "select id from runs where user = ?"
-        used = {k for (data,) in db.execute(f"select data from events where run in ({mine})", (who,))  # noqa: S608
+        mine = "select id from runs where user = ? and started < ?"
+        used = {k for (data,) in db.execute(f"select data from events where run in ({mine})", (who, before))  # noqa: S608
                 for k in _KEY.findall(data)}  # fmt: skip
         with db:
-            db.execute(f"delete from events where run in ({mine})", (who,))  # noqa: S608
-            count = db.execute("delete from runs where user = ?", (who,)).rowcount
+            db.execute(f"delete from events where run in ({mine})", (who, before))  # noqa: S608
+            count = db.execute("delete from runs where user = ? and started < ?", (who, before)).rowcount
             # Who was asked and has decided for others is also in their runs.
             name = json.dumps(who, ensure_ascii=False)
             db.execute("update events set data = replace(data, ?, ?) where kind in ('approval', 'waiting', 'answer') "
-                       "and instr(data, ?)", (name, json.dumps(GONE), name))  # fmt: skip
+                       "and at < ? and instr(data, ?)", (name, json.dumps(GONE), before, name))  # fmt: skip
         for key in used:  # the same picture can belong to somebody else, too
             if not db.execute("select 1 from events where instr(data, ?) limit 1", (key,)).fetchone():
                 (file.parent / "files" / key).unlink(missing_ok=True)
-        db.execute("pragma wal_checkpoint(truncate)")
     return count
 
 
-def _drop_cases(file: Path, who: str) -> int:
-    with _wiped(file, approvals.TABLES) as db:
-        with db:
+def _drop_cases(file: Path, who: str, before: float) -> int:
+    with _wiped(file, approvals.TABLES) as db, db:
+        db.execute("begin immediate")
+        count = db.execute("delete from cases where requester = ? and created < ?", (who, before)).rowcount
+        # What this person has decided for others stays, without the name.
+        name = json.dumps(who, ensure_ascii=False)
+        for (id,) in db.execute("select id from cases where instr(given, ?)", (name,)).fetchall():
+            case = approvals._read(db, id)
+            for step in case.given:
+                if step.get("by") == who and step.get("at", 0) < before:
+                    step["by"] = GONE
+            approvals._put(db, case)
+    return count
+
+
+def _drop_actions(file: Path, who: str, before: float) -> int:
+    with _wiped(file, actions.TABLES) as db, db:
+        db.execute("begin immediate")
+        count = db.execute("delete from actions where person = ? and at < ?", (who, before)).rowcount
+        query = "select * from actions where by = ? and coalesce(undone, at) < ?"
+        for row in db.execute(query, (who, before)).fetchall():
+            actions._read(row)  # raises if it was changed from outside
+            actions._put(db, (*row[:13], GONE))
+    return count
+
+
+# -- what is stored about others, but mentions this person -----------------
+
+
+def _pattern(texts: Iterable[str]) -> re.Pattern[str] | None:
+    if isinstance(texts, str):
+        raise SurefootError("mentions= takes a list of texts.")
+    found = [" ".join(t.split()) for t in texts]
+    if short := next((t for t in found if len(t) < 3), None):
+        raise SurefootError(f"{short!r} is too short to look for. It would hit too much.")
+    parts = [r"\s+".join(map(re.escape, t.split())) for t in sorted(found, key=len, reverse=True)]
+    return re.compile(rf"(?<!\w)(?:{'|'.join(parts)})(?!\w)", re.IGNORECASE) if parts else None
+
+
+def find_mentions(user: Any, texts: Iterable[str] = (), files: Iterable[str | Path] = ()) -> int:
+    """In how many places, stored about others, the name of a user or one of these texts is."""
+    who = name_of(user)
+    words = _pattern([t for t in (who, *texts) if len(t.strip()) > 2])
+    flush()
+    return sum(_mentions(files, words, who, write=False)) if words else 0
+
+
+def _replace(value: Any, words: re.Pattern[str]) -> Any:
+    if isinstance(value, str):
+        return words.sub(GONE, value)
+    if isinstance(value, dict):
+        return {k: _replace(v, words) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_replace(v, words) for v in value]
+    return value
+
+
+def _in_json(text: str | None, words: re.Pattern[str]) -> str | None:
+    if text is None or not words.search(text):
+        return text
+    try:
+        return json.dumps(_replace(json.loads(text), words), ensure_ascii=False)
+    except ValueError:
+        return words.sub(GONE, text)
+
+
+def _mentions(files: Iterable[str | Path], words: re.Pattern[str], who: str, write: bool) -> tuple[int, int]:
+    """How many places were cleared, and how many had to stay, because an action could not be undone without them."""
+    have, found, left = _files(files), 0, 0
+    for file in have.get("runs", ()):
+        with _wiped(file, "") as db, db:
+            query = "select id, input, output, error from runs where user is not ?"
+            for id, *old in db.execute(query, (who,)).fetchall():
+                new = [_in_json(t, words) for t in old]
+                if new != old:
+                    found += 1
+                    if write:
+                        db.execute("update runs set input = ?, output = ?, error = ? where id = ?", (*new, id))
+            query = "select id, data from events where run not in (select id from runs where user = ?)"
+            for id, data in db.execute(query, (who,)).fetchall():
+                if (now := _in_json(data, words)) != data:
+                    found += 1
+                    if write:
+                        db.execute("update events set data = ? where id = ?", (now, id))
+    for file in have.get("notes", ()):
+        parts = _rows(file, "select distinct space, user from notes where user != ?", (f"u:{who}",))
+        for part in parts:
+            query = "select id, text from notes where space = ? and user = ?"
+            hits = [r for r in _rows(file, query, (part["space"], part["user"])) if words.search(r["text"])]
+            found += len(hits)
+            if write and hits:
+                with guarded(file, memory.TABLES, ("notes", part["space"], part["user"]), write=True, wipe=True) as db:
+                    for r in hits:
+                        db.execute("update notes set text = ? where id = ?", (words.sub(GONE, r["text"]), r["id"]))
+    for file in have.get("cases", ()):
+        with _wiped(file, approvals.TABLES) as db, db:
             db.execute("begin immediate")
-            count = db.execute("delete from cases where requester = ?", (who,)).rowcount
-            # What this person has decided for others stays, without the name.
-            name = json.dumps(who, ensure_ascii=False)
-            for (id,) in db.execute("select id from cases where instr(given, ?)", (name,)).fetchall():
+            for (id,) in db.execute("select id from cases where requester != ?", (who,)).fetchall():
                 case = approvals._read(db, id)
-                for step in case.given:
-                    step["by"] = GONE if step.get("by") == who else step.get("by")
-                approvals._put(db, case)
-        db.execute("pragma wal_checkpoint(truncate)")
-    return count
-
-
-def _drop_actions(file: Path, who: str) -> int:
-    with _wiped(file, actions.TABLES) as db:
-        with db:
+                old = [case.arguments, case.preview, case.reason, case.given]
+                new = _replace(old, words)
+                if new != old and case.status == "waiting":
+                    left += 1
+                elif new != old:
+                    found += 1
+                    case.arguments, case.preview, case.reason, case.given = new
+                    if write:
+                        approvals._put(db, case)
+    for file in have.get("actions", ()):
+        with _wiped(file, actions.TABLES) as db, db:
             db.execute("begin immediate")
-            count = db.execute("delete from actions where person = ?", (who,)).rowcount
-            for row in db.execute("select * from actions where by = ?", (who,)).fetchall():
-                actions._read(row)  # raises if it was changed from outside
-                actions._put(db, (*row[:13], GONE))
-        db.execute("pragma wal_checkpoint(truncate)")
-    return count
+            for row in db.execute("select * from actions where person != ?", (who,)).fetchall():
+                action = actions._read(row)
+                new = [_in_json(row[5], words), _in_json(row[6], words), words.sub(GONE, row[11] or "")]
+                if new == [row[5], row[6], row[11] or ""]:
+                    continue
+                if action.can_undo or action.status == "undoing":
+                    left += 1
+                    continue
+                found += 1
+                if write:
+                    actions._put(db, (*row[:5], *new[:2], *row[7:11], new[2], *row[12:14]))
+    if write and left:
+        warnings.warn(f"{left} places still have it, because an open request or an undo needs them.", stacklevel=3)
+    return found, left

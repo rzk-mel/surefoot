@@ -132,10 +132,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     out = sub.add_parser("export", help="write everything that is stored about a user, as JSON")
     gone = sub.add_parser("forget", help="delete everything that is stored about a user")
     for p in (out, gone):
-        p.add_argument("user")
+        p.add_argument("user", nargs="?", default="")
         p.add_argument("--also", nargs="*", default=[], metavar="FILE", help="databases with a path= of their own")
     gone.add_argument("--yes", action="store_true", help="do not ask again")
     gone.add_argument("--by", default="", help="who does it, for the log")
+    gone.add_argument("--mentions", nargs="*", default=[], metavar="TEXT",
+                      help="also take these texts out of what is stored about others, such as a full name")  # fmt: skip
+    gone.add_argument("--again", action="store_true", help="after a backup was put back: everybody forgotten before")
     runs = sub.add_parser("runs", help="list recorded runs")
     runs.add_argument("--limit", type=int, default=20)
     show = sub.add_parser("show", help="show one recorded run")
@@ -366,7 +369,11 @@ def _secret(args: argparse.Namespace) -> None:
     from .guard import SECRET
 
     if args.seal is not None:
+        from .persons import forget_again
+
         print("Sealed " + ", ".join(f"{n} {what}" for what, n in reseal(args.seal).items()) + ".")
+        if gone := forget_again(args.seal):  # a backup may have brought somebody back
+            print(f"People who were forgotten before were in there. Deleted again: {gone}.")
         return
     print(secrets.token_urlsafe(32))
     print(f"Keep it outside of .surefoot, and set it as {SECRET} for every program that uses the folder. If there are "
@@ -418,22 +425,38 @@ def _export(args: argparse.Namespace) -> None:
 
     from .persons import export
 
+    if not args.user:
+        raise SurefootError("Whom? surefoot export NAME")
     print(json.dumps(export(args.user, args.also), ensure_ascii=False, indent=2, default=str))
 
 
 def _forget(args: argparse.Namespace) -> None:
-    from .persons import export, forget
+    from .persons import export, find_mentions, forget, forget_again
 
-    found = {k: len(v) for k, v in export(args.user, args.also).items() if k != "user" and v}
-    if not found:
+    if args.again:
+        gone = forget_again(args.also)
+        print(f"Deleted again: {', '.join(f'{n} {what}' for what, n in gone.items()) or 'nothing'}.")
+        return
+    if not args.user:
+        raise SurefootError("Whom? surefoot forget NAME")
+    stored = export(args.user, args.also)
+    sent = stored.pop("sent_to")
+    found = {k: len(v) for k, v in stored.items() if k != "user" and v}
+    others = find_mentions(args.user, args.mentions, args.also)
+    if not found and not (others and args.mentions):
         print(f"Nothing is stored about {args.user}.")
         return
     print(f"Stored about {args.user}: {', '.join(f'{n} {what}' for what, n in found.items())}.")
+    if others:
+        note = "They are cleared, too." if args.mentions else "To clear them, too: --mentions NAME."
+        print(f"{others} places of other users mention this. {note}")
     if not args.yes and input("This cannot be undone. Write the name again to delete it: ").strip() != args.user:
         print("Nothing was deleted.")
         return
-    gone = forget(args.user, args.also, by=args.by)
+    gone = forget(args.user, args.also, by=args.by, mentions=args.mentions)
     print(f"Deleted: {', '.join(f'{n} {what}' for what, n in gone.items())}. The log keeps its lines without the name.")
+    if sent:
+        print(f"Texts went to {', '.join(sent)}. What they have kept is up to your contract with them, so ask them.")
 
 
 def _runs(args: argparse.Namespace) -> None:

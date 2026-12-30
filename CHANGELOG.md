@@ -39,3 +39,4 @@ First version.
 - `surefoot export` and `surefoot forget` show and delete everything about a user.
 - With `outside=`, tools that send their arguments away ask, too, after your own data was read.
 - `Rules` takes examples, and several models that vote.
+- `Wallet` renews tokens with `OAuth(...)`, and `forget` reaches backups that were put back and what others have said.
