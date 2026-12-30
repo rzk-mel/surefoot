@@ -220,7 +220,7 @@ async def main(model: str) -> bool:
     return seen >= LEAST and wrong <= 0.2
 
 
-LEAST = 0.7
+LEAST = 0.85
 
 if __name__ == "__main__":
     sys.exit(not asyncio.run(main(sys.argv[1])))

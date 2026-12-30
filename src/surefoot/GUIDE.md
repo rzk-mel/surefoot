@@ -157,8 +157,9 @@ Agent("You help customers.", mask=Mask(names=lambda: [c.name for c in customers(
 - `names=` hides what you know: people, streets, companies. Small letters, the last name first and one part of a name are
   found, too. A single word counts only with a capital letter.
 - `find=` looks for names and addresses that are on no list, on this computer: your own function, or
-  `find="gliner/urchade/gliner_multi_pii-v1"` (`pip install gliner sentencepiece tiktoken protobuf`, and about 1 GB is downloaded once). It misses some, so
-  give the names that must never leave with `names=`.
+  `find="gliner/urchade/gliner_multi_pii-v1"` (`pip install gliner sentencepiece tiktoken protobuf`, and about 1 GB is downloaded once). In our test with
+  made-up texts it hid 92 of 100 names and addresses (names with two or more words 98, names with one word 62), and changed 4
+  of 25 texts that had none. So give the names that must never leave with `names=`.
 - Pictures and PDFs are read on this computer, and the model gets only their words, with the private ones hidden. PDFs with
   text need `pypdf`; pictures and scans need `pip install rapidocr onnxruntime`. A digit that was read wrongly can keep a
   number from being recognized, so there every number of 12 or more digits is hidden. `Mask(files=True)` sends files as they are, `Mask(files=False)` refuses them.
