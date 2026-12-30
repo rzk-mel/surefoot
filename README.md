@@ -54,6 +54,7 @@ surefoot dev
 | To stop or correct a running agent | `stream.stop()`, `stream.say("In French, please")` |
 | A conversation | `agent.chat()` |
 | Thousands of inputs | `agent.bulk("in.csv", prompt="Classify: {text}", save="out.jsonl")` |
+| Async code, such as FastAPI | `await agent.arun(...)`, `agent.astream(...)`, `await agent.abulk(...)` |
 | Costs of images, sound or searches in the total | `used("flux-2-pro", 1, "megapixel")` inside a tool |
 | Tools of an MCP server | `Agent(tools=[MCP("https://...")])`, or `MCP("npx -y some-server")` |
 | Tools from a web API or from LangChain | `from_openapi("api.yaml")`, `from_langchain(tool)` |

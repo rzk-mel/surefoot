@@ -16,6 +16,7 @@ from . import actions, approvals, audit, identity, limits, memory, wallet
 from .database import open_database
 from .errors import SurefootError
 from .guard import clean_marks, drop_part, guarded, remember_forgotten, when_forgotten
+from .loop import in_thread
 from .record import flush
 from .settings import settings
 from .wallet import name_of
@@ -335,3 +336,7 @@ def _mentions(files: Iterable[str | Path], words: re.Pattern[str], who: str, wri
     if write and left:
         warnings.warn(f"{left} places still have it, because an open request or an undo needs them.", stacklevel=3)
     return found, left
+
+
+aexport, asent_to = in_thread(export), in_thread(sent_to)
+aforget, aforget_again, afind_mentions = in_thread(forget), in_thread(forget_again), in_thread(find_mentions)

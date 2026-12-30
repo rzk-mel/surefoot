@@ -203,7 +203,7 @@ class Sandbox:
         """Run code from your own program."""
         from .loop import check_outside, submit
 
-        check_outside()
+        check_outside("run", "await sandbox.arun(...)")
         return submit(self.arun(code, files)).result()
 
     # -- for the agent -----------------------------------------------------

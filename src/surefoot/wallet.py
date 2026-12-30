@@ -14,6 +14,7 @@ from typing import Any
 from . import engine
 from .database import open_database
 from .errors import SurefootError
+from .loop import in_thread
 from .record import new_id
 from .settings import settings
 from .vault import seal, unseal
@@ -143,6 +144,9 @@ class Wallet:
                 db.execute("delete from renewing where user = ? and ? in ('', service)", (name_of(user), service))
             db.execute("pragma wal_checkpoint(truncate)")
             return count
+
+    aput, aget = in_thread(put), in_thread(get)
+    aservices, adelete = in_thread(services), in_thread(delete)
 
     # -- using -------------------------------------------------------------
 

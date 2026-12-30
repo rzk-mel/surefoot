@@ -7,13 +7,13 @@ import csv
 import hashlib
 import json
 import sys
-from collections.abc import Iterable, Iterator
+from collections.abc import AsyncIterable, Iterable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from .errors import LimitReached, NeedsApproval, SurefootError
-from .loop import submit
+from .loop import check_outside, wait_for
 from .schema import plain
 
 if TYPE_CHECKING:
@@ -83,23 +83,49 @@ def bulk(
     ``"Classify: {review}"``. With ``save``, results go to a .jsonl file as they arrive. Run the same call
     again to continue after a crash: finished inputs are skipped, and failed ones are tried again.
     """
-    rows = _read(Path(inputs)) if isinstance(inputs, str | Path) else list(inputs)
-    if prompt:
-        rows = [_fill(prompt, r) for r in rows]
+    check_outside("bulk", "await agent.abulk(...)")
+    given = inputs if isinstance(inputs, str | Path) else list(inputs)
+    return wait_for(abulk(what, given, prompt=prompt, parallel=parallel, save=save, max_cost=max_cost,
+                          progress=progress, user=user))  # fmt: skip
+
+
+async def abulk(
+    what: Runnable,
+    inputs: Iterable[Any] | AsyncIterable[Any] | str | Path,
+    *,
+    prompt: str = "",
+    parallel: int = 20,
+    save: str | Path | None = None,
+    max_cost: float | None = None,
+    progress: bool | None = None,
+    user: Any = None,
+) -> BulkResult:
+    """bulk() for async code. ``inputs`` can also be an async iterator, such as the rows of a database.
+
+    If it is cancelled, runs that are not finished are stopped. What was finished is in the ``save`` file.
+    """
     if parallel < 1:
         raise SurefootError("parallel must be at least 1.")
-    _nobody_to_ask(what)
+    if isinstance(inputs, str | Path):
+        rows = await asyncio.to_thread(_read, Path(inputs))
+    elif isinstance(inputs, AsyncIterable):
+        rows = [row async for row in inputs]
+    else:
+        rows = list(inputs)
+    if prompt:
+        rows = [_fill(prompt, r) for r in rows]
+    await _nobody_to_ask(what)
     if progress is None:
         progress = sys.stderr.isatty()
-    return submit(_all(what, rows, parallel, Path(save) if save else None, max_cost, progress, user)).result()
+    return await _all(what, rows, parallel, Path(save) if save else None, max_cost, progress, user)
 
 
-def _nobody_to_ask(what: Any) -> None:
+async def _nobody_to_ask(what: Any) -> None:
     """Questions in the terminal make no sense for many runs at once, so refuse before spending money."""
     works = [s.work for s in getattr(what, "steps", {}).values()] or [what]
     for work in works:
         if getattr(work, "sources", ()):
-            submit(work.load()).result()
+            await work.load()
         asking = [t.name for t in getattr(work, "tools", {}).values() if t.ask]
         if asking and "ask" in (work.approve, getattr(work.approve, "approve", "")):
             raise NeedsApproval(
@@ -117,7 +143,7 @@ async def _all(
     progress: bool,
     user: Any,
 ) -> BulkResult:
-    finished = _load(save)
+    finished = await asyncio.to_thread(_load, save)
     result = BulkResult([Item(r) for r in rows])
     waiting = iter(enumerate(rows))
     spent, done = 0.0, 0

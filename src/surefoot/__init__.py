@@ -38,6 +38,8 @@ if TYPE_CHECKING:
     from .memory import Memory as Memory
     from .models import OpenAICompatible as OpenAICompatible
     from .openapi import from_openapi as from_openapi
+    from .persons import aexport as aexport
+    from .persons import aforget as aforget
     from .persons import export as export
     from .persons import find_mentions as find_mentions
     from .persons import forget as forget
@@ -73,6 +75,8 @@ _HOME = {
     "OAuth": "wallet",
     "Wallet": "wallet",
     "current_user": "wallet",
+    "aexport": "persons",
+    "aforget": "persons",
     "export": "persons",
     "find_mentions": "persons",
     "forget": "persons",

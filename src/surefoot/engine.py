@@ -114,7 +114,7 @@ class Result:
 
     def undo(self, *, by: str = "") -> list[Action]:
         """Take back everything that can be taken back. Look at the status of each action afterwards."""
-        check_outside()
+        check_outside("undo", "await result.aundo()")
         return submit(self.aundo(by=by)).result()
 
     async def aundo(self, *, by: str = "") -> list[Action]:

@@ -40,3 +40,5 @@ First version.
 - With `outside=`, tools that send their arguments away ask, too, after your own data was read.
 - `Rules` takes examples, and several models that vote.
 - `Wallet` renews tokens with `OAuth(...)`, and `forget` reaches backups that were put back and what others have said.
+- Everything that waits has an async form with the same arguments: `abulk`, `aundo`, `aexport`, `aforget`, and those of `Memory`, `Approval`, `Keys`, `Wallet` and `Limits`. `abulk` also takes an async iterator.
+- Ctrl+C during `bulk` stops the runs, too, and not only the waiting.

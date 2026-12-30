@@ -61,6 +61,12 @@ class Runnable:
 
         return bulk(self, inputs, **options)
 
+    async def abulk(self, inputs: Any, **options: Any) -> Any:
+        """Like bulk, for async code."""
+        from .bulk import abulk
+
+        return await abulk(self, inputs, **options)
+
 
 class Agent(Runnable):
     """A model with instructions and tools.
@@ -174,8 +180,12 @@ class Agent(Runnable):
 
     def undo(self, run: str, *, by: str = "") -> list[Action]:
         """Take back what an earlier run did. ``result.undo()`` is the same right after a run."""
-        check_outside()
-        return submit(undo_run(run, self.tools, by)).result()
+        check_outside("undo", "await agent.aundo(...)")
+        return submit(self.aundo(run, by=by)).result()
+
+    async def aundo(self, run: str, *, by: str = "") -> list[Action]:
+        """undo() for async code."""
+        return await undo_run(run, self.tools, by)
 
     def _start(self, given: Any, emit: Emit | None, **extra: Any) -> tuple[Run, Awaitable[Result]]:
         history: list[Message] | None = extra.pop("history", None)

@@ -498,8 +498,41 @@ agent.bulk(["a", "b"], parallel=20)  # many at once: .outputs, .failed, .cost
 agent.bulk("in.csv", prompt="Classify: {review}", save="out.jsonl", max_cost=5)  # repeat the call to continue
 ```
 
-In async code: `await agent.arun(text)`, `agent.astream(text)` with `async for`, `await stream.result()`.
-Never call `run()` inside `async def`.
+### In async code
+
+Inside `async def`, such as in FastAPI, always use the form with an `a`. The plain one would hold up every other request.
+Both take the same arguments.
+
+```python
+@app.post("/ask")
+async def ask(text: str, user: str):
+    return (await agent.arun(text, user=user)).text
+
+
+async def more(rows):  # rows is a list, or an async iterator such as from a database
+    stream = agent.astream("Hi")
+    async for event in stream:
+        print(event.type)
+    result = await stream.result()
+    await agent.abulk(rows, prompt="Classify: {review}", save="out.jsonl")
+```
+
+| On | Async forms |
+|---|---|
+| agent, flow | `arun`, `astream`, `abulk`, and `aundo(run_id)` for agents |
+| `agent.chat()` | `arun`, `astream` |
+| result | `aundo` |
+| `Knowledge`, `Sandbox` | `asearch`, `arun` |
+| `Approval` | `awaiting`, `aget`, `aapprove`, `arefuse`, or `adecide(id, by=, yes=)` |
+| `Keys`, `CompanyLogin` | `averify`, and for keys `aadd`, `alist`, `arevoke` |
+| `Memory` | `anotes`, `aadd`, `aforget`, `aforget_all` |
+| `Wallet` | `aput`, `aget`, `aservices`, `adelete` |
+| `Limits` | `ausage` |
+| `surefoot` | `aexport`, `aforget` |
+| `surefoot.persons` | `asent_to`, `afind_mentions`, `aforget_again` |
+
+Cancelling `arun` or `abulk` stops the work. What `abulk` has finished stays in the `save` file.
+Everything else that reads files, such as `result.actions`, takes a moment only: `await asyncio.to_thread(...)` if it matters.
 
 Event types: `text`, `tool_start`, `tool_end`, `ask`, `approval`, `question`, `say`, `shrink`, `retry`, `switch`, `step_start`, `step_end`, `done`.
 
@@ -522,7 +555,7 @@ result.output, result.state["write"]
 - A step function gets values by parameter name: `input`, `state`, or the name of any step.
 - Steps that do not wait for each other run at the same time. `after=["a", "b"]` waits for both.
 - `step(..., retry=2, timeout=30)`. `flow.mermaid()` draws the flow.
-- `run`, `arun`, `stream`, `astream` and `bulk` work like on an agent.
+- `run`, `stream`, `bulk` and their async forms work like on an agent.
 
 ## Tests
 
