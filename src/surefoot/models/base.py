@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 from weakref import WeakKeyDictionary
@@ -72,6 +72,7 @@ class Model:
     """Base class. ``stream`` yields pieces of text and finally one Reply."""
 
     name = "model"
+    steady: Mapping[str, Any] = {}  # options with which the same question gets the same answer, if there are any
 
     def stream(self, request: Request) -> AsyncIterator[str | Reply]:
         raise NotImplementedError

@@ -125,12 +125,15 @@ class Source:
             raise SurefootError(_WHO.format(self.label))
         return user
 
-    async def token_of(self, user: Any) -> str:
+    async def token_of(self, user: Any, refused: str = "") -> str:
+        """The token of a user. ``refused`` is one that the service did not accept, if the function wants to know."""
         assert self.as_user is not None  # noqa: S101
+        takes = inspect.signature(self.as_user).parameters
+        more = {"refused": refused} if refused and "refused" in takes else {}
         if inspect.iscoroutinefunction(self.as_user):
-            token = await self.as_user(user)
+            token = await self.as_user(user, **more)
         else:
-            token = await asyncio.to_thread(self.as_user, user)
+            token = await asyncio.to_thread(self.as_user, user, **more)
         if not token or not isinstance(token, str):
             raise SurefootError(f"There is no token of {user} for {self.label}.")
         return token

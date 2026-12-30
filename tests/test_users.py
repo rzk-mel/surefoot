@@ -1,8 +1,11 @@
+import asyncio
 import io
 import json
+import shutil
 import sqlite3
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from pathlib import Path
 
 import httpx
@@ -18,14 +21,19 @@ from surefoot import (
     Keys,
     Limits,
     Memory,
+    OAuth,
     SurefootError,
     Wallet,
     audit,
     current_user,
     export,
+    find_mentions,
     forget,
+    forget_again,
     from_openapi,
     guard,
+    record,
+    sent_to,
     tool,
 )
 from surefoot.cli import main
@@ -49,9 +57,9 @@ def test_the_wallet(password, project):
     w.put("ani", "mail", "other")
     assert (w.get("ani", "crm"), w.get("ani", "x"), w.services("ani")) == ("token-of-ani", None, ["crm", "mail"])
     assert b"token-of" not in (project / ".surefoot" / "wallet.db").read_bytes()
-    assert w.of("crm")("budi") == "token-of-budi"
+    assert asyncio.run(w.of("crm")("budi")) == "token-of-budi"
     with pytest.raises(SurefootError, match="budi has not connected mail yet"):
-        w.of("mail")("budi")
+        asyncio.run(w.of("mail")("budi"))
     # Somebody who can write to the file cannot give a token to another user.
     db = sqlite3.connect(".surefoot/wallet.db")
     with db:
@@ -155,6 +163,136 @@ def test_an_mcp_server_gets_a_connection_for_every_user(monkeypatch):
         MCP("some-program", as_user=lambda u: "x")
 
 
+# -- tokens that end --------------------------------------------------------
+
+
+class Service:
+    """Gives new tokens, and takes every refresh token only once, as most services do."""
+
+    def __init__(self, slow=0.0):
+        self.count, self.good, self.slow = 0, {"r0"}, slow
+
+    async def __call__(self, refresh):
+        await asyncio.sleep(self.slow)
+        if refresh not in self.good:
+            raise SurefootError("used up")
+        self.good.remove(refresh)
+        self.count += 1
+        self.good.add(f"r{self.count}")
+        return {"access_token": f"t{self.count}", "refresh_token": f"r{self.count}", "expires_in": 3600}
+
+
+def test_an_old_token_is_renewed(password):
+    w, service = Wallet(), Service()
+    w.put("ani", "crm", {"access_token": "t0", "refresh_token": "r0", "expires_in": 30, "token_type": "Bearer"})
+    token = w.of("crm", renew=service)
+    assert asyncio.run(token("ani")) == "t1"
+    assert asyncio.run(token("ani")) == "t1"
+    assert asyncio.run(token("ani", refused="t0")) == "t1"  # somebody has renewed it already
+    assert asyncio.run(token("ani", refused="t1")) == "t2"
+    assert service.count == 2
+    # A service that keeps the refresh token does not send it again.
+    keeps = w.of("crm", renew=lambda refresh: {"access_token": f"after {refresh}"})
+    assert asyncio.run(keeps("ani", refused="t2")) == "after r2"
+    assert asyncio.run(keeps("ani", refused="after r2")) == "after r2"
+
+
+def test_many_programs_renew_only_once(password):
+    w, service = Wallet(), Service(slow=0.3)
+    w.put("ani", "crm", "t0", refresh="r0", expires_in=5)
+    token = w.of("crm", renew=service)
+    with ThreadPoolExecutor(12) as pool:
+        got = list(pool.map(lambda _: asyncio.run(token("ani")), range(24)))
+    assert (set(got), service.count) == ({"t1"}, 1)
+
+
+def test_a_token_that_cannot_be_renewed(password):
+    w = Wallet()
+    w.put("ani", "crm", "t0", expires_in=30)
+    assert asyncio.run(w.of("crm")("ani")) == "t0"  # it still works for half a minute
+    w.put("ani", "crm", "t0", expires_in=-1)
+    for wallet in (w.of("crm"), w.of("crm", renew=Service())):
+        with pytest.raises(SurefootError, match="has ended, so ani has to connect crm again"):
+            asyncio.run(wallet("ani"))
+    w.put("ani", "crm", "t0", refresh="r0", expires_in=-1)
+    for answer in ({}, {"access_token": 5}, {"access_token": "x", "token_type": "mac"}):
+        with pytest.raises(SurefootError, match="no access_token"):
+            asyncio.run(w.of("crm", renew=lambda refresh, a=answer: a)("ani"))
+    assert w.get("ani", "crm") == "t0"
+
+    def disconnect(refresh):
+        w.delete("ani")
+        return {"access_token": "new"}
+
+    with pytest.raises(SurefootError, match="has disconnected crm"):
+        asyncio.run(w.of("crm", renew=disconnect)("ani"))
+    assert w.get("ani", "crm") is None
+
+
+def test_a_program_that_was_killed_while_renewing(password, monkeypatch):
+    w = Wallet()
+    w.put("ani", "crm", "t0", refresh="r0", expires_in=1)
+    assert w._claim("ani", "crm", "the killed one")
+    monkeypatch.setattr("surefoot.wallet._PATIENCE", 0.3)
+    with pytest.raises(SurefootError, match="does not end"):
+        asyncio.run(w.of("crm", renew=Service())("ani"))
+    now = time.time()
+    monkeypatch.setattr("surefoot.wallet.time.time", lambda: now + 100)
+    monkeypatch.setattr("surefoot.wallet._PATIENCE", 45)
+    assert asyncio.run(w.of("crm", renew=Service())("ani")) == "t1"
+
+
+def test_oauth(password, monkeypatch):
+    seen = []
+
+    def answer(request):
+        form = dict(httpx.QueryParams(request.content.decode()))
+        seen.append((form, request.headers.get("authorization")))
+        if form["refresh_token"] == "bad":
+            return httpx.Response(400, json={"error": "invalid_grant"})
+        return httpx.Response(200, json={"access_token": "new", "token_type": "bearer", "expires_in": 60})
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(answer))
+    monkeypatch.setattr("surefoot.login._client", lambda: client)
+    monkeypatch.setenv("CRM_SECRET", "shh")
+    w = Wallet()
+    w.put("ani", "crm", "old", refresh="r", expires_in=1)
+    renew = OAuth("https://crm.test/token", client_id="app", client_secret="CRM_SECRET")
+    assert asyncio.run(w.of("crm", renew=renew)("ani")) == "new"
+    assert seen[0] == ({"grant_type": "refresh_token", "refresh_token": "r", "client_id": "app"}, "Basic YXBwOnNoaA==")
+    w.put("ani", "crm", "old", refresh="bad", expires_in=1)
+    renew = OAuth("https://crm.test/token", client_id="app", client_secret="CRM_SECRET", in_body=True)
+    with pytest.raises(SurefootError, match=r"invalid_grant.*, so ani has to connect crm again"):
+        asyncio.run(w.of("crm", renew=renew)("ani"))
+    assert seen[1][0]["client_secret"] == "shh"
+    with pytest.raises(SurefootError, match="safe address"):
+        OAuth("http://crm.test/token", client_id="app")
+
+
+def test_a_refused_token_is_renewed_during_a_call(password, monkeypatch):
+    seen = []
+
+    def answer(request):
+        seen.append(request.headers["authorization"])
+        good = seen[-1] == "Bearer t1"
+        return httpx.Response(200 if good else 401, json={"ok": good})
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(answer))
+    monkeypatch.setattr("surefoot.openapi._client", lambda: client)
+    w = Wallet()
+    w.put("ani", "crm", "t0", refresh="r0")
+    api = from_openapi(SPEC, read=["me"], as_user=w.of("crm", renew=Service()))
+    result = Agent(model=Scripted(call("me"), "ok"), tools=[api]).run("x", user="ani")
+    assert '"ok": true' in result.messages[2]["text"] or '"ok":true' in result.messages[2]["text"]
+    assert seen == ["Bearer t0", "Bearer t1"]
+    # A function that knows nothing new is not asked for ever.
+    seen.clear()
+    api = from_openapi(SPEC, read=["me"], as_user=lambda user: "stale")
+    text = Agent(model=Scripted(call("me"), "ok"), tools=[api]).run("x", user="ani").messages[2]["text"]
+    assert "401" in text
+    assert seen == ["Bearer stale"]
+
+
 # -- seeing and deleting ---------------------------------------------------
 
 
@@ -193,7 +331,7 @@ def test_everything_about_a_user_can_be_seen_and_deleted(sealed, password, proje
         Wallet().put(user, "crm", "x")
 
     seen = export("zoraya")
-    counts = {k: len(v) for k, v in seen.items() if k != "user"}
+    counts = {k: len(v) for k, v in seen.items() if k not in ("user", "sent_to")}
     assert counts == {
         "notes": 1,
         "runs": 1,
@@ -287,6 +425,117 @@ def test_nobody_can_blame_somebody_else_in_the_log():
     db.close()
     with pytest.raises(Tampered, match="changed a name"):
         audit.entries()
+
+
+# -- backups and what others have said --------------------------------------
+
+
+def put_back(backup):
+    """Through SQLite, because Windows does not let anybody replace a file that is open."""
+    for file in Path(backup).glob("*.db"):
+        with closing(sqlite3.connect(file)) as old, closing(sqlite3.connect(Path(".surefoot") / file.name)) as now:
+            old.backup(now)
+    shutil.copytree(Path(backup) / "files", ".surefoot/files", dirs_exist_ok=True)
+
+
+@pytest.mark.parametrize("sealed", [True, False])
+def test_a_backup_does_not_bring_anybody_back(sealed, password, project, monkeypatch, capsys):
+    if sealed:
+        monkeypatch.setenv(guard.SECRET, "s" * 40)
+    for user in ("zoraya", "budi"):
+        fill(user)
+        Wallet().put(user, "crm", "x")
+    record.flush()
+    shutil.copytree(".surefoot", "backup")
+    main(["forget", "zoraya", "--yes"])
+    assert "zoraya" not in "".join(p.read_bytes().decode("latin-1") for p in (project / "state").rglob("*.db"))
+    record.flush()
+    put_back("backup")
+    capsys.readouterr()
+    if sealed:
+        with pytest.raises(Tampered):
+            audit.check()
+        assert main(["secret", "--seal"]) == 0  # needed after every backup, so it is done there
+        assert "People who were forgotten before were in there" in capsys.readouterr().out
+    else:
+        assert main(["forget", "--again"]) == 0
+        assert "1 runs" in capsys.readouterr().out
+    assert not any(v for k, v in export("zoraya").items() if k != "user")
+    for file in (project / ".surefoot").rglob("*"):
+        assert not file.is_file() or b"zoraya" not in file.read_bytes(), file.name
+    assert len(export("budi")["runs"]) == 1
+    audit.check()
+    # Who comes back by herself keeps what is new.
+    fill("zoraya")
+    main(["forget", "--again"])
+    assert "Deleted again: nothing" in capsys.readouterr().out
+    assert len(export("zoraya")["runs"]) == 1
+    assert "zoraya" in [e.who for e in audit.entries()]
+
+
+def test_only_what_is_older_is_deleted_again(project):
+    fill("ani")
+    record.flush()
+    shutil.copytree(".surefoot", "backup")
+    forget("ani")
+    fill("ani")
+    newer = export("ani")
+    assert forget_again() == {}
+    assert export("ani")["runs"] == newer["runs"]
+    gone = forget_again(["backup/runs.db", "backup/memory.db"])
+    assert (gone["runs"], gone["notes"]) == (1, 1)
+    assert export("ani")["runs"] == newer["runs"]
+
+
+def test_what_others_have_said_about_somebody(project, capsys):
+    model = Scripted(call("remember", note="My boss is Zoraya  Putri."), call("add", name="Zoraya Putri"),
+                     "Noted: ZORAYA PUTRI, z.putri@example.com")  # fmt: skip
+    plain = add.function
+
+    @tool(effect="write", name="add")
+    def final(name: str) -> str:
+        """Add."""
+        return plain(name)
+
+    agent = Agent(model=model, tools=[final], memory=True, name="a", approve="auto")
+    agent.run("I work for Zoraya Putri, and not for Zorayana", user="budi")
+    texts = ["Zoraya Putri", "z.putri@example.com"]
+    assert find_mentions("zoraya", texts) >= 5
+    main(["forget", "zoraya"])
+    assert "Nothing is stored" in capsys.readouterr().out
+    assert main(["forget", "zoraya", "--yes", "--mentions", *texts]) == 0
+    assert find_mentions("zoraya", texts) == 0
+    left = json.dumps(export("budi"))
+    assert "utri" not in left
+    assert "Zorayana" in left  # another name
+    assert Memory().notes("budi")[0].text == "My boss is (deleted)."
+    for file in (project / ".surefoot").rglob("*"):
+        assert not file.is_file() or b"utri" not in file.read_bytes(), file.name
+    for wrong in ("Zoraya", ["Zo"]):
+        with pytest.raises(SurefootError):
+            forget("zoraya", mentions=wrong)
+
+
+def test_an_undo_keeps_what_it_needs():
+    Agent(model=Scripted(call("add", name="Zoraya"), "ok"), tools=[add], name="a", approve="auto").run("x", user="budi")
+    with pytest.warns(UserWarning, match="1 places still have it"):
+        forget("somebody", mentions=["Zoraya"])
+    assert export("budi")["actions"][0]["arguments"] == '{"name": "Zoraya"}'
+
+
+def test_who_has_got_the_texts(capsys):
+    class Remote(Scripted):
+        name = "claude-sonnet-5-6"
+
+    class Local(Scripted):
+        name = "ollama/x"
+
+    Agent(model=Remote("ok")).run("x", user="ani")
+    Agent(model=Local("ok")).run("x", user="ani")
+    assert sent_to("ani") == export("ani")["sent_to"] == ["claude-sonnet-5-6"]
+    assert sent_to("budi") == []
+    main(["forget", "ani", "--yes"])
+    assert "Texts went to claude-sonnet-5-6." in capsys.readouterr().out
 
 
 # -- trust that has to be earned -------------------------------------------

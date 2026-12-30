@@ -38,12 +38,18 @@ if TYPE_CHECKING:
     from .memory import Memory as Memory
     from .models import OpenAICompatible as OpenAICompatible
     from .openapi import from_openapi as from_openapi
+    from .persons import aexport as aexport
+    from .persons import aforget as aforget
     from .persons import export as export
+    from .persons import find_mentions as find_mentions
     from .persons import forget as forget
+    from .persons import forget_again as forget_again
+    from .persons import sent_to as sent_to
     from .sandbox import Sandbox as Sandbox
     from .sources import NoSources as NoSources
     from .tools import tool as tool
     from .units import used as used
+    from .wallet import OAuth as OAuth
     from .wallet import Wallet as Wallet
     from .wallet import current_user as current_user
 
@@ -66,10 +72,16 @@ _HOME = {
     "Knowledge": "knowledge",
     "Blocked": "guards",
     "Earned": "earned",
+    "OAuth": "wallet",
     "Wallet": "wallet",
     "current_user": "wallet",
+    "aexport": "persons",
+    "aforget": "persons",
     "export": "persons",
+    "find_mentions": "persons",
     "forget": "persons",
+    "forget_again": "persons",
+    "sent_to": "persons",
     "Guard": "guards",
     "Leaks": "guards",
     "Links": "guards",

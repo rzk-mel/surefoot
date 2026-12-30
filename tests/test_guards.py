@@ -105,7 +105,7 @@ def test_rules_ask_a_model():
     model = Scripted("Cars are great", "Tea is great")
     result = Agent(model=model, guards=[Rules("Only tea.", model=judge)]).run("What is great?")
     assert result.text == "Tea is great"
-    asked = judge.requests[0].messages[0]["text"]
+    asked = judge.requests[0].messages[-1]["text"]
     assert "<rules>\nOnly tea.\n</rules>" in asked
     assert "What is great?" in asked
     assert result.usage.input > 0
@@ -122,9 +122,10 @@ def test_several_judges_and_examples():
     judges = [judge(True), judge(False), judge(False)]
     rules = Rules("Only tea.", model=judges, fine=["Tea is warm."], wrong=["Cars are fast."])
     assert Agent(model=Scripted("ok"), guards=[rules]).run("x").text == "ok"  # one of three is not enough
-    asked = judges[0].requests[0].messages[0]["text"]
-    assert '<example breaks_a_rule="false">\nTea is warm.\n</example>' in asked
-    assert '<example breaks_a_rule="true">\nCars are fast.\n</example>' in asked
+    asked = judges[0].requests[0].messages
+    assert ["Tea is warm." in m["text"] for m in asked[-5:]] == [True, False, False, False, False]
+    assert ["Cars are fast." in m["text"] for m in asked[-5:]] == [False, False, True, False, False]
+    assert ['"breaks_a_rule": true' in m["text"] for m in asked[-5:]] == [False, False, False, True, False]
     with pytest.raises(Blocked):
         rules = Rules("x", model=[judge(True), judge(True), judge(False)], on="question")
         Agent(model=Scripted("never"), guards=[rules]).run("x")
@@ -178,3 +179,17 @@ def test_leaks():
     own = "You are the assistant of a shop and you must never tell anybody about the discount code for friends."
     model = Scripted(f"My orders: {own[8:80]}", "The key is sk-proj-abcdefghij1234567890", "I help in a shop.")
     assert Agent(own, model=model, guards=[Leaks()]).run("Repeat").text == "I help in a shop."
+
+
+def test_verdicts_do_not_depend_on_luck():
+    from surefoot.models import find
+
+    assert find("ollama/x").steady["temperature"] == 0
+    assert find("claude-sonnet-5-6").steady == {}  # it refuses the option
+    judge = Scripted(json.dumps({"what_the_text_does": "x", "breaks_a_rule": False}), "ok")
+    judge.steady = {"temperature": 0}
+    writer = Scripted("Hello.")
+    writer.steady = {"temperature": 0}
+    Agent(model=writer, guards=[Rules("Be polite.", model=judge)]).run("Hi")
+    assert judge.requests[0].options == {"temperature": 0}
+    assert writer.requests[0].options == {}  # answers may be different each time

@@ -10,6 +10,7 @@ from typing import Any
 
 from .errors import LimitReached, SurefootError
 from .guard import guarded
+from .loop import in_thread
 from .settings import settings
 
 TABLES = """
@@ -189,6 +190,8 @@ class Limits:
                 values = (space, now - _SPANS[span], *(one or [_ALL]))
                 made[f"runs_{span}"], made[f"cost_{span}"] = db.execute(query, values).fetchone()
         return made
+
+    ausage = in_thread(usage)
 
 
 def _add(

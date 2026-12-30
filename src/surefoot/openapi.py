@@ -168,6 +168,10 @@ class OpenAPI(Source):
             raise BadValue(f"missing field {missing[1]}")
         token = await self.token_of(self.user()) if self.as_user else ""
         response = await self._send(method, base + path, query, headers, arguments.get("body"), token)
+        if response.status_code == 401 and token:  # nothing has happened there, so once more with a new one is safe
+            new = await self.token_of(self.user(), refused=token)
+            if new != token:
+                response = await self._send(method, base + path, query, headers, arguments.get("body"), new)
         text = response.text
         if response.status_code >= 300:
             where = response.headers.get("location")

@@ -20,6 +20,7 @@ from urllib.parse import urlsplit
 from . import audit
 from .errors import SurefootError
 from .guard import guarded
+from .loop import in_thread
 from .settings import settings
 
 TABLES = """
@@ -56,7 +57,7 @@ class Identity:
         """The person, or an error if the proof is not good."""
         from .loop import check_outside, submit
 
-        check_outside()
+        check_outside("verify", "await identity.averify(...)")
         return submit(self.averify(proof)).result()
 
     async def averify(self, proof: str) -> Person:
@@ -127,6 +128,8 @@ class Keys(Identity):
         for row in ended:
             audit.write("key revoked", key=row[0], person=row[1])
         return len(ended)
+
+    aadd, alist, arevoke = in_thread(add), in_thread(list), in_thread(revoke)
 
 
 def _print(key: str) -> str:

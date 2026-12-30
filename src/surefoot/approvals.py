@@ -23,6 +23,7 @@ from .database import open_database
 from .errors import SurefootError
 from .guard import Tampered
 from .identity import Identity, Person
+from .loop import in_thread
 from .record import new_id
 from .settings import settings
 from .tools import seconds_of
@@ -253,6 +254,17 @@ class Approval:
 
     def waiting(self, by: str | None = None) -> list[Case]:
         """Requests that wait, oldest first. With ``by``, only those that this person can decide."""
+        from .loop import check_outside, submit
+
+        check_outside("waiting", "await approval.awaiting(...)")
+        return submit(self.awaiting(by)).result()
+
+    async def awaiting(self, by: str | None = None) -> list[Case]:
+        """waiting() for async code."""
+        found = await asyncio.to_thread(self._waiting)
+        return found if by is None else [c for c in found if _same(by) in map(_same, await self._free(c, _ask(c)))]
+
+    def _waiting(self) -> list[Case]:
         with self._open() as db:
             ids = [r[0] for r in db.execute("select id from cases where status = 'waiting' order by created")]
         found = []
@@ -264,34 +276,40 @@ class Approval:
                 continue
             if case.status == "waiting" and self._alive(case):
                 found.append(case)
-        if by is None:
-            return found
-        from .loop import submit
-
-        return [c for c in found if _same(by) in map(_same, submit(self._free(c, _ask(c))).result())]
+        return found
 
     def get(self, id: str) -> Case:
         """One request, also a finished one. The beginning of the id is enough."""
         return self._look(self._find(id), False)
 
+    aget = in_thread(get)
+
     def approve(self, id: str, *, by: str, arguments: dict[str, Any] | None = None) -> Case:
         """Say yes, or yes with other arguments. ``by`` must be somebody whom your program has recognized."""
         from .loop import check_outside, submit
 
-        check_outside()
-        return submit(self.adecide(id, by=by, yes=True, arguments=arguments)).result()
+        check_outside("approve", "await approval.aapprove(...)")
+        return submit(self.aapprove(id, by=by, arguments=arguments)).result()
+
+    async def aapprove(self, id: str, *, by: str, arguments: dict[str, Any] | None = None) -> Case:
+        """approve() for async code."""
+        return await self.adecide(id, by=by, yes=True, arguments=arguments)
 
     def refuse(self, id: str, *, by: str, reason: str = "") -> Case:
         """Say no. The agent reads the reason."""
         from .loop import check_outside, submit
 
-        check_outside()
-        return submit(self.adecide(id, by=by, yes=False, reason=reason)).result()
+        check_outside("refuse", "await approval.arefuse(...)")
+        return submit(self.arefuse(id, by=by, reason=reason)).result()
+
+    async def arefuse(self, id: str, *, by: str, reason: str = "") -> Case:
+        """refuse() for async code."""
+        return await self.adecide(id, by=by, yes=False, reason=reason)
 
     async def adecide(
         self, id: str, *, by: str, yes: bool, reason: str = "", arguments: dict[str, Any] | None = None
     ) -> Case:
-        """approve() and refuse() for async code."""
+        """Say yes or no, for async code that gets the answer as a value."""
         if self.identity and not isinstance(by, Person):
             raise SurefootError(
                 "This Approval has identity=, so a name alone is not enough: by=identity.verify(proof)."

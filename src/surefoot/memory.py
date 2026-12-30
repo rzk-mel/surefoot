@@ -16,6 +16,7 @@ from typing import Any
 from . import engine
 from .errors import BadValue, SurefootError
 from .guard import guarded
+from .loop import in_thread
 from .rank import Embed, find_embedder, similar
 from .settings import settings
 from .tools import Tool
@@ -121,6 +122,9 @@ class Memory:
         with self._open(user, write=True, wipe=True) as db:
             query = "delete from notes where space = ? and user = ?"
             return db.execute(query, (self.name, self._who(user))).rowcount
+
+    anotes, aadd = in_thread(notes), in_thread(add)
+    aforget, aforget_all = in_thread(forget), in_thread(forget_all)
 
     # -- for the agent -----------------------------------------------------
 

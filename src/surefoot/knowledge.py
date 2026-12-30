@@ -222,7 +222,7 @@ class Knowledge:
 
     def search(self, question: str, *, user: Any = None) -> Found:
         """Search without an agent. ``print(found.table())`` shows the order before and after the reranker."""
-        check_outside()
+        check_outside("search", "await knowledge.asearch(...)")
         return submit(self.asearch(question, user=user)).result()
 
     async def asearch(self, question: str, *, user: Any = None) -> Found:

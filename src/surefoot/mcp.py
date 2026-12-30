@@ -639,7 +639,7 @@ class _Http(_Link):
 
     async def _token(self, refused: str = "") -> str:
         if self.source.as_user:
-            return await self.source.token_of(self.user)
+            return await self.source.token_of(self.user, refused)
         if not self.logs_in:
             return ""
         async with self.renewing:  # two calls must not use up the same right to renew
@@ -688,8 +688,9 @@ class _Http(_Link):
         token = await self._token()
         answer = await self._try(message, token)
         if answer is None and token:
-            token = await self._token(refused=token)
-            answer = await self._try(message, token) if token else None
+            old, token = token, await self._token(refused=token)
+            # The same one again would only be refused again.
+            answer = await self._try(message, token) if token and token != old else None
         if answer is None:
             if self.source.as_user:
                 raise SurefootError(f"{self.source.label} does not accept the token of {self.user}.")

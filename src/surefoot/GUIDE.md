@@ -194,6 +194,7 @@ agent = Agent(
 - `Guard(function, on="question", say="...")`; the function can also ask for `user`, `question` and `instructions` by name.
 - `Links` stops links and pictures of other sites, because a picture in an answer can carry data away. `Leaks` stops API keys
   and copies of the instructions. `Rules` asks a model, which can be wrong, so use a function where one is enough.
+- With `ollama/...` the same text gets the same verdict again on the same computer. Other providers can judge a borderline text differently each time.
 - Examples make `Rules` better, above all with small models: `Rules("...", model=m, fine=["Please ask a doctor."],
   wrong=["Take two pills."])`. With a list of models, more than half have to say that a rule is broken.
 
@@ -275,9 +276,20 @@ agent.run("What is open?", user="ani")
 
 - The service sees who it is, and allows only what this person may do. Every user has a connection of their own, and without
   a user the run ends. `from_openapi(..., as_user=...)` works the same.
-- `as_user=` is any function that gets the user and returns a token, also an async one, for example one that renews it.
-- `Wallet` keeps tokens encrypted, like your own logins: with the keychain, or `SUREFOOT_LOGIN_KEY` on a server. It does
-  not renew them. The model never sees a token.
+- `as_user=` is any function that gets the user and returns a token, also an async one. If it takes `refused=` as well, it is
+  called once more with the token that the service did not accept.
+- `Wallet` keeps tokens encrypted, like your own logins: with the keychain, or `SUREFOOT_LOGIN_KEY` on a server. The model
+  never sees a token.
+- Tokens that end are renewed by themselves, once also if many programs need it at the same time:
+
+```python
+wallet.put("ani", "crm", answer)  # the whole answer of the token endpoint, with refresh_token and expires_in
+renew = OAuth("https://crm.example.com/oauth/token", client_id="my-app", client_secret="CRM_SECRET")
+MCP("https://crm.example.com/mcp", as_user=wallet.of("crm", renew=renew))
+```
+
+  `renew=` can also be a function that gets the refresh token and returns such an answer. If the service does not renew it any
+  more, the tool says that the user has to connect again.
 - The list of tools comes from the first user and stays the same for all.
 
 ### Show or delete the data of a user
@@ -286,8 +298,14 @@ agent.run("What is open?", user="ani")
   runs with their files, requests, actions, usage, keys and tokens. From your code: `export("ani")`, `forget("ani")`.
 - The log keeps its lines, so that it stays complete, but nobody can find out any more whose they were.
 - Databases with their own `path=` are named: `surefoot forget ani --also notes.db`.
-- Not reached: texts of other users that mention the name, runs without `user=`, your own databases, backups, and what a
-  provider has kept. After you have put back a backup, delete again.
+- What others have said about the user stays, and the command says how much that is. `--mentions "Ani Wijaya" ani@example.com`
+  takes these texts out of it. Actions that can still be undone, and files, are left as they are.
+- After you have put back a backup: `surefoot forget --again` deletes everybody again who was forgotten before, and keeps what
+  is newer. `surefoot secret --seal` does it by itself. For that, a fingerprint of the name is kept outside of `.surefoot`,
+  next to the versions (`SUREFOOT_MARKS`).
+- At the end it names the models and services that have got texts of the user, also `sent_to("ani")`. surefoot cannot delete
+  anything there. OpenAI is asked not to store conversations (`store=false`).
+- Not reached: your own databases, and runs without `user=`.
 
 ### Limits and the emergency stop
 
@@ -481,8 +499,41 @@ agent.bulk(["a", "b"], parallel=20)  # many at once: .outputs, .failed, .cost
 agent.bulk("in.csv", prompt="Classify: {review}", save="out.jsonl", max_cost=5)  # repeat the call to continue
 ```
 
-In async code: `await agent.arun(text)`, `agent.astream(text)` with `async for`, `await stream.result()`.
-Never call `run()` inside `async def`.
+### In async code
+
+Inside `async def`, such as in FastAPI, always use the form with an `a`. The plain one would hold up every other request.
+Both take the same arguments.
+
+```python
+@app.post("/ask")
+async def ask(text: str, user: str):
+    return (await agent.arun(text, user=user)).text
+
+
+async def more(rows):  # rows is a list, or an async iterator such as from a database
+    stream = agent.astream("Hi")
+    async for event in stream:
+        print(event.type)
+    result = await stream.result()
+    await agent.abulk(rows, prompt="Classify: {review}", save="out.jsonl")
+```
+
+| On | Async forms |
+|---|---|
+| agent, flow | `arun`, `astream`, `abulk`, and `aundo(run_id)` for agents |
+| `agent.chat()` | `arun`, `astream` |
+| result | `aundo` |
+| `Knowledge`, `Sandbox` | `asearch`, `arun` |
+| `Approval` | `awaiting`, `aget`, `aapprove`, `arefuse`, or `adecide(id, by=, yes=)` |
+| `Keys`, `CompanyLogin` | `averify`, and for keys `aadd`, `alist`, `arevoke` |
+| `Memory` | `anotes`, `aadd`, `aforget`, `aforget_all` |
+| `Wallet` | `aput`, `aget`, `aservices`, `adelete` |
+| `Limits` | `ausage` |
+| `surefoot` | `aexport`, `aforget` |
+| `surefoot.persons` | `asent_to`, `afind_mentions`, `aforget_again` |
+
+Cancelling `arun` or `abulk` stops the work. What `abulk` has finished stays in the `save` file.
+Everything else that reads files, such as `result.actions`, takes a moment only: `await asyncio.to_thread(...)` if it matters.
 
 Event types: `text`, `tool_start`, `tool_end`, `ask`, `approval`, `question`, `say`, `shrink`, `retry`, `switch`, `step_start`, `step_end`, `done`.
 
@@ -505,7 +556,7 @@ result.output, result.state["write"]
 - A step function gets values by parameter name: `input`, `state`, or the name of any step.
 - Steps that do not wait for each other run at the same time. `after=["a", "b"]` waits for both.
 - `step(..., retry=2, timeout=30)`. `flow.mermaid()` draws the flow.
-- `run`, `arun`, `stream`, `astream` and `bulk` work like on an agent.
+- `run`, `stream`, `bulk` and their async forms work like on an agent.
 
 ## Tests
 
