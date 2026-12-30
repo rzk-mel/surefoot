@@ -234,7 +234,7 @@ def test_knowledge_writes_down_what_pictures_show(report, tmp_path, project):
         asked.append((file["name"], "known already" in ask))
         assert "one entry for every arrow" in ask
         shown = Image.open(io.BytesIO(base64.b64decode(file["data"]))).convert("RGB")
-        if file["name"].startswith("page"):
+        if " page " in file["name"]:
             steps = (
                 [("Harvest", "", "Dry"), ("Dry", "if wet", "Harvest")] if shown.getpixel((150, 900))[1] > 200 else []
             )
@@ -290,8 +290,8 @@ def test_a_name_in_a_picture_of_a_document_is_found(tmp_path, project):
 
 
 def test_a_description_without_an_end_is_not_kept():
+    from surefoot.eyes import describe
     from surefoot.files import pack
-    from surefoot.knowledge import describe
 
     good = json.dumps(
         {"text": "Tea", "boxes": [], "arrows": [{"from": "a", "label": "", "to": "b"}] * 2, "shows": "A cup."}

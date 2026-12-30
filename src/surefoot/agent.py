@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import queue
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Iterator
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Iterator, Mapping
+from pathlib import Path
 from typing import Any, Literal, Self
 
 from .actions import Action, undo_run
@@ -13,7 +14,7 @@ from .auto import Auto
 from .earned import Earned
 from .engine import Answer, Ask, Event, Result, Run, run_agent
 from .errors import SurefootError
-from .files import attach
+from .eyes import find_eyes
 from .guards import Guard
 from .limits import Limits
 from .loop import check_outside, submit
@@ -94,6 +95,10 @@ class Agent(Runnable):
             with other arguments. ``Approval(...)`` asks the right people, one after the other, and
             ``Earned(...)`` asks less and less.
         options: Extra fields for the model's API, passed on unchanged.
+        read_images: Who sees pictures before the model does, also those inside of documents and from tools: functions
+            of yours and models that can see, in a list that is asked in its order. A function gets a ``File`` and
+            returns a text that takes its place, another picture, or None to leave it as it is.
+        readers: Your own functions for files, by ending, as in ``Knowledge``: ``{".vsdx": read_visio}``.
     """
 
     def __init__(
@@ -116,6 +121,8 @@ class Agent(Runnable):
         max_cost: float | None = None,
         context_limit: int | None = None,
         options: dict[str, Any] | None = None,
+        read_images: Any = None,
+        readers: Mapping[str, Callable[[Path], Any]] | None = None,
     ) -> None:
         s = settings()
         chosen = model or s.model
@@ -158,6 +165,8 @@ class Agent(Runnable):
         self.max_cost = s.max_cost if max_cost is None else max_cost
         self.context_limit = context_limit or s.context_limit
         self.options = options or {}
+        self.eyes = find_eyes(read_images)
+        self.readers = {f".{k.lower().lstrip('.')}": v for k, v in (readers or {}).items()}
         if output is not str:
             schema_of(output)  # report an unsupported type now, not during a run
         if (what := "max_cost" if self.max_cost is not None else "") or (limits and limits.about_cost):
@@ -200,7 +209,10 @@ class Agent(Runnable):
         if isinstance(self.require_sources, Model):
             self.require_sources.check()
         run = Run("agent", self.name, self.models[0].name, given, emit, user)
-        message = attach(given, files)
+        message: Message = {"role": "user", "text": given}
+        for eye in self.eyes:
+            if isinstance(eye, Model):
+                eye.check()
         if from_outside:
             message["origin"] = "the request"
         run.max_cost = self.max_cost
@@ -209,8 +221,6 @@ class Agent(Runnable):
             g.ready()
         if self.mask:
             run.masking = self.mask.start(run.masking)
-        if run.masking and run.masking.files is False and any(not f.get("part") for f in message.get("files", ())):
-            raise SurefootError('Mask(files=False) does not allow pictures and PDFs. files="text" reads them here.')
         above = run.above
         while above and above.limits is not self.limits:
             above = above.above
@@ -221,7 +231,7 @@ class Agent(Runnable):
             t.check(run.user)
         if self.approval:
             self.approval.check(run.user)
-        return run, run_agent(self, message, list(history or ()), run)
+        return run, run_agent(self, message, list(history or ()), run, files)
 
     def chat(self, messages: list[Message] | None = None, *, user: Any = None) -> Chat:
         """A conversation that remembers what was said."""
@@ -237,6 +247,7 @@ class Agent(Runnable):
             "name": self.name, "description": self.description,
             "approve": self.approve, "max_steps": self.max_steps,
             "max_cost": self.max_cost, "context_limit": self.context_limit, "options": self.options,
+            "read_images": self.eyes, "readers": self.readers,
         }  # fmt: skip
         return Agent(**(now | changes))
 

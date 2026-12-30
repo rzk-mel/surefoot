@@ -26,6 +26,7 @@ class Figure:
 
     name: str
     data: bytes = field(repr=False, default=b"")
+    ending: str = ""  # of the file inside of the document, such as .png or .emf
 
 
 @dataclass(slots=True)
@@ -113,7 +114,7 @@ class Drawings:
         if not data:
             return f"[{name}{f' ({about})' if about else ''}: it is only a link, so it is not in the file]"
         self._known[mark] = name
-        self.figures[name] = Figure(name, data)
+        self.figures[name] = Figure(name, data, posixpath.splitext(path)[1].lower())
         return f"[{name}{after}"
 
     # -- one drawing, or everything on a slide -----------------------------
