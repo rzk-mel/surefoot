@@ -131,12 +131,16 @@ async def _nobody_to_ask(what: Any) -> None:
     for work in works:
         if getattr(work, "sources", ()):
             await work.load()
-        asking = [t.name for t in getattr(work, "tools", {}).values() if t.ask]
-        if asking and "ask" in (work.approve, getattr(work.approve, "approve", "")):
-            raise NeedsApproval(
-                f'bulk cannot ask about {asking[0]!r}. Declare it with @tool(effect="read") if it only looks things '
-                'up, or give the agent approve="auto" or your own function.'
-            )
+        _refuse_questions(work, "bulk")
+
+
+def _refuse_questions(work: Any, who: str) -> None:
+    asking = [t.name for t in getattr(work, "tools", {}).values() if t.ask]
+    if asking and "ask" in (work.approve, getattr(work.approve, "approve", "")):
+        raise NeedsApproval(
+            f'{who} cannot ask about {asking[0]!r}. Declare it with @tool(effect="read") if it only looks things '
+            'up, or give the agent approve="auto", an Approval(...) or your own function.'
+        )
 
 
 async def _all(

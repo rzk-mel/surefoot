@@ -57,6 +57,8 @@ surefoot dev
 | Your own code for pictures and files | `Agent(read_images=my_function, readers={".vsdx": read_visio})` |
 | Thousands of inputs | `agent.bulk("in.csv", prompt="Classify: {text}", save="out.jsonl")` |
 | To go on after a crash, without doing anything twice | `Agent(name="payer", durable=True)` and `agent.resume_all()` |
+| Work for later, tried again if it fails | `agent.later("Write the report", delay="2h")` and `surefoot work app.py` |
+| Every morning at 8 | `agent.every("mon-fri 08:00", "Report", zone="Asia/Jakarta")` |
 | To run on several servers or in the cloud | `SUREFOOT_DATABASE=postgresql://...` |
 | Async code, such as FastAPI | `await agent.arun(...)`, `agent.astream(...)`, `await agent.abulk(...)` |
 | Costs of images, sound or searches in the total | `used("flux-2-pro", 1, "megapixel")` inside a tool |
@@ -190,6 +192,17 @@ Our tests kill the program at every moment at which something is written, also w
 another one go on each time. They also take away everything that had not reached the disk yet, as a power failure would.
 Nothing was done twice, and nothing was lost.
 
+## Later, and every morning
+
+```python
+reporter = Agent("You write short reports.", name="reporter", tools=[read_sales])
+reporter.later("Report for the board", user="ani")  # returns at once
+reporter.every("mon-fri 08:00", "Report of yesterday", zone="Asia/Jakarta")
+```
+
+`surefoot work app.py` does it. There is no other server to install: the queue is in a file, or in your Postgres. Start as many
+workers as you like, and each job is done by one of them. If a worker dies, another one goes on in the middle of the job.
+
 ## In production
 
 On your laptop, the data is in files in `.surefoot`, and there is nothing to set up. In the cloud, containers lose their
@@ -272,7 +285,7 @@ LangGraph has a large community, many integrations and JavaScript support. suref
 - MCP: tools only, no resources or prompts.
 - Local models often have a small context. Set `context_limit` to match yours.
 
-Planned next: a queue, a server, evaluation, and generated documentation.
+Planned next: a server, evaluation, and generated documentation.
 
 ## Contributing
 

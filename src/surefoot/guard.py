@@ -57,6 +57,11 @@ PARTS = {
         "from kept_calls c join kept k on k.id = c.run where k.root = ?1 order by 1, 2, 3",
         "select distinct root from kept",
     ),
+    "jobs": (
+        "select id, kind, name, user, given, once, first, due, made, status, tries, most, owner, begun, ended, result, "
+        "error, wish, lock from jobs where id = ?",
+        "select distinct id from jobs",
+    ),
     "stops": ("select id, agent, tool, reason, by from stops order by id", "select distinct 'x' from stops"),
 }
 _FIX = "Look at what has happened. To trust what is there now: `surefoot secret --seal`."
@@ -172,10 +177,12 @@ def note(file: Path, part: str, version: int, back: bool = False) -> None:
     _marks(lambda db: db.execute(query, (*values, int(back))))
 
 
-def forget_old_marks(table: str, before: str) -> None:
-    """Versions of parts whose names are ids that sort by time."""
+def forget_old_marks(file: Path, table: str, before: str) -> None:
+    """Versions of parts whose names are ids that sort by time. Other tables have theirs in the same place."""
     if secret():
         low, high = json.dumps([table, ""])[:-2], json.dumps([table, before])[:-2]
+        with closing(open_database(file, _HEADS)) as db, db:
+            db.execute("delete from heads where part >= ? and part < ?", (low, high))
         _marks(lambda db: db.execute("delete from marks where part >= ? and part < ?", (low, high)))
 
 
@@ -226,11 +233,18 @@ def when_forgotten(folder: Path, names: Iterable[str]) -> dict[str, tuple[float,
 
 @contextmanager
 def guarded(
-    file: Path, tables: str, *parts: Part, write: bool = False, wipe: bool = False, sure: bool = False
+    file: Path,
+    tables: str,
+    *parts: Part,
+    write: bool = False,
+    wipe: bool = False,
+    sure: bool = False,
+    locks: Iterable[Part] = (),
 ) -> Iterator[sqlite3.Connection]:
     """Open a database, make sure that these parts are as they were left, and seal them again after a change.
 
-    With ``sure``, a change is on the disk before this ends, so that it is there after a power failure, too.
+    ``locks`` are other names that only one program can have at a time. With ``sure``, a change is on the disk before
+    this ends, so that it is there after a power failure, too.
     """
     key = secret()
     names = [json.dumps(p, ensure_ascii=False) for p in parts]
@@ -243,7 +257,7 @@ def guarded(
             db.execute("pragma synchronous=full")
         with db:
             if write:
-                begin(db, *parts)
+                begin(db, *parts, *locks)
             else:
                 db.execute("begin")  # one moment for the rows and their seal
             old = [_check(db, file, p, n, v, key) for p, n, v in zip(parts, names, newest, strict=True)] if key else []

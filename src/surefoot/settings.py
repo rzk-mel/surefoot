@@ -21,6 +21,7 @@ class Settings:
     context_limit: int = 150_000
     record: str = "full"  # full, metadata or off
     path: str = ".surefoot"
+    zone: str = ""  # the time zone for schedules, such as Asia/Jakarta
     schema: str = "surefoot"  # the part of the database for this project, if it is in Postgres
     connections: int = 10  # to Postgres, at most, for each program
     database: str = field(default="", repr=False)  # from SUREFOOT_DATABASE

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import datetime as dt
 import queue
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Iterator, Mapping
 from pathlib import Path
@@ -32,6 +33,7 @@ from .vault import _packages
 
 if TYPE_CHECKING:
     from .bulk import BulkResult
+    from .waiting import Job, Schedule
 
 Approve = Literal["ask", "auto"] | Earned | Callable[[Ask], Answer | Awaitable[Answer]]
 Emit = Callable[[Event], None]
@@ -86,7 +88,11 @@ class Runnable:
 
     async def aresume(self, run: str, *, doubt: Any = None) -> Any:
         """resume() for async code."""
-        journal, row = await asyncio.to_thread(Journal.claim, run, self.name, self._what)
+        return await self._go_on(run, doubt)
+
+    async def _go_on(self, run: str, doubt: Any, sure: bool = False) -> Any:
+        """``sure`` if it is known already that no program works on it."""
+        journal, row = await asyncio.to_thread(Journal.claim, run, self.name, self._what, sure)
         try:
             made = Run(self._what, self.name, "", "", None, _unpack_user(row["user"]))
             made.id = made.root = row["id"]
@@ -135,6 +141,56 @@ class Runnable:
         # Those that seem to be at work are looked at together, because that takes a while.
         found = [r for r in await self.ainterrupted() if r.status in wanted]
         return BulkResult([i for i in await asyncio.gather(*map(one, found)) if i])
+
+    # -- later -------------------------------------------------------------
+
+    @property
+    def schedules(self) -> list[Schedule]:
+        """What ``every()`` has added."""
+        found: list[Schedule] = self.__dict__.setdefault("_schedules", [])
+        return found
+
+    def later(self, given: Any, *, user: Any = None, delay: float | str | None = None,
+              at: dt.datetime | str | None = None, key: str = "", first: int = 0, tries: int = 3, files: Any = None,
+              history: Any = None) -> Job:  # fmt: skip
+        """Put it into the queue and return at once. ``surefoot work app.py`` does it, also if this program has ended.
+
+        Args:
+            user: Who it is for, as with ``run()``.
+            delay: Seconds to wait, or a text such as "2h".
+            at: When, as a datetime or a text such as "2027-01-31 08:00".
+            key: The same key twice makes one job, as long as the first one is kept. For example the number of an order.
+            first: Jobs with a higher number come first.
+            tries: How often it is tried if it fails, with longer and longer waits. It goes on where it has failed.
+            files: As with ``run()``. They are read now.
+            history: As with ``run()``.
+        """
+        from .waiting import add
+
+        return add(self, given, user=user, delay=delay, at=at, key=key, first=first, tries=tries, files=files,
+                   history=history)  # fmt: skip
+
+    alater = in_thread(later)
+
+    def every(self, when: str, given: Any, *, zone: str = "", user: Any = None, name: str = "",
+              late: float | str = "1h", overlap: bool = False, tries: int = 3) -> Schedule:  # fmt: skip
+        """Do it again and again, while ``surefoot work app.py`` runs. Any number of workers make one job each time.
+
+        Args:
+            when: "15m", "2h", "08:00", "mon-fri 08:00", or cron such as "0 8 1 * *".
+            given: The input, or a function that gets the time as a datetime and returns it, or None for not this time.
+            zone: The clock that is meant, such as "Asia/Jakarta". Also ``zone`` in surefoot.toml.
+            user: Who it is for.
+            name: So that you can change the rest without making a new schedule.
+            late: If no worker was there at that time, it is still done if it is not later than this.
+            overlap: Also begin if the one before is not over yet.
+            tries: As with ``later()``.
+        """
+        from .waiting import schedule
+
+        made = schedule(self, when, given, zone=zone, user=user, name=name, late=late, overlap=overlap, tries=tries)
+        self.schedules.append(made)
+        return made
 
     def bulk(self, inputs: Any, **options: Any) -> Any:
         """Run many inputs at the same time. See surefoot.bulk."""

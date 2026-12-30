@@ -1,6 +1,6 @@
 """A program for test_journal.py that dies at the n-th moment at which something is written down.
 
-Usage: python crashing.py <agent|flow> <run|resume> [moment] [before|after]
+Usage: python crashing.py <agent|flow|job> <run|resume> [moment] [before|after]
        python crashing.py <agent|flow> sweep
 It writes what its tools and steps really do to log.txt.
 """
@@ -10,13 +10,13 @@ import shutil
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 
-from surefoot import Agent, Done, Flow, call_id, database, journal, tool
+from surefoot import Agent, Done, Flow, call_id, database, journal, tool, waiting, work
 from surefoot.models.base import Model, Reply, Usage
 
-journal._QUIET, journal._LEASE = 0, 0  # nobody else is there in these tests
+waiting._QUIET, waiting._LEASE, journal._QUIET, journal._LEASE = 0, 0, 0, 0  # nobody else is there in these tests
 LOG = Path("log.txt")
 POWER = os.environ.get("POWER_TO", "")
 
@@ -105,11 +105,18 @@ def die_at(moment, after):
         now = count
         if now == moment and not after:
             os._exit(9)
-        with real(root) as db:
+        with real(root) if root else nullcontext() as db:
             yield db
         if now == moment:
             os._exit(9)
 
+    @contextmanager
+    def guarded(*parts, **options):
+        with change("") if options.get("write") else nullcontext(), secured(*parts, **options) as db:
+            yield db
+
+    secured = waiting.guarded
+    waiting.guarded = guarded
     journal._change = change
     return lambda: count
 
@@ -123,6 +130,17 @@ def look_it_up(doubt):
 
 
 def main(what, how, moment="0", after="before"):
+    if what == "job":
+        count = die_at(int(moment), after == "after") if how == "run" else None
+        made = boss.later(
+            "Do it", user="ani", key=Path.cwd().name
+        )  # it may have died before this was written, or after
+        done = work(boss, once=True, look=0.01, doubt=look_it_up)
+        assert how == "resume" or done == (1, 0), done
+        if count:
+            Path("count.txt").write_text(str(count()))
+        Path("out.txt").write_text(made.result(timeout=0))
+        return
     app, given = (boss, "Do it") if what == "agent" else (flow, 3)
     if how == "run":
         count = die_at(int(moment), after == "after")
@@ -170,7 +188,7 @@ def one_moment(what, moment, after):
         shutil.rmtree(place / ".surefoot", ignore_errors=True)
         shutil.rmtree(place / "state", ignore_errors=True)
         shutil.copytree(f"{POWER}/{place.name}", place, dirs_exist_ok=True)
-    known = database.exists(journal._file()) and bool(journal.unfinished())
+    known = what == "job" or (database.exists(journal._file()) and bool(journal.unfinished()))
     if not known:  # then nothing has happened yet, or everything
         assert not LOG.exists() or logged(LAST[what]), (moment, after, LOG.read_text())
     assert crash(what, None, after) == 0, (moment, after)
@@ -212,8 +230,12 @@ def sweep(what):
     print(crashes)
 
 
-LAST = {"agent": "pay y", "flow": "step fix"}
-WANTED = {"agent": "a is 5|b is 5|paid x|helper: ['paid inner']|paid y", "flow": "21"}
+LAST = {"job": "", "agent": "pay y", "flow": "step fix"}
+WANTED = {
+    "job": "a is 5|b is 5|paid x|helper: ['paid inner']|paid y",
+    "agent": "a is 5|b is 5|paid x|helper: ['paid inner']|paid y",
+    "flow": "21",
+}
 
 if __name__ == "__main__":
     if sys.argv[2:] == ["sweep"]:

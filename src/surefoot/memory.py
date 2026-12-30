@@ -144,7 +144,7 @@ class Memory:
             )
         return f"u:{name}"
 
-    def _open(self, user: Any, **how: bool) -> AbstractContextManager[sqlite3.Connection]:
+    def _open(self, user: Any, **how: Any) -> AbstractContextManager[sqlite3.Connection]:
         file = Path(self.path) if self.path else Path(settings().path) / "memory.db"
         return guarded(file, TABLES, ("notes", self.name, self._who(user)), **how)
 

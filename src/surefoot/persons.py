@@ -12,10 +12,11 @@ from contextlib import closing
 from pathlib import Path
 from typing import Any
 
-from . import actions, approvals, audit, identity, journal, limits, memory, wallet
+from . import actions, approvals, audit, identity, journal, limits, memory, waiting, wallet
 from .database import begin, file_of, open_database, rows_of, tables_of
 from .errors import SurefootError
 from .guard import clean_marks, drop_part, guarded, remember_forgotten, when_forgotten
+from .journal import dumps
 from .loop import in_thread
 from .record import flush
 from .seek import FileMentions, documents_with, kept_files, look_into
@@ -74,6 +75,7 @@ def export(user: Any, files: Iterable[str | Path] = ()) -> dict[str, Any]:
     made["keys"] = every("keys", "select id, created, expires, used, revoked from keys where person = ?", who)
     made["unfinished"] = [{k: r[k] for k in ("id", "name", "status", "started", "error")}
                           for file in have.get("kept", ()) for r in _kept(file) if r["user"] == who]  # fmt: skip
+    made["jobs"] = [vars(waiting._job(row)) for row in waiting.of_user(who)]
     made["connected"] = [r["service"] for r in every("wallet", "select service from wallet where user = ?", who)]
     made["sent_to"] = sent_to(who, files)
     made["log"] = [{"at": e.at, "what": e.what, "data": e.data} for e in audit.entries(1_000_000)
@@ -148,6 +150,7 @@ def forget_again(files: Iterable[str | Path] = ()) -> dict[str, int]:
             names |= {r["name"][2:] for r in _rows(file, query, ())}
     for file in _files(files).get("kept", ()):
         names |= {r["user"] for r in _kept(file) if r["user"]}
+    names |= {str(j.user) for j in waiting.listed(limit=1_000_000) if j.user is not None}
     total = dict[str, int]()
     found = when_forgotten(Path(settings().path), sorted(names))
     for who, (at, marks) in found.items():
@@ -179,6 +182,11 @@ def _forget(who: str, files: Iterable[str | Path], before: float, marks: list[st
         with guarded(file, identity.TABLES, ("keys",), write=True, wipe=True) as db:
             query = "delete from keys where person = ? and created < ?"
             add("keys", db.execute(query, (who, before)).rowcount)
+    for row in waiting.of_user(who):
+        if row["made"] < before:  # one that is at work stops at its next step, because its run is gone, too
+            waiting.delete(row["id"], row["name"], row["kind"])
+            drop_part(waiting._file(), ("jobs", row["id"]))
+            add("jobs", 1)
     for file in have.get("kept", ()):  # a program that works on one of them right now stops
         for row in _kept(file):
             if row["user"] == who and row["started"] < before:
@@ -404,8 +412,17 @@ def _mentions(files: Iterable[str | Path], words: re.Pattern[str], who: str, wri
     for file in have.get("kept", ()):  # a run that somebody goes on with must find what it has written
         for row in _kept(file):
             left += row["user"] != who and any(words.search(t) for t in journal.texts(file, row["id"]))
+    for job in waiting.listed(limit=1_000_000):
+        if str(job.user or "") == who or not words.search(dumps([job.input, job.output, job.text, job.error])):
+            continue
+        if job.over:  # its result was there to be fetched, and the record has it, too
+            found += 1
+            if write:
+                waiting.delete(job.id, job.name, job.kind)
+        else:
+            left += 1
     if write and left:
-        why = "an open request, an unfinished run or an undo needs them"
+        why = "an open request, an unfinished run, a job or an undo needs them"
         warnings.warn(f"{left} places still have it, because {why}.", stacklevel=3)
     return found, left
 

@@ -15,7 +15,21 @@ from .agent import Agent, Emit, Runnable
 from .engine import Result, Run, _money
 from .engine import running as around
 from .errors import LimitReached, SurefootError
-from .journal import Done, Doubt, InDoubt, NotKept, Paused, Taken, ask_about, dumps, keepable, kind_of, place, revive
+from .journal import (
+    Done,
+    Doubt,
+    InDoubt,
+    NotKept,
+    Paused,
+    Taken,
+    ask_about,
+    dumps,
+    job,
+    keepable,
+    kind_of,
+    place,
+    revive,
+)
 from .schema import to_text
 from .switch import Stopped
 from .tools import _threads
@@ -211,7 +225,7 @@ class Flow(Runnable):
     async def _go(self, given: Any, run: Run) -> FlowResult:
         started = time.perf_counter()
         try:
-            question = dumps(given) if self.durable or (run.above and run.above.kept) else ""
+            question = dumps(given) if self.durable or job.get() or (run.above and run.above.kept) else ""
         except (TypeError, ValueError):
             raise SurefootError(f"A durable flow cannot write down its input, a {type(given).__name__}.") from None
         async with around(run, self.durable, question):

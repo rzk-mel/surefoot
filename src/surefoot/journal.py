@@ -298,9 +298,9 @@ class Journal:
                 )
 
     @staticmethod
-    def claim(id: str, name: str, kind: str) -> tuple[Journal, dict[str, Any]]:
-        """Take over a run whose program is gone."""
-        row = _wait_until_gone(id)
+    def claim(id: str, name: str, kind: str, sure: bool = False) -> tuple[Journal, dict[str, Any]]:
+        """Take over a run whose program is gone. ``sure`` if that is known already."""
+        row = _row(id) if sure else _wait_until_gone(id)
         journal = Journal(id)
         with _change(id) as db:
             now = db.execute(_ONE, (id,)).fetchone()
@@ -471,8 +471,10 @@ def unfinished(name: str = "", kind: str = "") -> list[Unfinished]:
     if not exists(_file()):
         return []
     with _open() as db:
+        # Those of jobs belong to the queue.
         query = """select id, name, user, status, started, seen, error from kept
-                   where id = root and status != 'done' and ? in ('', name) and ? in ('', kind) order by id"""
+                   where id = root and status != 'done' and substr(place, 1, 4) != 'job:'
+                   and ? in ('', name) and ? in ('', kind) order by id"""
         rows = db.execute(query, (name, kind)).fetchall()
     return [Unfinished(r[0], r[1], _unpack_user(r[2]), *r[3:]) for r in rows]
 
@@ -504,10 +506,7 @@ def _clean() -> None:
     for id in old:
         with contextlib.suppress(SurefootError), _change(id) as db:
             _delete(db, id)
-    if secret():
-        with guarded(_file(), "") as db:
-            db.execute("delete from heads where part < ?", (json.dumps(["kept", f"{int(limit * 1000):011x}"]),))
-    forget_old_marks("kept", f"{int(limit * 1000):011x}")
+    forget_old_marks(_file(), "kept", f"{int(limit * 1000):011x}")
 
 
 # -- one run ---------------------------------------------------------------
@@ -570,7 +569,7 @@ class Kept:
             db.execute("update kept set input = ? where id = ?", (self._close(dumps(self.input)), id))
         if state is not None:
             db.execute("update kept set state = ? where id = ?", (self._close(dumps(state)), id))
-        if self.where:
+        if self.where or status == "done":  # with a result, it is over in the same moment
             db.execute("update kept set status = ? where id = ?", (status, id))
         if messages is not None:
             same = 0
@@ -656,7 +655,7 @@ async def enter(run: Run, durable: bool, question: str) -> Kept | None:
     above = run.above.kept if run.above else None
     if above and not above.exists:  # something before the first step, such as a guard for the question
         return None
-    if run.kept or (not above and not durable):  # it was given by resume(), or nobody wants it
+    if run.kept or (not above and not durable and not job.get()):  # it was given by resume(), or nobody wants it
         return run.kept
     if above is None:
         if not run.name:
