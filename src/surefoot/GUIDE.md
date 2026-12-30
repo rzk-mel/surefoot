@@ -764,6 +764,7 @@ app = FastAPI(lifespan=lifespan)
 - `surefoot forget` deletes from the tables. Backups of your database are not reached: run `surefoot forget --again` after one
   was put back.
 - Stores with a `path=` of their own stay files.
+- Backups: let your cloud make them of the database. With files, copy `.surefoot` while no program uses it.
 - If the database is away for a moment, surefoot tries again for 10 seconds. After that, durable runs stop, and go on later.
 - On services that give a container no CPU between requests, such as Cloud Run by default, let the CPU be always allocated, or
   another server takes over what looks dead.

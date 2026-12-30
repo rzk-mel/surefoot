@@ -26,6 +26,7 @@ from surefoot import (
     Wallet,
     audit,
     current_user,
+    database,
     export,
     find_mentions,
     forget,
@@ -358,9 +359,11 @@ def test_everything_about_a_user_can_be_seen_and_deleted(sealed, password, proje
     out = capsys.readouterr().out
     assert "1 runs" in out
     assert not any(v for k, v in export("zoraya").items() if k != "user")
+    database.let_go()
     for file in (project / ".surefoot").rglob("*"):
         if file.is_file():
             assert b"zoraya" not in file.read_bytes(), file.name
+    database.let_go()
     for file in (project / "state").rglob("*"):
         if file.is_file():
             assert b"zoraya" not in file.read_bytes(), file.name
@@ -451,6 +454,7 @@ def test_a_backup_does_not_bring_anybody_back(sealed, password, project, monkeyp
         fill(user)
         Wallet().put(user, "crm", "x")
     record.flush()
+    database.let_go()
     shutil.copytree(".surefoot", "backup")
     main(["forget", "zoraya", "--yes"])
     assert "zoraya" not in "".join(p.read_bytes().decode("latin-1") for p in (project / "state").rglob("*.db"))
@@ -466,6 +470,7 @@ def test_a_backup_does_not_bring_anybody_back(sealed, password, project, monkeyp
         assert main(["forget", "--again"]) == 0
         assert "1 runs" in capsys.readouterr().out
     assert not any(v for k, v in export("zoraya").items() if k != "user")
+    database.let_go()
     for file in (project / ".surefoot").rglob("*"):
         assert not file.is_file() or b"zoraya" not in file.read_bytes(), file.name
     assert len(export("budi")["runs"]) == 1
@@ -482,6 +487,7 @@ def test_a_backup_does_not_bring_anybody_back(sealed, password, project, monkeyp
 def test_only_what_is_older_is_deleted_again(project):
     fill("ani")
     record.flush()
+    database.let_go()
     shutil.copytree(".surefoot", "backup")
     forget("ani")
     fill("ani")
@@ -515,6 +521,7 @@ def test_what_others_have_said_about_somebody(project, capsys):
     assert "utri" not in left
     assert "Zorayana" in left  # another name
     assert Memory().notes("budi")[0].text == "My boss is (deleted)."
+    database.let_go()
     for file in (project / ".surefoot").rglob("*"):
         assert not file.is_file() or b"utri" not in file.read_bytes(), file.name
     for wrong in ("Zoraya", ["Zo"]):

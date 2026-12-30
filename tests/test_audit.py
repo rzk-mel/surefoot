@@ -97,6 +97,7 @@ def test_an_older_copy_of_the_whole_folder_is_noticed(secret, project):
     keys, memory = Keys(), Memory()
     mine = keys.add("budi")
     memory.add("likes tea", "ani")
+    database.let_go()
     shutil.copytree(".surefoot", "copy")
     keys.revoke("budi")
     memory.forget_all("ani")
