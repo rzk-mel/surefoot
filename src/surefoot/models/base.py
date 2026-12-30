@@ -77,6 +77,12 @@ class Model:
     def stream(self, request: Request) -> AsyncIterator[str | Reply]:
         raise NotImplementedError
 
+    takes_pdf = True  # as a file; otherwise it gets the text and pictures of the pages
+
+    async def sees(self) -> bool | None:
+        """Whether it can see pictures. None if nobody knows before a try."""
+        return None
+
     def check(self) -> None:
         """Raise early if the model cannot be used, for example without a key."""
 
@@ -151,12 +157,12 @@ class HttpModel(Model):
         except httpx.TransportError as error:
             raise self._unreachable(error) from error
 
-    async def post(self, path: str, body: dict[str, Any]) -> dict[str, Any]:
+    async def post(self, path: str, body: dict[str, Any], base: str = "") -> dict[str, Any]:
         """Send a request that has one JSON answer."""
         import httpx
 
         try:
-            response = await _client().post(self.base_url + path, json=body, headers=self.headers())
+            response = await _client().post((base or self.base_url) + path, json=body, headers=self.headers())
         except httpx.TransportError as error:
             raise self._unreachable(error) from error
         if response.status_code != 200:

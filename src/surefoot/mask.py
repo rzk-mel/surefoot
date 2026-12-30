@@ -231,7 +231,7 @@ class Masking:
                 try:
                     pages = await asyncio.to_thread(read_here, unpack(f))
                 except SurefootError:
-                    if strict:
+                    if strict and not f.get("part"):
                         raise
                     made["text"] += self.no_files([f["name"]])
                     continue

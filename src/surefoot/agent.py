@@ -209,7 +209,7 @@ class Agent(Runnable):
             g.ready()
         if self.mask:
             run.masking = self.mask.start(run.masking)
-        if run.masking and message.get("files") and run.masking.files is False:
+        if run.masking and run.masking.files is False and any(not f.get("part") for f in message.get("files", ())):
             raise SurefootError('Mask(files=False) does not allow pictures and PDFs. files="text" reads them here.')
         above = run.above
         while above and above.limits is not self.limits:

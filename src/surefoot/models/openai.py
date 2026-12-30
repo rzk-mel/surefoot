@@ -104,6 +104,8 @@ def _address(f: dict[str, str]) -> str:
 def _parts(m: Message) -> list[dict[str, Any]]:
     parts: list[dict[str, Any]] = [{"type": "input_text", "text": m["text"]}] if m["text"].strip() else []
     for f in m["files"]:
+        if f.get("label"):
+            parts.append({"type": "input_text", "text": f"{f['label']}:"})
         if f["type"] == "application/pdf":
             parts.append({"type": "input_file", "filename": f["name"], "file_data": _address(f)})
         else:
@@ -163,9 +165,21 @@ class OpenAICompatible(HttpModel):
             self.steady = {"temperature": 0, "seed": 1}
         host = self.base_url.split("//")[-1].split("/")[0]
         self._wants_thoughts = host.endswith(("deepseek.com", "moonshot.ai", "moonshot.cn"))
+        self.takes_pdf = "openrouter.ai" in self.base_url
+        self._sight: bool | None = None
         # How to ask for JSON: these servers know no schemas. Others are found out with the first request.
         self._gemini = host == "generativelanguage.googleapis.com"
         self._form = "object" if self._wants_thoughts or host.endswith("z.ai") else "schema"
+
+    async def sees(self) -> bool | None:
+        """Ollama says it. With a model that sees nothing, it leaves pictures out without a word."""
+        if self._sight is None and self.provider.lower() == "ollama":
+            try:
+                about = await self.post("/api/show", {"model": self.model}, self.base_url.removesuffix("/v1"))
+                self._sight = "vision" in about["capabilities"]
+            except (ModelError, KeyError, TypeError):
+                return None
+        return self._sight
 
     def body(self, request: Request) -> dict[str, Any]:
         instructions = request.instructions
@@ -210,9 +224,11 @@ class OpenAICompatible(HttpModel):
                 shown += [{"type": "text", "text": f"What {m['name']} returned:"}, *self._parts(m["files"])]
         return [*out, {"role": "user", "content": shown}] if shown else out
 
-    def _parts(self, files: list[dict[str, str]]) -> list[dict[str, Any]]:
+    def _parts(self, files: list[dict[str, Any]]) -> list[dict[str, Any]]:
         parts: list[dict[str, Any]] = []
         for f in files:
+            if f.get("label"):
+                parts.append({"type": "text", "text": f"{f['label']}:"})
             if f["type"] != "application/pdf":
                 parts.append({"type": "image_url", "image_url": {"url": _address(f)}})
             elif "openrouter.ai" in self.base_url:
@@ -221,6 +237,8 @@ class OpenAICompatible(HttpModel):
                 from ..files import pdf_parts
 
                 text, pages = pdf_parts(f["data"], f["name"])
+                if f.get("words"):  # this model sees nothing
+                    pages, text = (), f"{text}\n[You cannot see the pictures in {f['name']}]"
                 parts += [{"type": "text", "text": text}, *self._parts(list(pages))]
         return parts
 

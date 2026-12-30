@@ -18,6 +18,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
+from . import seeing
 from .actions import Action, list_actions, undo_run, write_down
 from .auto import hand_over_tool
 from .context import Gauge, shrink, size
@@ -743,7 +744,7 @@ class _Loop:
             if text and self.run.emit and not self.hold_back:
                 self.run.emit(Event("text", text, run=self.run.id))
 
-        async for item in model.stream(request):
+        async for item in seeing.stream(model, request):
             if isinstance(item, Reply):
                 show(restorer.end() if restorer else "")
                 return item

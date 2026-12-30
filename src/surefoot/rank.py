@@ -16,7 +16,7 @@ from dataclasses import replace
 from functools import lru_cache
 from typing import Any
 
-from . import engine
+from . import engine, seeing
 from .context import size
 from .errors import LimitReached, ModelError, SurefootError
 from .models import _OTHERS, Model, Reply, Request, find
@@ -365,7 +365,7 @@ async def ask_model(model: Model, request: Request, kind: str) -> str:
         for attempt in range(3):
             started = time.perf_counter()
             try:
-                async for item in model.stream(request):
+                async for item in seeing.stream(model, request):
                     if isinstance(item, Reply):
                         if run:
                             run.account(kind, model, item, time.perf_counter() - started)

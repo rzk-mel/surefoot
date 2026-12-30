@@ -250,7 +250,10 @@ def _search(args: argparse.Namespace) -> None:
         return
     files = submit(found[name].overview()).result()
     for f in files:
-        print(f"{f['passages']:>6} passages  {f['path']}" + (f"  (not used: {f['problem']})" if f["problem"] else ""))
+        print(
+            f"{f['passages']:>6} passages  {f['path']}"
+            + (f"  ({'' if f['passages'] else 'not used: '}{f['problem']})" if f["problem"] else "")
+        )
     print(f"{len(files)} files, {sum(f['passages'] for f in files)} passages")
 
 

@@ -17,7 +17,7 @@ from typing import Any
 
 from .documents import READERS, Unreadable, pdf_texts, read
 from .errors import SurefootError
-from .files import IMAGES, PDF, File, pdf_pages, pictured_pages, sniff
+from .files import IMAGES, PDF, File, pdf_pages, pictured_pages, sniff, usable
 
 _KEY = re.compile(r"[0-9a-f]{32}\.[a-z]{3}")
 # What a reader of pictures takes for something else.
@@ -155,6 +155,10 @@ def _words(file: KeptFile) -> Iterator[tuple[str, bool]]:
             copy.write_bytes(data)
             parts = read(copy, READERS)
         yield "\n".join(t for p in parts for t in (p.place, p.head, p.text)), False
+        for figure in {f.name: f for p in parts for f in p.pictures}.values():
+            if isinstance(picture := usable(figure.data), str):
+                raise SurefootError(f"{figure.name} in it: {picture}")
+            yield _picture(picture), True
 
 
 # -- documents of Knowledge ------------------------------------------------
