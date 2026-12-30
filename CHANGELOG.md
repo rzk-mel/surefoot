@@ -50,3 +50,9 @@ First version.
 - `Agent(read_images=...)` and `Knowledge(read_images=...)` take functions of yours, models, or a list of both. A function returns a text, another picture, or None.
 - `Agent(readers=...)` reads other kinds of files. Readers may also return a list with pictures, or another document such as a PDF, and may be async.
 - Files given to an agent are read in a thread, and all documents can also be bytes.
+- `Agent(durable=True)` and `Flow(durable=True)` go on after a crash: `resume_all()`, `resume()`, `interrupted()`, `pause_all()` and `surefoot resume`. What was finished is not done again.
+- `@tool(repeat=True)`, `@tool(was_done=...)`, `call_id()` and `repeat=` for tools from outside say what may happen twice. Otherwise surefoot asks.
+- `bulk(..., save=...)` with a durable agent goes on in the middle of an input.
+- `SUREFOOT_DATABASE=postgresql://...` keeps everything in Postgres instead of in files, for containers and several servers. `surefoot database` makes the tables, and `--copy` brings the data of the files.
+- Files stay open while runs are at work. Agents whose tools change something are about three times as fast.
+- A durable run stops when nothing can be written down, instead of telling the model that a tool has failed.

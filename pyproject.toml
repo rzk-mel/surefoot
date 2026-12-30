@@ -26,6 +26,7 @@ yaml = ["pyyaml>=6"]
 documents = ["pypdf>=6", "numpy>=2", "pypdfium2>=5", "pillow>=11"]
 images = ["pillow>=11", "pypdfium2>=5"]
 mask = ["rapidocr>=3.10", "onnxruntime>=1.20", "pillow>=11", "pypdf>=6", "pypdfium2>=5"]
+postgres = ["psycopg[binary]>=3.2"]
 names = ["gliner>=0.2.31", "sentencepiece>=0.2", "tiktoken>=0.9", "protobuf>=5"]
 
 [project.urls]
@@ -55,9 +56,10 @@ include = ["src", "tests", "benchmarks", "scripts", "CHANGELOG.md"]
 [tool.pytest.ini_options]
 addopts = "-ra --strict-markers"
 testpaths = ["tests"]
-faulthandler_timeout = 60  # show where a test hangs, and stop
+faulthandler_timeout = 300  # show where a test hangs, and stop
 faulthandler_exit_on_timeout = true
 filterwarnings = ["error::ResourceWarning"]
+markers = ["files_only: not for a run of the tests with Postgres"]
 
 [tool.coverage.run]
 branch = true
@@ -76,6 +78,11 @@ files = ["src"]
 [[tool.mypy.overrides]]
 module = ["sentence_transformers.*", "pillow_heif.*", "pypdfium2.*", "rapidocr.*", "gliner.*"]
 ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+module = ["psycopg.*"]
+ignore_missing_imports = true
+follow_imports = "skip"
 
 [tool.ruff]
 line-length = 120

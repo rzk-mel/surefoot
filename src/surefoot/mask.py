@@ -18,6 +18,7 @@ from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
 from typing import Any, Literal
 
+from .database import changing
 from .errors import SurefootError
 from .files import unpack
 from .reading import Names, finder, read_here
@@ -194,6 +195,7 @@ class Masking:
 
     def __init__(self, mask: Mask) -> None:
         self.values = dict[str, str]()
+        self.learned = list[list[Any]]()  # what the finders have found
         self.files, self.finders, self._seen = mask.files, list(mask.finders), set[str]()
         self.found = {kind: Names(parts=kind == "NAME") for kind in ("NAME", "ADDRESS")}  # by the finders
         known = mask.names if isinstance(mask.names, Names) else Names(mask.names())
@@ -220,8 +222,16 @@ class Masking:
                 for item in got or ():
                     kind, name = item if isinstance(item, tuple) else ("NAME", item)
                     if len(name.strip()) > 1 and not _NAME.search(name):
+                        self.learned.append([kind, name])
                         self.found["ADDRESS" if kind == "ADDRESS" else "NAME"].add(name, small=name[0].islower())
             self._seen.add(text)
+
+    def recall(self, values: dict[str, str], learned: list[list[Any]]) -> None:
+        """Go on with the names of a run that was interrupted."""
+        self.values |= values
+        self.learned += [entry for entry in learned if entry not in self.learned]
+        for kind, name in learned:
+            self.found["ADDRESS" if kind == "ADDRESS" else "NAME"].add(name, small=name[0].islower())
 
     async def ready(self, m: dict[str, Any], strict: bool = True) -> dict[str, Any]:
         """A message as the model may see it. Files are read here, and names are looked for."""
@@ -336,6 +346,10 @@ def _outside_names(text: str, pattern: re.Pattern[str] | Names, replace: Callabl
 
 def _key() -> bytes:
     """Stays the same, so that a conversation keeps its names after a restart."""
+    if settings().database:  # all servers have to use the same
+        with changing("mask.key") as now:
+            now[0] = found = now[0] or secrets.token_hex(32)
+            return bytes.fromhex(found)
     file = Path(settings().path) / "mask.key"
     try:
         return file.read_bytes()

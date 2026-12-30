@@ -7,6 +7,7 @@ goes by words (BM25). An embedding model adds search by meaning, and a reranker 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import inspect
 import io
@@ -28,7 +29,7 @@ from typing import Any, Literal
 from weakref import WeakKeyDictionary
 
 from . import engine
-from .database import open_database
+from .database import SharedFile, local_folder, open_file
 from .documents import READERS, Later, Reader, Section, Unreadable, cut, pdf_texts, read, read_own
 from .drawings import Figure
 from .errors import ModelError, SurefootError
@@ -349,7 +350,7 @@ class Knowledge:
             parts = [_VERSION, self.size, bool(self.eyes), self.embedder.name if self.embedder else "",
                      sorted(str(p.resolve()) for p in self.paths), *mark_of(self.eyes)]  # fmt: skip
             key = hashlib.sha256(json.dumps(parts).encode()).hexdigest()[:12]
-            self._index = _Index(Path(settings().path) / f"knowledge-{key}.db")
+            self._index = _Index(local_folder() / f"knowledge-{key}.db", bool(settings().database))
         return self._index
 
     async def update(self) -> dict[str, str]:
@@ -358,6 +359,7 @@ class Knowledge:
             return {}
         async with self._busy.setdefault(asyncio.get_running_loop(), asyncio.Lock()):
             index, self._loop = self._open(), asyncio.get_running_loop()
+            await asyncio.to_thread(index.fetch)
             if time.monotonic() - self._looked > _FRESH or not self._looked:
                 await asyncio.to_thread(index.read, self._files(), self.readers, self.size)
                 self._looked = time.monotonic()
@@ -365,6 +367,7 @@ class Knowledge:
                 while waiting := await asyncio.to_thread(index.without_vector, 1024):
                     made = await self.embedder([text for _, text in waiting])
                     await asyncio.to_thread(index.keep, [key for key, _ in waiting], made)
+            await asyncio.to_thread(index.share)
             problems = await asyncio.to_thread(index.problems)
             if not self._told and (names := [n for n, why in problems.items() if why.endswith(_NOT_READ)]):
                 self._told = True
@@ -543,16 +546,52 @@ def _spaced(text: str) -> str:
 class _Index:
     """The SQLite file. Every method opens it anew, so that threads and other programs can use it, too."""
 
-    def __init__(self, file: Path) -> None:
+    def __init__(self, file: Path, shared: bool = False) -> None:
         self.file, self.lock, self.ready = file, threading.Lock(), False
+        self.shared, self.fetched = shared, False
+        self.known: tuple[Any, ...] = ()
         self._vectors: tuple[Any, list[int], list[int], list[array[float]]] | None = None
 
     def _connect(self) -> closing[sqlite3.Connection]:
         if self.ready and self.file.exists():
             return closing(sqlite3.connect(self.file, timeout=30))
-        db = open_database(self.file, _TABLES)
+        db = open_file(self.file, _TABLES)
         self.ready = True
         return closing(db)
+
+    # A search needs its index close by. With Postgres, a copy is kept there, so that a new server does not have to read
+    # all documents and pay for all vectors again.
+
+    def fetch(self) -> None:
+        """Begin with the copy of another server."""
+        if not self.shared or self.fetched:
+            return
+        self.fetched = True
+        if not self.file.exists():
+            with contextlib.suppress(FileNotFoundError):
+                new = self.file.with_name(f"{self.file.name}.{secrets.token_hex(4)}.new")
+                new.write_bytes(SharedFile(self.file.name).read_bytes())
+                new.replace(self.file)
+        self.known = self._state()
+
+    def share(self) -> None:
+        """Keep a copy for the others, if something has changed."""
+        if not self.shared or (now := self._state()) == self.known:
+            return
+        copy = self.file.with_name(f"{self.file.name}.{secrets.token_hex(4)}.copy")
+        try:
+            with self._connect() as db, closing(sqlite3.connect(copy)) as other:
+                db.backup(other)
+            SharedFile(self.file.name).write_bytes(copy.read_bytes())
+        finally:
+            copy.unlink(missing_ok=True)
+        self.known = now
+
+    def _state(self) -> tuple[Any, ...]:
+        query = """select (select group_concat(path || stamp) from files), (select max(id) from passages),
+                   (select count(*) from vectors), (select count(*) from pictures)"""
+        with self._connect() as db:
+            return tuple(db.execute(query).fetchone())
 
     def read(self, files: Iterable[tuple[str, Path]], readers: dict[str, Reader], size: int) -> None:
         with self._connect() as db:

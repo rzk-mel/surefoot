@@ -447,6 +447,7 @@ def test_a_flow_uses_the_masks_of_its_agents():
     assert MAIL not in sent(model)
 
 
+@pytest.mark.files_only
 def test_names_depend_on_the_key_of_the_folder(tmp_path, monkeypatch):
     first = hidden(MAIL)
     assert hidden(MAIL) == first
@@ -526,6 +527,7 @@ def test_prompts_for_pictures_are_hidden():
     assert "Mask(files=True)" in result.messages[4]["text"]
 
 
+@pytest.mark.files_only
 def test_many_programs_make_one_key(tmp_path):
     import subprocess
     import sys

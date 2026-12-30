@@ -20,7 +20,7 @@ result.text, result.output, result.cost, result.saved, result.usage, result.seco
 print(result.trace())
 ```
 
-`Agent(instructions, *, model, tools, output, memory, require_sources, mask, limits, guards, outside, name, description, approve, max_steps, max_cost, context_limit, options, read_images, readers)`
+`Agent(instructions, *, model, tools, output, memory, require_sources, mask, limits, guards, outside, name, description, approve, max_steps, max_cost, context_limit, options, read_images, readers, durable)`
 
 - `model`: `claude-...`, `gpt-...`, `gemini-...`, `ollama/<name>`, `mistral/<name>` (also deepseek, xai, moonshot,
   zai, groq, cerebras, together, fireworks, huggingface, openrouter), a list to fall back on, or
@@ -363,7 +363,7 @@ agent = Agent("You help customers.", tools=[files, issues, shop, from_langchain(
   password in `SUREFOOT_LOGIN_KEY`.
 - A server can ask the user something while its tool runs, or want a page to be opened. The question appears in the
   terminal or as a form in `surefoot dev`. Where nobody is there, the server gets no answer.
-- `from_openapi`: `only=` and `read=` also take tags, and `"GET"` for all GET requests. YAML needs `pip install pyyaml`.
+- `from_openapi`: `only=`, `read=` and `repeat=` also take tags, and `"GET"` for all GET requests. YAML needs `pip install pyyaml`.
 - `surefoot lock app.py` writes `surefoot.lock`. From then on a tool that changes its description or parameters is refused
   until somebody runs the command again. Keep the file in git.
 
@@ -615,6 +615,49 @@ Everything else that reads files, such as `result.actions`, takes a moment only:
 
 Event types: `text`, `tool_start`, `tool_end`, `ask`, `approval`, `question`, `say`, `shrink`, `retry`, `switch`, `step_start`, `step_end`, `done`.
 
+### Go on after a crash
+
+```python
+from surefoot import Agent, call_id, tool
+
+
+@tool
+def pay(invoice: str, amount: float) -> str:
+    """Pay an invoice."""
+    return bank.pay(invoice, amount, key=call_id())  # the same key if it is repeated
+
+
+agent = Agent("You pay invoices.", name="payer", tools=[pay], durable=True)
+agent.resume_all()  # when your program starts: go on with everything that was interrupted
+```
+
+- `durable=True`, also for `Flow("name", durable=True)`, writes each step to `.surefoot/journal.db` before the next one begins.
+  After a crash, a new version or a power failure, `resume_all()` goes on from there. Finished tools and steps are not run
+  again, the model is not asked again for what it has said, and costs and limits are not counted twice. Agents inside of
+  an agent or a flow are part of it. It needs a `name`, and the folder has to survive, for example as a volume in Docker, or use Postgres.
+- **If the program died in the middle of a tool, nobody knows whether it was done.** surefoot does not guess: the run waits
+  with `InDoubt`. Look, and then `agent.resume(id, doubt="done")`, `"again"`, `"stop"`, or `Done(result)` with what it has
+  returned. A function can decide, too: `resume_all(doubt=decide)` gets a `Doubt` with `tool`, `arguments` and `key`.
+- Better, so that nobody has to look: `@tool(effect="read")` and `@tool(repeat=True)` simply run again. `@tool(was_done=check)`
+  asks your function, which gets the arguments that it names, and `key`. It returns the result, `True` if that is not known,
+  or `None` if it was not done. For steps: `flow.step(..., repeat=True)`; a step with `retry` may run again anyway.
+  For tools from outside: `MCP(..., repeat=["set_status"])`, `from_openapi(..., repeat=["PUT", "DELETE"])`.
+- `call_id()` inside of a tool or step is a key that stays the same when it is repeated. Many payment services take one.
+- `resume_all()` returns the same as `bulk`: `.outputs`, and `.failed` for runs that need somebody. It leaves runs alone that
+  are at work in another program. For 30 seconds after the last sign of life it is not sure, and waits (6 on the same computer).
+- `surefoot resume app.py` does it in the terminal and asks about each doubt. `--list` only shows them, `--failed` also tries
+  those again that have ended with an error. From your code: `agent.interrupted()`, `agent.resume_all(failed=True)`.
+- Before you end a server, `await surefoot.pause_all()`: tools that are at work may finish, and nothing new begins.
+- A request of `Approval` stays open while the program is gone, and somebody can decide it meanwhile.
+- `bulk(..., save=...)` with a durable agent goes on in the middle of an input. Repeat the call as usual.
+- A step has to return something that can be written down: texts, numbers, lists, dicts, files, and dataclasses or pydantic
+  models that its function names: `def load(input) -> Order`.
+- With several servers, see "In the cloud". On one computer, the folder is enough.
+- Finished runs are deleted from the journal, others after 30 days. With `mask=`, it is encrypted. With `SUREFOOT_SECRET`,
+  changes and older copies are noticed. `surefoot forget` also deletes unfinished runs of the user. Those of others that
+  mention the user stay until they have ended.
+- Each step takes about 3 ms longer. Runs without `durable` are as fast as before.
+
 ## Flow
 
 Use a flow only when you must fix the order yourself. Otherwise give one agent several tools.
@@ -633,7 +676,7 @@ result.output, result.state["write"]
 
 - A step function gets values by parameter name: `input`, `state`, or the name of any step.
 - Steps that do not wait for each other run at the same time. `after=["a", "b"]` waits for both.
-- `step(..., retry=2, timeout=30)`. `flow.mermaid()` draws the flow.
+- `step(..., retry=2, timeout=30)`. `Flow("article", durable=True)` goes on after a crash, see above. `flow.mermaid()` draws the flow.
 - `run`, `stream`, `bulk` and their async forms work like on an agent.
 
 ## Tests
@@ -661,11 +704,76 @@ For structured answers, script a dict: `Scripted({"ok": True, "reason": "x"})`.
 `--tools` also offers the `@tool` functions. Give each agent a `description`, because the other side chooses by it.
 Nobody can be asked there, so tools that ask are refused. Use `approve=` with a function, or `ask=False`.
 
+## In the cloud, or on several servers
+
+Without anything else, surefoot keeps its data in SQLite files in `.surefoot`. That is right for one computer with a disk.
+Containers lose their disk, and several servers cannot share it. Then set one variable, and everything is in Postgres:
+
+```bash
+pip install "surefoot[postgres]"
+export SUREFOOT_DATABASE="postgresql://user:password@host:5432/name"
+surefoot database          # makes the tables, and shows how long one question takes
+surefoot database --copy   # once, if you want to bring what is in .surefoot
+```
+
+Nothing in your code changes. All servers with the same address share runs, approvals, memory, limits, logins, stops, and
+unfinished runs of `durable=True`. Any Postgres from version 14 works, such as RDS, Cloud SQL, Azure, Supabase or Neon.
+
+A web server that goes on with the work of others that have died:
+
+```python
+import asyncio
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI
+from surefoot import pause_all
+
+
+@asynccontextmanager
+async def lifespan(app):
+    async def look_for_work():
+        while True:
+            await agent.aresume_all()  # leaves alone what another server is doing
+            await asyncio.sleep(60)
+
+    looking = asyncio.create_task(look_for_work())
+    yield
+    await pause_all(timeout=20)  # less than your cloud waits before it kills the container
+    looking.cancel()
+
+
+app = FastAPI(lifespan=lifespan)
+```
+
+- Variables for the container: `SUREFOOT_DATABASE`, the key of your model, `SUREFOOT_ENV=production`, and if you use them,
+  `SUREFOOT_SECRET` and `SUREFOOT_LOGIN_KEY`. The last two have to be the same everywhere. Keep them in the secret store of
+  your cloud, and not in the image.
+- Put the server and the database in the same region. A tool that changes something needs about 3 messages to the database, and
+  about 7 with `durable=True`. With 1 ms for each, that is 7 ms.
+- `connections = 10` in `surefoot.toml` is the most for each program. Servers times connections must stay below what your Postgres
+  allows. Poolers such as PgBouncer work, also with `transaction` mode.
+- Servers with a public address are only used with encryption (`sslmode=require`). To check the certificate, too, add
+  `?sslmode=verify-full&sslrootcert=...` to the address.
+- `schema = "shop"` in `surefoot.toml`, or `SUREFOOT_SCHEMA`, keeps several projects apart in one database.
+- If the program must not make tables: let somebody who may run `surefoot database` once, and give the program
+  `select, insert, update, delete` on the tables of the schema, and `usage` on the schema.
+- The search index of `Knowledge` stays on the disk of each server, because that is faster. A copy is in Postgres, so a new
+  server does not pay for embeddings again. The documents themselves have to be on each server, for example in the image.
+- With `SUREFOOT_SECRET`, versions are noted outside of the database, so that an older copy is noticed. In a container that is
+  lost. Set `SUREFOOT_MARKS` to the address of another Postgres. It also remembers who was forgotten.
+- `surefoot forget` deletes from the tables. Backups of your database are not reached: run `surefoot forget --again` after one
+  was put back.
+- Stores with a `path=` of their own stay files.
+- Backups: let your cloud make them of the database. With files, copy `.surefoot` while no program uses it.
+- If the database is away for a moment, surefoot tries again for 10 seconds. After that, durable runs stop, and go on later.
+- On services that give a container no CPU between requests, such as Cloud Run by default, let the CPU be always allocated, or
+  another server takes over what looks dead.
+
 ## Settings, record and commands
 
 `surefoot.toml` has `[default]` and one section per environment, chosen with `SUREFOOT_ENV`. Keys: `model`, `max_steps`,
-`max_cost`, `context_limit`, `record` (`full`, `metadata`, `off`), `path`. Prices in dollars per million tokens go under
+`max_cost`, `context_limit`, `record` (`full`, `metadata`, `off`), `path`, `schema`, `connections`. Prices in dollars per million tokens go under
 `[prices."model-name"]` with `input`, `output`, and optionally `cached`, `cache_write`, `cache_write_long`. Prices of
 other units go there too, in dollars for one unit. API keys stay in environment variables.
 
-Every run is stored in `.surefoot/runs.db`. `surefoot dev` shows it, `surefoot runs` and `surefoot show <id>` print it.
+Every run is stored in `.surefoot/runs.db`, or in Postgres. `surefoot dev` shows it, `surefoot runs` and `surefoot show <id>` print it.

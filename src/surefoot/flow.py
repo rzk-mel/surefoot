@@ -12,9 +12,12 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from .agent import Agent, Emit, Runnable
-from .engine import Result, Run, _money, current
+from .engine import Result, Run, _money
+from .engine import running as around
 from .errors import LimitReached, SurefootError
+from .journal import Done, Doubt, InDoubt, NotKept, Paused, Taken, ask_about, dumps, keepable, kind_of, place, revive
 from .schema import to_text
+from .switch import Stopped
 from .tools import _threads
 
 END = "END"
@@ -35,6 +38,7 @@ class _Step:
     prompt: Any
     retry: int
     timeout: float | None
+    repeat: bool = False
 
 
 @dataclass
@@ -48,10 +52,12 @@ class Flow(Runnable):
 
     A step runs when everything in its ``after`` is done. Steps that do not
     wait for each other run at the same time.
+
+    With ``durable=True``, every step is written down, and ``resume_all()`` goes on after the program has died.
     """
 
-    def __init__(self, name: str = "", *, description: str = "", max_steps: int = 100) -> None:
-        self.name, self.description, self.max_steps = name, description, max_steps
+    def __init__(self, name: str = "", *, description: str = "", max_steps: int = 100, durable: bool = False) -> None:
+        self.name, self.description, self.max_steps, self.durable = name, description, max_steps, durable
         self.steps: dict[str, _Step] = {}
         self.branches: dict[str, _Branch] = {}
 
@@ -67,12 +73,16 @@ class Flow(Runnable):
         prompt: str | Callable[..., str] | None = None,
         retry: int = 0,
         timeout: float | None = None,
+        repeat: bool = False,
     ) -> Flow:
         """Add a step.
 
         A function gets what it names: ``input`` is what the flow was given, ``state`` is everything, and any
         step name is the output of that step. An agent gets the input and the outputs of the steps before it,
         or what ``prompt`` says, for example ``prompt="Shorten this: {write}"``.
+
+        ``repeat=True`` says that a function may run again if the program died in the middle of it. That is also so with
+        ``retry``. Agents and flows go on where they were.
         """
         if name in self.steps:
             raise SurefootError(f"There already is a step called {name!r}.")
@@ -85,7 +95,7 @@ class Flow(Runnable):
         if isinstance(work, Runnable) and not work.name:
             work.name = name  # so that the trace is readable
         before = [after] if isinstance(after, str) else list(after)
-        self.steps[name] = _Step(name, work, before, prompt, retry, timeout)
+        self.steps[name] = _Step(name, work, before, prompt, retry, timeout, repeat or bool(retry))
         return self
 
     def branch(self, step: str, choose: Callable[..., Any], to: Iterable[str] | dict[Any, str]) -> Flow:
@@ -181,29 +191,34 @@ class Flow(Runnable):
         user = extra.pop("user", None)
         if extra:
             raise TypeError(f"unknown argument {next(iter(extra))!r}")
-        self.check()
         run = Run("flow", self.name, "", given, emit, user)
-        return run, self._go(given, run)
+        return run, self._begin(given, run)
+
+    _what = "flow"
+
+    def _revive(self, run: Run) -> Awaitable[FlowResult]:
+        return self._begin(None, run)
+
+    def _begin(self, given: Any, run: Run) -> Awaitable[FlowResult]:
+        try:
+            self.check()
+        except SurefootError:
+            if run.above:
+                run.above.inside.remove(run)
+            raise
+        return self._go(given, run)
 
     async def _go(self, given: Any, run: Run) -> FlowResult:
-        token = current.set(run)
-        run.begin()
         started = time.perf_counter()
-        watch = asyncio.ensure_future(run.watch())
         try:
-            await run.enter()
+            question = dumps(given) if self.durable or (run.above and run.above.kept) else ""
+        except (TypeError, ValueError):
+            raise SurefootError(f"A durable flow cannot write down its input, a {type(given).__name__}.") from None
+        async with around(run, self.durable, question):
             state, output, stopped = await self._drive(given, run)
+            if run.kept and (run.kept.where or run.kept.job):
+                await run.kept.save(run.kept.state | {"numbers": run.numbers(), "over": True}, status="done")
             run.end("stopped" if stopped else "done", output)
-        except asyncio.CancelledError:
-            run.end("stopped", error="cancelled")
-            raise
-        except BaseException as error:
-            run.note("error", type(error).__name__, {"error": str(error), "trace": traceback.format_exc()})
-            run.end("failed", error=f"{type(error).__name__}: {error}")
-            raise
-        finally:
-            watch.cancel()
-            current.reset(token)
         seconds = time.perf_counter() - started
         log = [f"{self.name or 'flow'} ({seconds:.2f}s, {_money(run)})", *run.log]
         text = "" if output is None else to_text(output)
@@ -215,10 +230,11 @@ class Flow(Runnable):
     async def _drive(self, given: Any, run: Run) -> tuple[dict[str, Any], Any, bool]:
         state: dict[str, Any] = {"input": given}
         arrived: dict[str, set[str]] = {}  # finished predecessors of steps that still wait
-        running: dict[asyncio.Task[Any], str] = {}
-        output, count = None, 0
+        running: dict[asyncio.Task[Any], str] = {}  # with the place, such as write#2 for the second time
+        output, count, visits = None, 0, dict[str, int]()
+        begin: list[str] = []
 
-        def launch(name: str) -> None:
+        def plan(name: str) -> None:
             nonlocal count
             count += 1
             if count > self.max_steps:
@@ -226,36 +242,118 @@ class Flow(Runnable):
                     f"The flow ran {self.max_steps} steps without ending. Check the branches, or raise max_steps."
                 )
             arrived.pop(name, None)
-            running[asyncio.ensure_future(self._work(self.steps[name], dict(state), run))] = name
+            visits[name] = visits.get(name, 0) + 1
+            begin.append(f"{name}#{visits[name]}")
 
+        async def write_down(calls: list[tuple[str, str, dict[str, Any]]]) -> None:
+            if run.kept:
+                run.kept.state = {
+                    "numbers": run.numbers(), "arrived": {n: sorted(v) for n, v in arrived.items()}, "count": count,
+                    "visits": dict(visits), "running": [*held, *running.values(), *begin], "last": last,
+                }  # fmt: skip
+                await run.kept.save(run.kept.state, calls=calls)
+
+        def launch(doubts: dict[str, dict[str, Any]] | None = None) -> None:
+            for where in begin:
+                step, doubt = self.steps[_step_of(where)], (doubts or {}).get(where)
+                running[asyncio.ensure_future(self._work(step, dict(state), run, where, doubt))] = where
+            begin.clear()
+
+        last, held = "", list[str]()  # held: steps for the program that goes on with this run
         try:
-            for name in self._first():
-                launch(name)
+            if run.kept and run.kept.exists:
+                kept = run.kept.state
+                arrived = {n: set(v) for n, v in kept["arrived"].items()}
+                count, visits, last = kept["count"], kept["visits"], kept["last"]
+                given = state["input"] = run.kept.input["given"]
+                for where, call in run.kept.calls.items():  # in the order in which they have ended
+                    if call["status"] == "done":
+                        state[_step_of(where)] = revive(call["value"], self._kind(_step_of(where)))
+                output = state.get(_step_of(last))
+                if gone := {_step_of(w) for w in [*kept["running"], *arrived]} - set(self.steps):
+                    raise SurefootError(f"The run {run.id} waits for step {min(gone)!r}, which is not there now.")
+                begin += kept["running"]
+                doubts = {w: run.kept.calls[w] for w in begin
+                          if run.kept.calls.get(w, {}).get("status") == "started" and self._careful(w)}  # fmt: skip
+                await write_down([(w, "started", {}) for w in begin if w not in doubts])
+                launch(doubts)
+            else:
+                if run.kept:
+                    keepable(given, Any, "The input of the flow is")
+                    run.kept.input = {"given": given}
+                for name in self._first():
+                    plan(name)
+                await write_down([(where, "started", {}) for where in begin])
+                launch()
             while running:
                 done, _ = await asyncio.wait(running, return_when=asyncio.FIRST_COMPLETED)
-                for task in done:
-                    name = running.pop(task)
-                    output = state[name] = task.result()
-                    if run.halted:
+                calls: list[tuple[str, str, dict[str, Any]]] = []
+                wrong: BaseException | None = None
+                for task in sorted(done, key=lambda t: running[t]):
+                    where = running.pop(task)
+                    name = _step_of(where)
+                    try:
+                        output = state[name] = task.result()
+                    except Paused:
+                        held.append(where)
+                        continue
+                    except Exception as error:  # the others that have ended with it are written down first
+                        held.append(where)
+                        if not isinstance(error, InDoubt):
+                            calls.append((where, "failed", {}))
+                        wrong = wrong or error
+                        continue
+                    if run.kept:
+                        last = where
+                        kept_value = keepable(output, self._kind(name), f"Step {name!r} returned")
+                        calls.append((where, "done", {"value": kept_value}))
+                    if run.halted and not run.paused:
                         continue
                     if name in self.branches:
                         for target in self._choose(name, state):
-                            launch(target)
+                            plan(target)
                     else:
                         for target in self._next(name):
                             arrived.setdefault(target, set()).add(name)
-                if run.halted:
+                if wrong:
+                    held += begin
+                    begin.clear()
+                    if run.kept and not run.kept.journal.lost:
+                        await write_down(calls)
+                    raise wrong
+                if run.halted and not run.paused:
                     if running:
                         await asyncio.wait(running)
                     return state, output, True
-                for name in self._ready(arrived, set(running.values())):
-                    launch(name)
+                for name in self._ready(arrived, {_step_of(w) for w in [*running.values(), *begin, *held]}):
+                    plan(name)
+                if run.paused:  # nothing new begins, but what runs may end
+                    held += begin
+                    begin.clear()
+                else:
+                    calls += [(where, "started", {}) for where in begin]
+                await write_down(calls)
+                launch()
+            if held:
+                run.put_down()
         finally:
             for task in running:
                 task.cancel()
             if running:
                 await asyncio.gather(*running, return_exceptions=True)
         return state, output, run.halted
+
+    def _careful(self, where: str) -> bool:
+        """Whether it could do harm to run this step a second time."""
+        step = self.steps[_step_of(where)]
+        return not isinstance(step.work, Runnable) and not step.repeat
+
+    def _kind(self, name: str) -> Any:
+        """The type of what a step returns."""
+        work = self.steps[name].work if name in self.steps else None
+        if isinstance(work, Agent):
+            return work.output
+        return Any if work is None or isinstance(work, Flow) else kind_of(work)
 
     def _ready(self, arrived: dict[str, set[str]], busy: set[str]) -> list[str]:
         """Waiting steps whose missing predecessors cannot run any more, because a branch went elsewhere."""
@@ -286,7 +384,22 @@ class Flow(Runnable):
     def _pick(self, function: Callable[..., Any], state: dict[str, Any]) -> dict[str, Any]:
         return {n: state if n == "state" else state.get(n) for n in self._arguments(function, "A function")}
 
-    async def _work(self, step: _Step, state: dict[str, Any], run: Run) -> Any:
+    async def _work(self, step: _Step, state: dict[str, Any], run: Run, where: str, doubt: Any) -> Any:
+        place.set(where)  # this is a task of its own
+        if doubt:
+            root = list(run.around())[-1]
+            given = {n: state[n] for n in self._arguments(step.work, "A step") if n in state}
+            question = Doubt(root.id, self.name, step.name, given, doubt["at"], f"{run.id}-{where}")
+            answer = await ask_about(question)
+            if isinstance(answer, Done):
+                return answer.result
+            if answer == "done":
+                why = f'The next steps need what {step.name!r} has returned: doubt=Done(result), not only "done"'
+                raise InDoubt(question, why)
+            if answer == "stop":
+                for r in run.around():
+                    r.stop()
+                return None
         run.tell("step_start", name=step.name)
         run.note("step_start", step.name)
         started = time.perf_counter()
@@ -295,6 +408,8 @@ class Flow(Runnable):
                 async with asyncio.timeout(step.timeout):
                     value = await self._call(step, state)
                 break
+            except (InDoubt, NotKept, Paused, Stopped, Taken):
+                raise
             except Exception as error:
                 if isinstance(error, TimeoutError) and step.timeout:
                     error = TimeoutError(f"Step {step.name!r} took longer than {step.timeout:g} seconds.")
@@ -335,3 +450,8 @@ class Flow(Runnable):
             return to_text(state["input"])
         parts = [f"<{n}>\n{to_text(state[n])}\n</{n}>" for n in ["input", *before]]
         return "\n\n".join(parts)
+
+
+def _step_of(where: str) -> str:
+    """The step write for the place write#2."""
+    return where.partition("#")[0]

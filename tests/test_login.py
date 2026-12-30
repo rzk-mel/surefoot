@@ -52,6 +52,8 @@ class Memory(keyring.backend.KeyringBackend):
 def home(tmp_path, monkeypatch):
     monkeypatch.setenv("SUREFOOT_HOME", str(tmp_path / "home"))
     monkeypatch.delenv("SUREFOOT_LOGIN_KEY", raising=False)
+    if os.environ.get("SUREFOOT_DATABASE"):
+        monkeypatch.setenv("SUREFOOT_LOGIN_KEY", "a password")
     vault._from_keychain.cache_clear()
     before = keyring.get_keyring()
     keyring.set_keyring(Memory())
@@ -157,6 +159,7 @@ def official():
     thread.join(5)
 
 
+@pytest.mark.files_only
 def test_the_whole_way(official, home, monkeypatch, capsys):
     url, provider = official
     with pytest.raises(SurefootError, match=f"needs a login. Run `surefoot login {url}` once"):
@@ -364,6 +367,7 @@ def test_the_page_about_surefoot():
 # -- the store -------------------------------------------------------------
 
 
+@pytest.mark.files_only
 def test_logins_are_encrypted(other, home, monkeypatch):
     log_in(other)
     text = (home / "logins.json").read_text()
@@ -379,6 +383,7 @@ def test_logins_are_encrypted(other, home, monkeypatch):
         asyncio.run(token_for(other.url))
 
 
+@pytest.mark.files_only
 def test_a_password_where_there_is_no_keychain(other, home, monkeypatch):
     class Nothing(Memory):
         def get_password(self, service, name):
@@ -399,6 +404,7 @@ def test_a_password_where_there_is_no_keychain(other, home, monkeypatch):
         asyncio.run(token_for(other.url))
 
 
+@pytest.mark.files_only
 def test_a_file_of_the_first_version_is_encrypted(home):
     home.mkdir()
     login = {"access_token": "old-token", "resource": "x"}
@@ -462,6 +468,7 @@ def test_nobody_comes_back(other, monkeypatch):
         asyncio.run(login(MCP(other.url), lambda _: None, lambda _: None))
 
 
+@pytest.mark.files_only
 def test_small_things(home, project):
     assert challenge('Bearer realm="a, b", scope=x, error="y"') == {"realm": "a, b", "scope": "x", "error": "y"}
     assert asyncio.run(token_for("https://nowhere.example")) == ""

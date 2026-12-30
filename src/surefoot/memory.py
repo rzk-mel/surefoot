@@ -229,7 +229,7 @@ class _MemoryTool(Tool):
     quiet = True
 
     def __init__(self, memory: Memory, function: Callable[..., Any], description: str) -> None:
-        super().__init__(function, description=description, effect="write", ask=False)
+        super().__init__(function, description=description, effect="write", ask=False, repeat=True)
         self.memory = memory
 
     def check(self, user: Any) -> None:

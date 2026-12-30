@@ -29,6 +29,7 @@ def from_openapi(
     headers: dict[str, str] | None = None,
     only: Iterable[str] | None = None,
     read: Iterable[str] = (),
+    repeat: Iterable[str] = (),
     timeout: float = 30,
     trusted: bool = False,
     as_user: Callable[[Any], Any] | None = None,
@@ -44,12 +45,14 @@ def from_openapi(
         only: Use just these operations, by operationId, or by tag.
         read: Operations that only look things up. All others ask before they run. ``["GET"]``
             stands for all GET requests.
+        repeat: Operations that do no harm if they run twice, such as ``["PUT", "DELETE"]`` if your API keeps to the
+            rules of HTTP. See ``Agent(durable=True)``.
         timeout: Seconds for one request.
         as_user: Gets the user and returns the token of that user, so that the service sees who it is and allows only
             what this person may do: ``as_user=Wallet().of("crm")``, or a function of your own.
         trusted: Nobody outside can write what it returns. See ``Agent(outside=...)``.
     """
-    made = OpenAPI(spec, name, base_url, key, headers, only, read, timeout)
+    made = OpenAPI(spec, name, base_url, key, headers, only, read, timeout, repeat)
     if as_user and (key or "authorization" in {h.lower() for h in headers or {}}):
         raise SurefootError("as_user= goes without key= and Authorization.")
     made.trusted, made.as_user = trusted, as_user
@@ -67,6 +70,7 @@ class OpenAPI(Source):
         only: Iterable[str] | None,
         read: Iterable[str],
         timeout: float,
+        repeat: Iterable[str] = (),
     ) -> None:
         self.spec, self.base_url, self.key, self.headers = spec, base_url, key, headers
         if isinstance(spec, dict):
@@ -75,7 +79,7 @@ class OpenAPI(Source):
             label = f"{urlsplit(str(spec)).hostname}{urlsplit(str(spec)).path}"
         else:
             label = Path(spec).name
-        super().__init__(label, name, only, read, timeout)
+        super().__init__(label, name, only, read, timeout, repeat)
 
     async def offers(self) -> list[Offer]:
         spec = await self._load()
@@ -98,8 +102,7 @@ class OpenAPI(Source):
                     continue
                 about = work.get("description") or work.get("summary") or f"{method.upper()} {path}"
                 call = partial(self._call, method.upper(), base, path, places)
-                looks = ("GET",) if method == "get" else ()
-                made[called] = Offer(called, about.strip(), schema, call, (*looks, *work.get("tags", ())))
+                made[called] = Offer(called, about.strip(), schema, call, (method.upper(), *work.get("tags", ())))
         return list(made.values())
 
     async def _load(self) -> dict[str, Any]:

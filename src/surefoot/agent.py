@@ -6,7 +6,7 @@ import asyncio
 import queue
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Iterator, Mapping
 from pathlib import Path
-from typing import Any, Literal, Self
+from typing import TYPE_CHECKING, Any, Literal, Self
 
 from .actions import Action, undo_run
 from .approvals import Approval
@@ -16,8 +16,9 @@ from .engine import Answer, Ask, Event, Result, Run, run_agent
 from .errors import SurefootError
 from .eyes import find_eyes
 from .guards import Guard
+from .journal import Journal, Kept, Taken, Unfinished, _unpack_user, deciding, unfinished
 from .limits import Limits
-from .loop import check_outside, submit
+from .loop import check_outside, in_thread, submit, wait_for
 from .mask import Mask
 from .memory import Memory
 from .models import Message, Model, bill, find
@@ -27,6 +28,10 @@ from .outside import Source
 from .schema import schema_of
 from .settings import settings
 from .tools import Tool, as_tools
+from .vault import _packages
+
+if TYPE_CHECKING:
+    from .bulk import BulkResult
 
 Approve = Literal["ask", "auto"] | Earned | Callable[[Ask], Answer | Awaitable[Answer]]
 Emit = Callable[[Event], None]
@@ -55,6 +60,81 @@ class Runnable:
     def astream(self, given: Any, **extra: Any) -> AsyncStream:
         """Like stream, for async code."""
         return AsyncStream(self, given, extra)
+
+    # -- after the program has died ----------------------------------------
+
+    durable: bool = False
+    _what = "agent"
+
+    def _revive(self, run: Run) -> Awaitable[Any]:
+        raise NotImplementedError
+
+    def interrupted(self) -> list[Unfinished]:
+        """Runs of ``durable=True`` that have not come to their end, also those that are at work right now."""
+        return unfinished(self.name, self._what)
+
+    ainterrupted = in_thread(interrupted)
+
+    def resume(self, run: str, *, doubt: Any = None) -> Any:
+        """Go on with one run where it was, and return its result.
+
+        ``doubt`` says what to do if the program died in the middle of something that must not happen twice: ``"done"``,
+        ``"again"``, ``"stop"``, ``Done(result)``, or a function that gets a ``Doubt`` and returns one of these.
+        """
+        check_outside("resume", "await agent.aresume(...)")
+        return wait_for(self.aresume(run, doubt=doubt))
+
+    async def aresume(self, run: str, *, doubt: Any = None) -> Any:
+        """resume() for async code."""
+        journal, row = await asyncio.to_thread(Journal.claim, run, self.name, self._what)
+        try:
+            made = Run(self._what, self.name, "", "", None, _unpack_user(row["user"]))
+            made.id = made.root = row["id"]
+            made.started = row["started"]
+            made.kept = Kept(journal, made, job=row["place"])
+            await asyncio.to_thread(made.kept.load, row)
+            made.input = made.kept.input.get("question", made.kept.input.get("given"))
+            token = deciding.set(doubt)
+            try:
+                return await self._revive(made)
+            finally:
+                deciding.reset(token)
+        except BaseException as error:
+            # What was wrong before it could begin must not leave the run without anybody who may go on with it.
+            await asyncio.to_thread(journal.release, f"{type(error).__name__}: {error}")
+            raise
+
+    def resume_all(self, *, doubt: Any = None, parallel: int = 20, failed: bool = False) -> BulkResult:
+        """Go on with every run that was interrupted. Call it when your program starts.
+
+        It leaves runs alone that another program works on, and with ``failed=True`` it also tries those again that have
+        ended with an error. Look at ``.failed`` for runs that need somebody, for example because of a doubt.
+        """
+        check_outside("resume_all", "await agent.aresume_all(...)")
+        return wait_for(self.aresume_all(doubt=doubt, parallel=parallel, failed=failed))
+
+    async def aresume_all(self, *, doubt: Any = None, parallel: int = 20, failed: bool = False) -> BulkResult:
+        """resume_all() for async code."""
+        from .bulk import BulkResult, Item
+
+        wanted = {"running", "paused", "doubt", *(["failed"] if failed else [])}
+        slots = asyncio.Semaphore(parallel)
+
+        async def one(run: Unfinished) -> Item | None:
+            async with slots:
+                item = Item(None, run=run.id)
+                try:
+                    made = await self.aresume(run.id, doubt=doubt)
+                    item.output, item.cost = made.output, made.cost
+                except Taken:
+                    return None
+                except Exception as error:
+                    item.error = f"{type(error).__name__}: {error}"
+                return item
+
+        # Those that seem to be at work are looked at together, because that takes a while.
+        found = [r for r in await self.ainterrupted() if r.status in wanted]
+        return BulkResult([i for i in await asyncio.gather(*map(one, found)) if i])
 
     def bulk(self, inputs: Any, **options: Any) -> Any:
         """Run many inputs at the same time. See surefoot.bulk."""
@@ -98,6 +178,8 @@ class Agent(Runnable):
         read_images: Who sees pictures before the model does, also those inside of documents and from tools: functions
             of yours and models that can see, in a list that is asked in its order. A function gets a ``File`` and
             returns a text that takes its place, another picture, or None to leave it as it is.
+        durable: Write every step down, so that ``resume_all()`` goes on after the program has died, without doing
+            anything twice. The agent needs a name for that.
         readers: Your own functions for files, by ending, as in ``Knowledge``: ``{".vsdx": read_visio}``.
     """
 
@@ -123,6 +205,7 @@ class Agent(Runnable):
         options: dict[str, Any] | None = None,
         read_images: Any = None,
         readers: Mapping[str, Callable[[Path], Any]] | None = None,
+        durable: bool = False,
     ) -> None:
         s = settings()
         chosen = model or s.model
@@ -166,6 +249,11 @@ class Agent(Runnable):
         self.context_limit = context_limit or s.context_limit
         self.options = options or {}
         self.eyes = find_eyes(read_images)
+        self.durable = durable
+        if durable and not name:
+            raise SurefootError("A durable agent needs a name, so that its runs can be found again: Agent(name=...).")
+        if durable and self.mask:
+            _packages()  # what is hidden from the model must not lie around here in clear text
         self.readers = {f".{k.lower().lstrip('.')}": v for k, v in (readers or {}).items()}
         if output is not str:
             schema_of(output)  # report an unsupported type now, not during a run
@@ -210,11 +298,24 @@ class Agent(Runnable):
             self.require_sources.check()
         run = Run("agent", self.name, self.models[0].name, given, emit, user)
         message: Message = {"role": "user", "text": given}
+        if from_outside:
+            message["origin"] = "the request"
+        self._ready(run)
+        return run, run_agent(self, message, list(history or ()), run, files)
+
+    def _ready(self, run: Run) -> None:
+        """Give a run the settings of this agent, and find out early what would not work."""
+        try:
+            self._prepare(run)
+        except BaseException:
+            if run.above:
+                run.above.inside.remove(run)
+            raise
+
+    def _prepare(self, run: Run) -> None:
         for eye in self.eyes:
             if isinstance(eye, Model):
                 eye.check()
-        if from_outside:
-            message["origin"] = "the request"
         run.max_cost = self.max_cost
         run.outside = max(run.outside, self.outside, key=ORDER.index)
         for g in self.guards:
@@ -231,7 +332,12 @@ class Agent(Runnable):
             t.check(run.user)
         if self.approval:
             self.approval.check(run.user)
-        return run, run_agent(self, message, list(history or ()), run, files)
+
+    def _revive(self, run: Run) -> Awaitable[Result]:
+        for m in self.models:
+            m.check()
+        self._ready(run)
+        return run_agent(self, {"role": "user", "text": ""}, [], run)
 
     def chat(self, messages: list[Message] | None = None, *, user: Any = None) -> Chat:
         """A conversation that remembers what was said."""
@@ -247,7 +353,7 @@ class Agent(Runnable):
             "name": self.name, "description": self.description,
             "approve": self.approve, "max_steps": self.max_steps,
             "max_cost": self.max_cost, "context_limit": self.context_limit, "options": self.options,
-            "read_images": self.eyes, "readers": self.readers,
+            "read_images": self.eyes, "readers": self.readers, "durable": self.durable,
         }  # fmt: skip
         return Agent(**(now | changes))
 

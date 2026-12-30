@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+import dataclasses
 import inspect
 import json
 import random
@@ -22,11 +23,13 @@ from . import seeing
 from .actions import Action, list_actions, undo_run, write_down
 from .auto import hand_over_tool
 from .context import Gauge, shrink, size
+from .database import at_work
 from .earned import Earned
 from .errors import BadValue, LimitReached, ModelError, NeedsApproval, SurefootError
 from .files import PDF, File, Handed, Part, compose, handed, light, open_parts, pack, smaller, unpack
 from .guard import Tampered
 from .guards import Blocked, Guard
+from .journal import Done, Doubt, InDoubt, Kept, NotKept, Paused, Taken, ask_about, dumps, enter, place, revive
 from .limits import Limits
 from .loop import check_outside, submit
 from .mask import RULE, Masking, Restorer
@@ -36,8 +39,8 @@ from .record import Recorder, new_id, recorder, run_row
 from .schema import convert, schema_of, to_text
 from .settings import settings
 from .sources import RULES, NoSources, Source, SourceList, clean, judge, packed
-from .switch import LOOK, Stopped, stopped
-from .tools import Tool
+from .switch import LOOK, Stopped, astopped
+from .tools import Tool, offer
 
 if TYPE_CHECKING:
     from .agent import Agent
@@ -169,6 +172,9 @@ class Run:
         self.messages: list[Message] = []  # the conversation so far
         self.recorder: Recorder | None = recorder()
         self.full = settings().record == "full"
+        self.kept: Kept | None = None  # what is written down, if it has to survive a crash
+        self.pausing = False
+        self.counted: dict[str, float] = {}  # what runs inside have cost that is in the numbers of this one
 
     # -- what the outside can do -------------------------------------------
 
@@ -179,6 +185,20 @@ class Run:
             run.stop()
         if self.loop and self.asking:
             self.loop.call_soon_threadsafe(self._cancel)
+
+    def pause(self) -> None:
+        """Stop in a way that ``resume_all()`` can go on with it."""
+        self.pausing = True
+        self.stop()
+
+    @property
+    def paused(self) -> bool:
+        return self.pausing or (self.above is not None and self.above.paused)
+
+    def put_down(self) -> None:
+        """Raise if this run has to go on in another program."""
+        if self.paused:
+            raise Paused(f"The run {self.id} was paused. resume_all() goes on with it.")
 
     def _cancel(self) -> None:
         if self.asking:
@@ -194,19 +214,20 @@ class Run:
 
     async def enter(self) -> None:
         """Whether this run may begin: nobody has stopped it, and the user has something left."""
-        if why := stopped(self.name):
+        if why := await astopped(self.name):
             go_on = "" if "--seal" in why else " `surefoot start` lets it go on."
             raise Stopped(f"{self.name or self.kind} does not run, because {why.rstrip('.')}.{go_on}")
         limits, self.limits = self.limits, None  # a run that is refused is not counted
         if limits:
-            await asyncio.to_thread(limits.begin, self.id, self.user, self.name)
+            if not (self.kept and self.kept.exists):  # it was counted when it began
+                await asyncio.to_thread(limits.begin, self.id, self.user, self.name)
             self.limits = limits
 
     async def watch(self) -> None:
         """End the run when somebody uses `surefoot stop` while it waits for something."""
         while not self.stopping:
             await asyncio.sleep(LOOK)
-            if why := stopped(self.name):
+            if why := await astopped(self.name):
                 self.note("stop", data={"reason": why}, line=f"  {why}")
                 self.stop()
 
@@ -327,6 +348,18 @@ class Run:
             for file in files:
                 self.recorder.queue.put(("file", (file.key, file.data)))
 
+    def numbers(self) -> dict[str, Any]:
+        """What has been used so far, for the journal."""
+        with self.lock:
+            return {"cost": self.cost, "saved": self.saved, "usage": dataclasses.asdict(self.usage),
+                    "counted": dict(self.counted)}  # fmt: skip
+
+    def recall(self, state: dict[str, Any]) -> None:
+        """The other way round, after a crash."""
+        if state:
+            self.cost, self.saved, self.usage = state["cost"], state["saved"], Usage(**state["usage"])
+            self.counted = state["counted"]
+
     def begin(self) -> None:
         self.loop = asyncio.get_running_loop()
         if self.masking:
@@ -339,9 +372,13 @@ class Run:
             output, error = self.masking.data(output), self.masking.hide(error)
         self.status, self.shown_output, self.error, self.ended = status, output, error, time.time()
         if self.above:
-            with self.above.lock:
-                self.above.usage.add(self.usage)
-            self.above.charge(self.cost, self.saved)
+            # A run inside can end twice, if the program has died soon after the first time.
+            known = self.above.counted.get(self.id)
+            if known is None:
+                with self.above.lock:
+                    self.above.usage.add(self.usage)
+            self.above.charge(None if self.cost is None else self.cost - (known or 0), self.saved if not known else 0)
+            self.above.counted[self.id] = self.cost or 0
             self.above.inside.remove(self)
             self.above.files += self.files
             self.above.known |= self.known
@@ -405,29 +442,70 @@ _HARMLESS = frozenset(
 )
 
 
-async def run_agent(agent: Agent, given: Message, history: list[Message], run: Run, files: Any = None) -> Result:
-    """Run an agent to the end."""
+@asynccontextmanager
+async def running(run: Run, durable: bool, question: str) -> AsyncIterator[None]:
+    """Everything around a run that is the same for agents and flows."""
+    with at_work():
+        async with _running(run, durable, question):
+            yield
+
+
+@asynccontextmanager
+async def _running(run: Run, durable: bool, question: str) -> AsyncIterator[None]:
     token = current.set(run)
+    try:
+        run.kept = await enter(run, durable, question)
+        if run.kept and run.kept.exists:
+            run.recall(run.kept.state.get("numbers", {}))
+    except BaseException:
+        current.reset(token)
+        if run.above:
+            run.above.inside.remove(run)
+        raise
     run.begin()
-    started = time.perf_counter()
+    if run.kept and run.kept.exists:
+        run.note("resume", line="  goes on after an interruption")
     watch = asyncio.ensure_future(run.watch())
+    wrong: BaseException | None = None
     try:
         await run.enter()
-        await agent.load()
-        if files:
-            given |= await _attached(agent, run, given["text"], files)
-        result = await _Loop(agent, run).go(given, history)
-        run.end("stopped" if result.stopped else "done", result.output)
-    except asyncio.CancelledError:
+        yield
+    except asyncio.CancelledError as error:
+        wrong = error
         run.end("stopped", error="cancelled")
         raise
+    except Paused as error:
+        wrong = error
+        run.end("paused")
+        raise
     except BaseException as error:
+        wrong = error
         run.note("error", type(error).__name__, {"error": str(error), "trace": traceback.format_exc()})
         run.end("failed", error=f"{type(error).__name__}: {error}")
         raise
     finally:
         watch.cancel()
         current.reset(token)
+        if run.kept:
+            await run.kept.end(wrong, run.stopping and not run.paused)
+
+
+async def run_agent(agent: Agent, given: Message, history: list[Message], run: Run, files: Any = None) -> Result:
+    """Run an agent to the end."""
+    started = time.perf_counter()
+    try:
+        async with running(run, agent.durable, f"{given['text']}{history and dumps(history)}"):
+            if run.kept and run.kept.status == "done":  # an agent inside, whose answer is known already
+                result = _known_result(agent, run)
+            else:
+                await agent.load()
+                if files and not (run.kept and run.kept.exists):
+                    given |= await _attached(agent, run, given["text"], files)
+                result = await _Loop(agent, run).go(given, history)
+                if run.kept and (run.kept.where or run.kept.job):
+                    await _keep_result(agent, run, result)
+            run.end("stopped" if result.stopped else "done", result.output)
+    finally:
         await run.leave()
     if run.masking:
         show = run.masking.show
@@ -439,6 +517,29 @@ async def run_agent(agent: Agent, given: Message, history: list[Message], run: R
     result.log = [f"{agent.name or 'agent'} ({result.seconds:.2f}s, {_money(run)})", *run.log]
     run.tell("done", result.text, data=result)
     return result
+
+
+async def _keep_result(agent: Agent, run: Run, result: Result) -> None:
+    """An agent inside of a durable run is not asked again if the outer one has to go on later."""
+    assert run.kept  # noqa: S101
+    state = {
+        "numbers": run.numbers(), "text": result.text, "output": dumps(result.output), "stopped": result.stopped,
+        "blocked": result.blocked, "sources": packed(result.sources), "files": run.files, "values":
+        run.masking.values if run.masking else {}, "origins": run.origins.packed(),
+    }  # fmt: skip
+    await run.kept.save(state, result.messages, status="done")
+
+
+def _known_result(agent: Agent, run: Run) -> Result:
+    assert run.kept  # noqa: S101
+    s = run.kept.state
+    if run.masking:
+        run.masking.values |= s["values"]
+    run.files, output = s["files"], revive(s["output"], agent.output)
+    run.origins.unpack(s["origins"])
+    made = Result(output, s["text"], run.id, run.kept.messages, stopped=s["stopped"], blocked=s["blocked"])
+    made.sources = [Source(x["number"], x["title"], x["text"]) for x in s["sources"]]
+    return made
 
 
 async def _attached(agent: Agent, run: Run, text: str, files: Any) -> Message:
@@ -484,11 +585,14 @@ class _Loop:
         self.always: set[str] = set()
         self.easy = len(agent.auto.easy) if agent.auto else 0  # so many of the models are the cheap ones
         self.slips = 0  # wrong tool calls
+        self.turn, self.mistakes, self.question = 0, 0, ""
         self.help = hand_over_tool(self.step_up) if agent.auto else None
 
     async def go(self, given: Message, history: list[Message]) -> Result:
         agent, run = self.agent, self.run
         mask = run.masking
+        if run.kept and run.kept.exists:
+            return await self._go_on(self._recall())
         messages = run.messages = [*history, given]
         if mask:
             messages = run.messages = [await mask.ready(m) for m in messages]
@@ -516,12 +620,64 @@ class _Loop:
         self.fixed += len(self.instructions) - own
         if refused := await self._look_at_question(messages, given["text"]):
             return refused
-        guards = self.answer_guards
-        mistakes = 0
-        for turn in range(agent.max_steps):
+        self.question = given["text"]
+        if run.kept:
+            run.kept.input = {"question": self.question, "instructions": self.instructions, "mark": run.origins.mark,
+                              "own": self.own_instructions}  # fmt: skip
+        return await self._go_on(messages)
+
+    async def _keep(self, messages: list[Message]) -> None:
+        """Write down where the run is."""
+        if self.run.kept:
+            await self.run.kept.save(self._state(), messages)
+
+    def _state(self) -> dict[str, Any]:
+        run = self.run
+        state = {
+            "numbers": run.numbers(), "sent": self.sent, "at": self.at, "easy": self.easy, "slips": self.slips,
+            "always": sorted(self.always), "turn": self.turn, "mistakes": self.mistakes, "private": run.origins.private,
+        }  # fmt: skip
+        return state | ({"values": run.masking.values, "learned": run.masking.learned} if run.masking else {})
+
+    def _recall(self) -> list[Message]:
+        """The other way round: go on where another program has stopped."""
+        run, kept = self.run, self.run.kept
+        assert kept  # noqa: S101
+        s, before = kept.state, len(self.instructions)
+        self.question, self.instructions = kept.input["question"], kept.input["instructions"]
+        self.own_instructions = kept.input["own"]
+        self.fixed += len(self.instructions) - before
+        self.sent, self.at, self.easy, self.slips = s["sent"], s["at"], s["easy"], s["slips"]
+        self.always, self.turn, self.mistakes = set(s["always"]), s["turn"], s["mistakes"]
+        if run.masking:
+            run.masking.recall(s["values"], s["learned"])
+        messages = run.messages = list(kept.messages)
+        run.origins.mark = kept.input["mark"]
+        run.origins.start(messages)
+        run.origins.private = s["private"]
+        if self.agent.require_sources:
+            run.sources = SourceList(messages)
+        for call in kept.calls.values():
+            run.files += call.get("files", [])
+            tool = self.agent.tools.get(call.get("tool", ""))
+            if tool and tool.undo and call.get("action"):
+                run.known[tool.name] = tool
+        return messages
+
+    async def _go_on(self, messages: list[Message]) -> Result:
+        agent, run, mask = self.agent, self.run, self.run.masking
+        guards, question = self.answer_guards, self.question
+        known = bool(run.kept and run.kept.exists)  # whether all of it is written down
+        if messages and messages[-1]["role"] == "assistant" and messages[-1].get("calls"):  # it died while tools ran
+            messages += await self._use_tools(messages[-1]["calls"])
+            self._within_budget()
+            self.turn += 1
+        for turn in range(self.turn, agent.max_steps):
+            self.turn = turn
             if turn:
                 await run.count()
             for said in await self._hear(messages):
+                known = False
                 if refused := await self._look_at_question(messages, said):
                     return refused
             if run.halted:
@@ -535,6 +691,10 @@ class _Loop:
                 self.sent = min(self.sent, len(messages))
                 run.note("shrink", data={"action": action}, line=f"  {action}")
                 run.tell("shrink", action)
+                known = False
+            if not known:
+                await self._keep(messages)
+                known = True  # from here on, the results of tools are written down one by one
             reply, model, partial = await self._ask(messages)
             if reply is None:
                 if partial.strip():
@@ -549,7 +709,9 @@ class _Loop:
             }
             messages.append(answer)
             if reply.calls:
-                messages += await self._use_tools(reply)
+                if run.kept:  # together with the beginning of the first tool, which saves time
+                    run.kept.later = self._state(), list(messages)
+                messages += await self._use_tools(reply.calls)
                 self._within_budget()
                 continue
             if run.inbox:
@@ -559,7 +721,7 @@ class _Loop:
             try:
                 if run.sources is None:
                     value = reply.text if self.schema is None else self._parse(reply)
-                    await self._look_at_answer(reply.text, given["text"])
+                    await self._look_at_answer(reply.text, question)
                     if guards:
                         run.tell("text", reply.text)
                     kept = [m for m in messages if not m.get("rejected")]
@@ -569,26 +731,26 @@ class _Loop:
                     await judge(agent.require_sources, reply.text, cited)
                     self._within_budget()
                 text = clean(reply.text)
-                await self._look_at_answer(text, given["text"])
+                await self._look_at_answer(text, question)
                 run.note("sources", data={"cited": packed(cited)}, line=f"  {len(cited)} sources named")
                 run.tell("text", text)
                 kept = [m for m in messages if not m.get("rejected")]
                 return Result(text, text, run.id, kept, sources=cited)
             except _Unfit as error:
-                mistakes += 1
+                self.mistakes += 1
                 run.note("guard", error.guard.name, {"reason": str(error), "action": "answer rejected"},
                          line=f"  answer rejected by {error.guard.name}: {error}")  # fmt: skip
-                if mistakes > 2:
+                if self.mistakes > 2:
                     return self._blocked(messages, error.guard, str(error), "answer")
-                messages[-1]["rejected"] = True
+                messages[-1] = messages[-1] | {"rejected": True}
                 again = f"That answer is not allowed: {error}. Give another one, and do not mention this."
                 messages.append({"role": "user", "text": mask.hide(again) if mask else again, "rejected": True})
             except BadValue as error:
-                mistakes += 1
+                self.mistakes += 1
                 self.step_up("the answer had the wrong form")
-                if mistakes > 2 and run.sources is not None:
+                if self.mistakes > 2 and run.sources is not None:
                     raise NoSources(f"The model gave no answer with good sources after 3 tries: {error}") from None
-                if mistakes > 2:
+                if self.mistakes > 2:
                     raise SurefootError(f"The model did not give a valid answer after 3 tries: {error}") from None
                 run.note("retry", data={"error": str(error)}, line=f"  answer rejected: {error}")
                 messages.append({"role": "user", "text": f"That answer is not valid: {error}. Answer again."})
@@ -649,6 +811,7 @@ class _Loop:
         return heard
 
     def _stopped(self, messages: list[Message], text: str = "") -> Result:
+        self.run.put_down()
         self.run.log.append("  stopped")
         if self.hold_back:  # half an answer cannot be checked
             text = ""
@@ -806,28 +969,47 @@ class _Loop:
 
     # -- tools -------------------------------------------------------------
 
-    async def _use_tools(self, reply: Reply) -> list[Message]:
+    async def _use_tools(self, calls: list[dict[str, Any]]) -> list[Message]:
         """Lookups that follow each other run at the same time. Everything else keeps its order."""
         done: list[Message] = []
-        group: list[dict[str, Any]] = []
-        for call in [*reply.calls, None]:
+        group: list[tuple[str, dict[str, Any]]] = []
+        for number, call in enumerate([*calls, None]):
+            where = f"{self.turn}.{number}"
             known = self.agent.tools.get(call["name"]) if call else None
             if call and known and known.effect == "read" and not known.ask:
-                group.append(call)
+                group.append((where, call))
                 continue
             if group:
                 # If one of them ends the run, the others still have to finish, or nobody counts what they cost.
-                got = await asyncio.gather(*(self._use(c) for c in group), return_exceptions=True)
+                got = await asyncio.gather(*(self._use(w, c) for w, c in group), return_exceptions=True)
                 if wrong := next((g for g in got if isinstance(g, BaseException)), None):
                     raise wrong
                 done += [g for g in got if not isinstance(g, BaseException)]
                 group = []
             if call:
-                done.append(await self._use(call))
+                done.append(await self._use(where, call))
         return done
 
-    async def _use(self, call: dict[str, Any]) -> Message:
+    async def _use(self, where: str, call: dict[str, Any]) -> Message:
+        token = place.set(where)
+        try:
+            return await self._use_here(where, call)
+        finally:
+            place.reset(token)
+
+    async def _use_here(self, where: str, call: dict[str, Any]) -> Message:
         run, name, args = self.run, call["name"], call["args"]
+        before = run.kept.calls.get(where) if run.kept else None
+        if before and before["status"] == "done":
+            message: Message = before["message"]
+            if message.get("origin"):
+                run.origins.add(message["origin"], message["text"])
+            if message.get("private"):
+                run.origins.private = run.origins.private or name
+            if run.sources is not None:
+                run.sources.all |= {x["number"]: Source(**x) for x in message.get("sources", ())}
+            return message
+        begun = before is not None and before["status"] == "started"  # nobody knows whether it has ended
         mask = run.masking
         if mask:
             args = mask.each(args, mask.show)
@@ -840,39 +1022,58 @@ class _Loop:
         run.tell("tool_start", name=name, data=args)
         run.note("tool_start", name, {"id": call["id"], "args": args})
         try:
+            run.put_down()
             if run.halted:
                 raise _Refused("The user stopped the run before this tool started.")
-            if why := stopped(self.agent.name, name):
+            if why := await astopped(self.agent.name, name):
+                if begun:
+                    raise Stopped(f"{name} must not run now, because {why}. Nobody knows whether it was done before.")
                 raise _Refused(f"This tool must not run now, because {why}.")
             tool = self.help if self.help and name == self.help.name else self.agent.tools.get(name)
+            if tool is None and before and begun:
+                raise InDoubt(self._question(name, before, where))
             if tool is None:
                 raise BadValue(f"there is no tool {name!r}; available: {', '.join(self.agent.tools) or 'none'}")
             if "__broken__" in args:
                 raise BadValue("the arguments are not a JSON object")
-            strict = self._after_outside(tool)
+            strict = "" if begun else self._after_outside(tool)
             if strict == "block":
                 raise _Refused(
                     f"This tool must not run after data from outside was read ({', '.join(run.origins_around())}). "
                     "Tell the user what you wanted to do."
                 )
-            if (tool.ask and name not in self.always) or strict:
+            if begun and before:
+                args = before["args"]  # somebody has agreed to these already
+            elif (tool.ask and name not in self.always) or strict:
+                if run.kept:
+                    await run.kept.flush()  # people take their time
                 allowed = await self._permission(tool, args, strict == "ask")
                 started = time.perf_counter()  # waiting for a person is not the tool's time
                 if allowed != args:
                     changed = f"The user changed the arguments to {json.dumps(allowed, ensure_ascii=False)}.\n"
                     args = allowed
             origin = name if tool.outside else ""
-            async with run.paying(tool.max_cost):
-                value = await tool.call(args)
+            again, value, blind = True, None, False
+            if begun and before:
+                again, value, changed = await self._doubt(tool, args, before, where)
+                blind = bool(changed)
+            careful = tool.effect != "read" and not tool.repeat and not tool.hands_over and tool is not self.help
+            if again:
+                if run.kept and careful:
+                    await run.kept.save(calls=[(where, "started", {"tool": name, "args": args})])
+                elif run.kept:
+                    await run.kept.flush()  # so that the model is not asked for the same again
+                async with run.paying(tool.max_cost):
+                    value = await tool.call(args)
             got = handed(value)
             text, ok = changed + (got.text if got else to_text(value)), True
             if tool.effect != "read" and tool is not self.help and not tool.quiet:
                 if tool.undo:
                     run.known[name] = tool
-                action = await self._write_down(tool, args, value)
+                action = await self._write_down(tool, args, value, blind)
             if run.sources is not None and tool is not self.help:
                 text, named = _numbered(run.sources, name, args, value, text)
-        except (NeedsApproval, LimitReached, asyncio.CancelledError):
+        except (NeedsApproval, LimitReached, InDoubt, NotKept, Paused, Stopped, Taken, asyncio.CancelledError):
             raise
         except _Refused as error:
             text = str(error)
@@ -929,11 +1130,50 @@ class _Loop:
             message["private"] = True
         if named:
             message["sources"] = packed(named)
+        if run.kept:
+            data = {"message": message, "tool": name, "action": action, "files": files}
+            await run.kept.save(self._state(), calls=[(where, "done", data)])
         return message
 
-    async def _write_down(self, tool: Tool, args: dict[str, Any], value: Any) -> str:
+    def _question(self, tool: str, before: dict[str, Any], where: str) -> Doubt:
+        root = list(self.run.around())[-1]
+        return Doubt(root.id, self.agent.name, tool, before["args"], before["at"], f"{self.run.id}-{where}")
+
+    async def _doubt(
+        self, tool: Tool, args: dict[str, Any], before: dict[str, Any], where: str
+    ) -> tuple[bool, Any, str]:
+        """The tool was running when the program died. Returns whether to run it again, or else what it has returned."""
+        if tool.repeat:
+            return True, None, ""
+        key = f"{self.run.id}-{where}"
+        if tool.was_done:
+            try:
+                found = await offer(tool.was_done, {**args, "key": key})
+            except Exception as error:  # the model must not read this as a failure of the tool
+                why = f"was_done failed: {type(error).__name__}: {error}"
+                raise InDoubt(self._question(tool.name, before, where), why) from error
+            if found is None or found is False:
+                return True, None, ""
+            answer: Any = Done(None if found is True else found)
+        else:
+            answer = await ask_about(self._question(tool.name, before, where))
+        self.run.note("answer", tool.name, {"answer": "done" if isinstance(answer, Done) else answer, "reason":
+                      "it was running when the program died"})  # fmt: skip
+        if answer == "again":
+            return True, None, ""
+        if answer == "stop":
+            for run in self.run.around():
+                run.stop()
+            raise _Refused("Nobody knows whether this was done, because the program died meanwhile. The run ends here.")
+        if isinstance(answer, Done) and answer.result is not None:
+            return False, answer.result, ""
+        return False, None, "This was done, but what it returned is not known, because the program died meanwhile.\n"
+
+    async def _write_down(self, tool: Tool, args: dict[str, Any], value: Any, blind: bool = False) -> str:
         """Remember the change. It has happened already, so a full disk must not make it look like a failure."""
         run = self.run
+        if blind and tool.undo and "result" in inspect.signature(tool.undo).parameters:
+            tool = Tool(tool.function, name=tool.name)  # its undo needs what nobody knows
         try:
             return await asyncio.to_thread(write_down, run.root, run.id, self.agent.name, tool, args, value, run.user)
         except (OSError, sqlite3.Error, Tampered) as error:

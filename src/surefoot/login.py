@@ -23,8 +23,10 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from urllib.parse import parse_qs, quote_plus, urlencode, urlsplit
 
+from .database import changing, thing
 from .errors import SurefootError
 from .models.base import _client
+from .settings import settings
 from .vault import seal, unseal
 
 if TYPE_CHECKING:
@@ -46,14 +48,21 @@ def _file() -> Path:
 
 def _read() -> dict[str, dict[str, Any]]:
     try:
-        kept = dict(json.loads(_file().read_text("utf-8")))
-        if "by" in kept:
-            return dict(json.loads(unseal(kept)))
+        text = thing("logins") or "{}" if settings().database else _file().read_text("utf-8")
+        return _opened(text)
     except FileNotFoundError:
         return {}
+
+
+def _opened(text: str) -> dict[str, dict[str, Any]]:
+    try:
+        kept = dict(json.loads(text))
+        if "by" in kept:
+            return dict(json.loads(unseal(kept)))
     except (ValueError, KeyError):
-        raise SurefootError(f"{_file()} is damaged. Delete it and log in again.") from None
-    if kept:
+        where = "The stored login" if settings().database else _file()
+        raise SurefootError(f"{where} is damaged. Delete it and log in again.") from None
+    if kept and not settings().database:
         _write(kept)  # from the first version, which did not encrypt
     return kept
 
@@ -70,12 +79,15 @@ def _write(logins: dict[str, dict[str, Any]]) -> None:
 
 
 def _keep(url: str, login: dict[str, Any] | None) -> None:
-    logins = _read()
-    if login is None:
-        logins.pop(url, None)
+    if settings().database:
+        with changing("logins") as now:
+            now[0] = seal(json.dumps(_changed(_opened(now[0] or "{}"), url, login)))
     else:
-        logins[url] = login
-    _write(logins)
+        _write(_changed(_read(), url, login))
+
+
+def _changed(logins: dict[str, Any], url: str, login: dict[str, Any] | None) -> dict[str, Any]:
+    return {u: kept for u, kept in logins.items() if u != url} | ({url: login} if login else {})
 
 
 def forget(url: str) -> bool:
@@ -87,7 +99,7 @@ def forget(url: str) -> bool:
 
 async def token_for(url: str, refused: str = "") -> str:
     """The token for a server, renewed if it is old or if it is the one that was refused. Empty without a login."""
-    if not _file().exists():
+    if not settings().database and not _file().exists():
         return ""
     login = (await asyncio.to_thread(_read)).get(url)  # the keychain may ask the user something
     if not login or not login.get("access_token"):

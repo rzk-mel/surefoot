@@ -12,6 +12,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import secrets
 import sqlite3
 import time
@@ -21,7 +22,7 @@ from contextlib import closing, contextmanager
 from pathlib import Path
 from typing import Any
 
-from .database import open_database
+from .database import begin, name_of_store, open_database, open_marks
 from .errors import SurefootError
 from .settings import settings
 
@@ -48,6 +49,13 @@ PARTS = {
     "earned": (
         "select agent, tool, yes, seen, asked from earned order by agent, tool",
         "select distinct 'x' from earned",
+    ),
+    "kept": (
+        "select 'run', id, status, owner || above || place || kind || name || user || lock, input, state from kept "
+        "where root = ?1 union all select 'message', m.run, cast(m.n as text), '', m.data, '' from kept_messages m "
+        "join kept k on k.id = m.run where k.root = ?1 union all select 'call', c.run, c.place, c.status, c.data, '' "
+        "from kept_calls c join kept k on k.id = c.run where k.root = ?1 order by 1, 2, 3",
+        "select distinct root from kept",
     ),
     "stops": ("select id, agent, tool, reason, by from stops order by id", "select distinct 'x' from stops"),
 }
@@ -93,11 +101,18 @@ def marks_folder() -> Path:
     return (Path(base) if base else Path.home() / ".local" / "state") / "surefoot"
 
 
+def _open_marks(file: str, tables: str) -> Any:
+    given = os.environ.get(MARKS, "")
+    if re.match(r"postgres(ql)?://", given):
+        return open_marks(given, tables)
+    return open_database(marks_folder() / file, tables)
+
+
 def _marks(
     work: Callable[[sqlite3.Connection], Any], wipe: bool = False, file: str = "marks.db", tables: str = _MARKS
 ) -> Any:
     try:
-        with closing(open_database(marks_folder() / file, tables)) as db:
+        with closing(_open_marks(file, tables)) as db:
             if wipe:
                 db.execute("pragma secure_delete=on")
             with db:
@@ -118,7 +133,7 @@ def _marks(
 
 def noted(file: Path, part: str) -> int:
     """The newest version that was ever seen. Read this before the data, because others go on writing."""
-    name = str(file.resolve())
+    name = name_of_store(file)
     row = _marks(
         lambda db: db.execute("select version, seal from marks where file = ? and part = ?", (name, part)).fetchone()
     )
@@ -131,7 +146,7 @@ def noted(file: Path, part: str) -> int:
 
 def known(file: Path) -> bool:
     """Whether there was ever something in this file."""
-    name = str(file.resolve())
+    name = name_of_store(file)
     return bool(_marks(lambda db: db.execute("select 1 from marks where file = ? limit 1", (name,)).fetchone()))
 
 
@@ -140,7 +155,7 @@ def clean_marks() -> None:
     if secret():
         with (
             contextlib.suppress(OSError, RuntimeError, sqlite3.Error),
-            closing(open_database(marks_folder() / "marks.db", _MARKS)) as db,
+            closing(_open_marks("marks.db", _MARKS)) as db,
         ):
             db.execute("vacuum")
             db.execute("pragma wal_checkpoint(truncate)")
@@ -148,13 +163,20 @@ def clean_marks() -> None:
 
 def note(file: Path, part: str, version: int, back: bool = False) -> None:
     """Remember the newest version. It never goes back, unless a person has said so."""
-    name = str(file.resolve())
+    name = name_of_store(file)
     values = (name, part, version, mark("mark", (name, part, version), secret()))
     query = (
         "insert into marks values (?,?,?,?) on conflict (file, part) do update set version = excluded.version, "
-        "seal = excluded.seal where ? or excluded.version > marks.version"
+        "seal = excluded.seal where ? = 1 or excluded.version > marks.version"
     )
-    _marks(lambda db: db.execute(query, (*values, back)))
+    _marks(lambda db: db.execute(query, (*values, int(back))))
+
+
+def forget_old_marks(table: str, before: str) -> None:
+    """Versions of parts whose names are ids that sort by time."""
+    if secret():
+        low, high = json.dumps([table, ""])[:-2], json.dumps([table, before])[:-2]
+        _marks(lambda db: db.execute("delete from marks where part >= ? and part < ?", (low, high)))
 
 
 # -- who was forgotten ------------------------------------------------------
@@ -167,7 +189,7 @@ create table if not exists forgotten (folder text, who text, at real, marks text
 
 def _forgotten(work: Callable[[sqlite3.Connection, Callable[[str], str]], Any]) -> Any:
     def ready(db: sqlite3.Connection) -> Any:
-        db.execute("begin immediate")
+        begin(db, ("salt",))
         if not (row := db.execute("select value from salt").fetchone()):
             row = (secrets.token_hex(32),)
             db.execute("insert into salt values (?)", row)
@@ -180,7 +202,7 @@ def remember_forgotten(folder: Path, name: str, marks: list[str]) -> None:
     """Keep a fingerprint of the name outside of the folder, so that a backup does not bring this person back."""
 
     def work(db: sqlite3.Connection, fingerprint: Callable[[str], str]) -> None:
-        key = (str(folder.resolve()), fingerprint(name))
+        key = (name_of_store(folder / "forgotten"), fingerprint(name))
         old = db.execute("select marks from forgotten where folder = ? and who = ?", key).fetchone()
         every = sorted({*marks, *(json.loads(old[0]) if old else ())})
         db.execute("insert or replace into forgotten values (?,?,?,?)", (*key, time.time(), json.dumps(every)))
@@ -193,7 +215,7 @@ def when_forgotten(folder: Path, names: Iterable[str]) -> dict[str, tuple[float,
 
     def work(db: sqlite3.Connection, fingerprint: Callable[[str], str]) -> dict[str, tuple[float, list[str]]]:
         query = "select who, at, marks from forgotten where folder = ?"
-        known = {who: (at, json.loads(m)) for who, at, m in db.execute(query, (str(folder.resolve()),))}
+        known = {who: (at, json.loads(m)) for who, at, m in db.execute(query, (name_of_store(folder / "forgotten"),))}
         return {n: known[fingerprint(n)] for n in names if fingerprint(n) in known}
 
     return _forgotten(work) or {}
@@ -204,9 +226,12 @@ def when_forgotten(folder: Path, names: Iterable[str]) -> dict[str, tuple[float,
 
 @contextmanager
 def guarded(
-    file: Path, tables: str, *parts: Part, write: bool = False, wipe: bool = False
+    file: Path, tables: str, *parts: Part, write: bool = False, wipe: bool = False, sure: bool = False
 ) -> Iterator[sqlite3.Connection]:
-    """Open a database, make sure that these parts are as they were left, and seal them again after a change."""
+    """Open a database, make sure that these parts are as they were left, and seal them again after a change.
+
+    With ``sure``, a change is on the disk before this ends, so that it is there after a power failure, too.
+    """
     key = secret()
     names = [json.dumps(p, ensure_ascii=False) for p in parts]
     newest = [noted(file, n) for n in names] if key else []
@@ -214,8 +239,13 @@ def guarded(
     with closing(open_database(file, tables + _HEADS)) as db:
         if wipe:
             db.execute("pragma secure_delete=on")  # overwrite the texts, too
+        if sure or (key and write):  # the version is noted outside, and must never be newer than what is here
+            db.execute("pragma synchronous=full")
         with db:
-            db.execute("begin immediate" if write else "begin")  # one moment for the rows and their seal
+            if write:
+                begin(db, *parts)
+            else:
+                db.execute("begin")  # one moment for the rows and their seal
             old = [_check(db, file, p, n, v, key) for p, n, v in zip(parts, names, newest, strict=True)] if key else []
             yield db
             if key and write:
@@ -230,7 +260,7 @@ def guarded(
 
 def drop_part(file: Path, part: Part) -> None:
     """Forget a part that has no rows any more, because its name can be the name of a person."""
-    name, path = json.dumps(part, ensure_ascii=False), str(file.resolve())
+    name, path = json.dumps(part, ensure_ascii=False), name_of_store(file)
     with closing(open_database(file, _HEADS)) as db:
         db.execute("pragma secure_delete=on")
         with db:
@@ -267,11 +297,11 @@ def _seal(db: sqlite3.Connection, part: Part, name: str, version: int, key: byte
 def reseal(file: Path, table: str, tables: str) -> int:
     """Trust all parts of a table as they are now. Returns the number of rows."""
     key, count = secret(), 0
-    path = str(file.resolve())
+    path = name_of_store(file)
     known = _marks(lambda db: db.execute("select part, version from marks where file = ?", (path,)).fetchall()) or []
     done = []
     with closing(open_database(file, tables + _HEADS)) as db, db:
-        db.execute("begin immediate")
+        begin(db)
         versions = dict(db.execute("select part, version from heads").fetchall())
         for name, version in known:
             versions[name] = max(version, versions.get(name, 0))

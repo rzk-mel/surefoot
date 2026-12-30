@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import sqlite3
@@ -16,6 +17,7 @@ from .record import new_id
 from .settings import settings
 
 TABLES = "create table if not exists stops (id text primary key, agent text, tool text, reason text, by text);"
+_BLIND = 30.0  # seconds without an answer of the database after which everything stops
 LOOK = 1.0  # seconds between two looks while a run is waiting for something
 
 
@@ -38,7 +40,7 @@ def _kept() -> list[dict[str, Any]]:
     It is looked at once per second at most, because every tool asks.
     """
     global _seen
-    if not secret():
+    if not secret() and not settings().database:
         return []
     at, path, found = _seen
     if path == settings().path and time.monotonic() - at < LOOK:
@@ -48,7 +50,10 @@ def _kept() -> list[dict[str, Any]]:
         with guarded(_list(), TABLES, ("stops",)) as db:
             rows = db.execute("select id, agent, tool, reason, by from stops order by id").fetchall()
         found = [dict(zip(("file", "agent", "tool", "reason", "by"), row, strict=True)) for row in rows]
-    except (SurefootError, OSError, sqlite3.Error) as error:  # then nobody can know whether there was a stop
+    except (SurefootError, OSError, sqlite3.Error) as error:
+        if isinstance(error, sqlite3.Error) and at and time.monotonic() - at < _BLIND:
+            return found  # the server of the database is away for a moment
+        # Then nobody can know whether there was a stop.
         found = [{"agent": "", "tool": "", "reason": str(error), "by": "", "file": "STOP"}]
     _seen = (time.monotonic(), settings().path, found)
     return found
@@ -82,7 +87,7 @@ def _files() -> list[dict[str, Any]]:
 
 def _change(query: str, values: tuple[str, ...]) -> None:
     global _seen
-    if secret():
+    if secret() or settings().database:
         with guarded(_list(), TABLES, ("stops",), write=True) as db:
             db.execute(query, values)
         _seen = (0, "", [])
@@ -98,14 +103,23 @@ def stopped(agent: str = "", tool: str = "") -> str:
     return ""
 
 
+async def astopped(agent: str = "", tool: str = "") -> str:
+    """stopped() that does not hold up other runs while it asks a server."""
+    if settings().database:
+        return await asyncio.to_thread(stopped, agent, tool)
+    return stopped(agent, tool)
+
+
 def stop(*, agent: str = "", tool: str = "", reason: str = "", by: str = "") -> None:
     """Stop everything, one agent, or one tool, at once and until ``resume()``."""
-    folder = Path(settings().path)
-    folder.mkdir(parents=True, exist_ok=True)
-    new = folder / f"new-stop-{new_id()}"
-    new.write_text(json.dumps({"agent": agent, "tool": tool, "reason": reason, "by": by}, ensure_ascii=False), "utf-8")
-    name = f"STOP-{new.name[9:]}"
-    new.replace(folder / name)
+    name = f"STOP-{new_id()}"
+    if not settings().database:
+        folder = Path(settings().path)
+        folder.mkdir(parents=True, exist_ok=True)
+        new = folder / f"new-{name}"
+        rule = {"agent": agent, "tool": tool, "reason": reason, "by": by}
+        new.write_text(json.dumps(rule, ensure_ascii=False), "utf-8")
+        new.replace(folder / name)
     _change("insert into stops values (?,?,?,?,?)", (name, agent, tool, reason, by))
     audit.write("stop", by, agent=agent, tool=tool, reason=reason)
 

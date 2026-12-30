@@ -6,7 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
-from surefoot import Agent, Approval, Keys, Limits, Memory, SurefootError, audit, guard, switch, tool
+from surefoot import Agent, Approval, Keys, Limits, Memory, SurefootError, audit, database, guard, switch, tool
 from surefoot.actions import list_actions
 from surefoot.audit import Tampered
 from surefoot.cli import main
@@ -92,18 +92,22 @@ def test_missing_last_lines_are_noticed_with_a_mark():
         audit.check(mark[:16])
 
 
+@pytest.mark.files_only
 def test_an_older_copy_of_the_whole_folder_is_noticed(secret, project):
     keys, memory = Keys(), Memory()
     mine = keys.add("budi")
     memory.add("likes tea", "ani")
+    database.let_go()
     shutil.copytree(".surefoot", "copy")
     keys.revoke("budi")
     memory.forget_all("ani")
+    database.let_go()
     shutil.rmtree(".surefoot")
     shutil.copytree("copy", ".surefoot")
     for work in (lambda: keys.verify(mine), lambda: memory.notes("ani"), audit.check):
         with pytest.raises(Tampered, match=r"older copy|taken away"):
             work()
+    database.let_go()
     shutil.rmtree(".surefoot")
     for work in (lambda: keys.verify(mine), lambda: memory.notes("ani"), audit.check):
         with pytest.raises(Tampered, match=r"deleted|taken away"):
@@ -135,12 +139,14 @@ def test_nobody_can_change_the_memory(change, secret):
         memory.add("more", "ani")
 
 
+@pytest.mark.files_only
 def test_nobody_can_reset_the_limits_or_the_stop(secret, project):
     agent = Agent(model=Scripted(*["ok"] * 9), limits=Limits(runs_per_day=1))
     agent.run("x", user="ani")
     sql("limits.db", "delete from used")
     with pytest.raises(Tampered):
         agent.run("x", user="ani")
+    database.let_go()
     (project / ".surefoot" / "limits.db").unlink()
     with pytest.raises(Tampered, match="deleted"):
         agent.run("x", user="ani")
@@ -151,6 +157,7 @@ def test_nobody_can_reset_the_limits_or_the_stop(secret, project):
         file.unlink()
     with pytest.raises(Stopped, match="broken"):
         free.run("x")
+    database.let_go()
     (project / ".surefoot" / "stop.db").unlink()
     switch._seen = (0, "", [])
     with pytest.raises(Stopped, match="deleted"):
@@ -321,6 +328,7 @@ def test_the_secret_can_come_later(monkeypatch, capsys):
     assert "none was changed" in capsys.readouterr().out
 
 
+@pytest.mark.files_only
 def test_files_from_before_get_their_new_column(monkeypatch):
     import os
 

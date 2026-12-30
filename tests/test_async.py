@@ -32,8 +32,8 @@ from surefoot.loop import background, submit, wait_for
 from surefoot.testing import Scripted, call
 
 PAIRS = {
-    Agent: ["run", "bulk", "undo"],
-    Flow: ["run", "bulk"],
+    Agent: ["run", "bulk", "undo", "resume", "resume_all", "interrupted"],
+    Flow: ["run", "bulk", "resume", "resume_all", "interrupted"],
     Chat: ["run"],
     Result: ["undo"],
     Knowledge: ["search"],

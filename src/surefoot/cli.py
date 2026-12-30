@@ -16,6 +16,7 @@ from .errors import SurefootError
 
 if TYPE_CHECKING:
     from .agent import Agent
+    from .journal import Doubt
     from .mcp import MCP
 
 _APP = '''"""Start with: surefoot dev"""
@@ -95,6 +96,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     cases.add_argument("--no", metavar="ID", help="refuse a request")
     cases.add_argument("--reason", default="", help="why not; the agent reads it")
     cases.add_argument("--change", metavar="JSON", help="with --yes: agree, but with these arguments")
+    place = sub.add_parser("database", help="look at the Postgres of SUREFOOT_DATABASE, and make its tables")
+    place.add_argument("--copy", action="store_true", help="bring the data from the files in .surefoot to it")
+    again = sub.add_parser("resume", help="go on with runs of durable=True that were interrupted")
+    again.add_argument("file", nargs="?", default="app.py")
+    again.add_argument("id", nargs="?", default="", help="one run; the beginning is enough. Without it: all of them")
+    again.add_argument("--list", action="store_true", help="only show what is unfinished")
+    again.add_argument("--failed", action="store_true", help="also try those again that have ended with an error")
     undo = sub.add_parser("undo", help="take back what an agent did; without an id: list what was done")
     undo.add_argument("file", nargs="?", default="app.py")
     undo.add_argument("id", nargs="?", default="", help="an action, or a run for all of its actions")
@@ -295,6 +303,53 @@ def _approvals(args: argparse.Namespace) -> None:
         else:
             print(approval.approve(wanted, by=by, arguments=change))
         return
+
+
+def _database(args: argparse.Namespace) -> None:
+    from .move import copy, prepare
+
+    print(prepare())
+    if args.copy:
+        found = ", ".join(f"{n} {what}" for what, n in copy().items())
+        print(f"Copied: {found or 'nothing'}. The files stay as they are. Delete them when everything works.")
+
+
+def _resume(args: argparse.Namespace) -> int:
+    from .load import load
+
+    found = [a for a in load(Path(args.file)).values() if a.durable]
+    if not found:
+        raise SurefootError(f"Nothing in {args.file} has durable=True.")
+    waiting = [(a, run) for a in found for run in a.interrupted() if run.id.startswith(args.id)]
+    if args.list:
+        for _, run in waiting:
+            print(run)
+        print(f"{len(waiting)} unfinished")
+        return 0
+    if args.id:
+        if len(waiting) != 1:
+            raise SurefootError(f"No single unfinished run starts with {args.id!r}.")
+        app, run = waiting[0]
+        print(app.resume(run.id, doubt=_in_doubt).text)
+        return 0
+    wrong = 0
+    for app in found:
+        # One after the other, because each of them may have a question.
+        for item in app.resume_all(doubt=_in_doubt, failed=args.failed, parallel=1):
+            print(f"{item.run}  {item.error or str(item.output)[:200]}")
+            wrong += bool(item.error)
+    return int(wrong > 0)
+
+
+def _in_doubt(doubt: Doubt) -> str | None:
+    """Ask in the terminal. Without one, the run goes on waiting."""
+    if not sys.stdin.isatty():
+        return None
+    print(f"\n{doubt}.\nLook whether it was done. The key it had was {doubt.key}.")
+    answers = {"d": "done", "a": "again", "s": "stop", "l": None}
+    while (said := input("[d]one, do it [a]gain, [s]top the run, or [l]ater? ").strip().lower()[:1]) not in answers:
+        pass
+    return answers[said]
 
 
 def _undo(args: argparse.Namespace) -> None:

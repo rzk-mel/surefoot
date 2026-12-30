@@ -29,6 +29,11 @@ if TYPE_CHECKING:
     from .identity import CompanyLogin as CompanyLogin
     from .identity import Keys as Keys
     from .images import image_tool as image_tool
+    from .journal import Done as Done
+    from .journal import Doubt as Doubt
+    from .journal import InDoubt as InDoubt
+    from .journal import call_id as call_id
+    from .journal import pause_all as pause_all
     from .knowledge import Knowledge as Knowledge
     from .knowledge import Passage as Passage
     from .langchain import from_langchain as from_langchain
@@ -70,6 +75,11 @@ _HOME = {
     "END": "flow",
     "File": "files",
     "Flow": "flow",
+    "Done": "journal",
+    "Doubt": "journal",
+    "InDoubt": "journal",
+    "call_id": "journal",
+    "pause_all": "journal",
     "Keys": "identity",
     "Knowledge": "knowledge",
     "Blocked": "guards",

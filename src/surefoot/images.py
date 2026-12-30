@@ -258,7 +258,7 @@ class _ImageTool(Tool):
             path = await asyncio.to_thread(_save, file, folder)
             return Handed(f"The picture {file.name} is ready. It is saved as {path.as_posix()}.", [file], look)
 
-        super().__init__(make_image, name=name, description=description, effect="write", ask=ask)
+        super().__init__(make_image, name=name, description=description, effect="write", ask=ask, repeat=True)
 
     def check(self, user: Any) -> None:
         for model in self.models:

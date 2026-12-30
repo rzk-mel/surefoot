@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from .database import open_database
+from .database import begin, exists, open_database, tables_of
 from .errors import SurefootError
 from .guard import _FIX, PARTS, SECRET, Tampered, known, mark, note, noted, secret
 from .guard import reseal as reseal_parts
@@ -72,18 +72,26 @@ def write(what: str, who: str = "", **data: Any) -> str:
     """Add a line. Each one contains the mark of the line before."""
     key = secret()
     newest = noted(_file(), "log") if key else 0
-    with _open() as db, db:
-        db.execute("begin immediate")
-        last = _last(db, newest, key)
-        # The log has only a mark for each person, so that a name can be deleted later without a hole in the log.
-        data |= {k: _mark_of(db, str(v)) for k, v in data.items() if k in _NAMES and v}
-        text, who = json.dumps(data, ensure_ascii=False, default=str), _mark_of(db, who) if who else ""
-        line = (last[0] + 1, time.time(), what, who, text, last[1])
-        made = mark("log", line, key)
-        db.execute("insert into log values (?,?,?,?,?,?,?)", (*line, made))
+    with _open() as db:
+        if key:  # the number of lines is noted outside, and must never be higher than what is here
+            db.execute("pragma synchronous=full")
+        with db:
+            made, line = _add_line(db, newest, key, what, who, data)
     if key:
-        note(_file(), "log", line[0])
+        note(_file(), "log", line)
     return made
+
+
+def _add_line(db: sqlite3.Connection, newest: int, key: bytes, what: str, who: str, data: Any) -> tuple[str, int]:
+    begin(db, ("log",))
+    last = _last(db, newest, key)
+    # The log has only a mark for each person, so that a name can be deleted later without a hole in the log.
+    data |= {k: _mark_of(db, str(v)) for k, v in data.items() if k in _NAMES and v}
+    text, who = json.dumps(data, ensure_ascii=False, default=str), _mark_of(db, who) if who else ""
+    line = (last[0] + 1, time.time(), what, who, text, last[1])
+    made = mark("log", line, key)
+    db.execute("insert into log values (?,?,?,?,?,?,?)", (*line, made))
+    return made, line[0]
 
 
 def _mark_of(db: sqlite3.Connection, name: str) -> str:
@@ -120,7 +128,7 @@ def forget_name(name: str, only: Iterable[str] | None = None) -> tuple[int, list
     with _open() as db:
         db.execute("pragma secure_delete=on")
         with db:
-            db.execute("begin immediate")
+            begin(db, ("log",))
             marks = [r[0] for r in db.execute("select id from people where name = ?", (name,))]
             marks = [m for m in marks if only is None or m in only]
             query = "select count(*) from log where who = ? or instr(data, ?)"
@@ -191,7 +199,7 @@ def reseal(files: Iterable[str | Path] = ()) -> dict[str, int]:
     """
     if not secret():
         raise SurefootError(f"Set {SECRET} first. `surefoot secret` makes a good one.")
-    from . import actions, approvals, earned, identity, limits, memory, switch
+    from . import actions, approvals, earned, identity, journal, limits, memory, switch
 
     kinds = {
         "keys": ("keys.db", identity.TABLES),
@@ -201,24 +209,23 @@ def reseal(files: Iterable[str | Path] = ()) -> dict[str, int]:
         "stops": ("stop.db", switch.TABLES),
         "cases": ("approvals.db", approvals.TABLES),
         "actions": ("actions.db", actions.TABLES),
+        "kept": ("journal.db", journal.TABLES),
     }
     folder, counts = Path(settings().path), dict[str, int]()
     places = [(folder / name, table) for table, (name, _) in kinds.items()]
     for given in map(Path, files):
         if not given.is_file():
             raise SurefootError(f"{given} does not exist.")
-        with closing(open_database(given, "")) as db:
-            have = {r[0] for r in db.execute("select name from sqlite_master where type = 'table'")}
-        places += [(given, table) for table in kinds if table in have]
+        places += [(given, table) for table, files in tables_of([given]).items() if table in kinds and given in files]
     for file, table in places:
         tables = kinds[table][1]
         if table in PARTS:
-            if file.exists() or known(file):
+            if exists(file) or known(file):
                 counts[table] = counts.get(table, 0) + reseal_parts(file, table, tables)
-        elif file.exists():
+        elif exists(file):
             counts[table] = counts.get(table, 0) + _reseal_rows(file, table, tables)
     with _open() as db, db:
-        db.execute("begin immediate")
+        begin(db, ("log",))
         before = ""
         lines = db.execute("select * from log order by n").fetchall()
         db.execute("delete from log")
