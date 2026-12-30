@@ -13,12 +13,14 @@ from .auto import Auto
 from .engine import Answer, Ask, Event, Result, Run, run_agent
 from .errors import SurefootError
 from .files import attach
+from .guards import Guard
 from .limits import Limits
 from .loop import check_outside, submit
 from .mask import Mask
 from .memory import Memory
 from .models import Message, Model, bill, find
 from .models.base import Usage
+from .origins import ORDER, Outside
 from .outside import Source
 from .schema import schema_of
 from .settings import settings
@@ -73,6 +75,12 @@ class Agent(Runnable):
             also compares every statement with them. ``result.sources`` has what the numbers stand for.
         mask: Hide e-mail addresses, card and identity numbers, phone numbers and keys from the model provider.
             Your tools and users get the real ones. ``True``, or ``Mask(...)`` with settings.
+        guards: Checks of questions and answers: ``Rules(...)``, ``Links(...)``, ``Leaks()``, ``Guard(function)``, or
+            just a function that gets the answer. Then text is only shown after it was checked.
+        outside: What happens after a tool has read data that others can write, such as web pages, e-mails or MCP
+            servers.
+            ``"ask"`` asks before every tool that changes something, also with ``approve="auto"``, ``"block"`` does not
+            allow them any more, and ``"trust"`` changes nothing.
         limits: ``Limits(cost_per_day=1, runs_per_minute=5)`` for each user, and for all together.
         approve: ``"ask"`` asks in the terminal before a tool changes something, ``"auto"`` never asks, and a
             function decides itself. It returns True, False, ``"always"``, a text with the reason for no, or a dict
@@ -91,6 +99,8 @@ class Agent(Runnable):
         require_sources: bool | str | Model = False,
         mask: bool | Mask = False,
         limits: Limits | None = None,
+        guards: Iterable[Guard | Callable[..., Any]] = (),
+        outside: Outside = "trust",
         name: str = "",
         description: str = "",
         approve: Approve = "ask",
@@ -126,6 +136,10 @@ class Agent(Runnable):
         self.mask, self.limits = Mask() if mask is True else mask or None, limits
         if limits is not None and not isinstance(limits, Limits):
             raise SurefootError("limits must be Limits(...), for example Limits(cost_per_day=1).")
+        self.guards = [g if isinstance(g, Guard) else Guard(g) for g in guards]
+        if outside not in ORDER:
+            raise SurefootError('outside must be "trust", "ask" or "block".')
+        self.outside: Outside = outside
         if require_sources and output is not str:
             raise SurefootError("require_sources works with text answers, not with output=.")
         self.max_steps = max_steps or s.max_steps
@@ -160,6 +174,7 @@ class Agent(Runnable):
     def _start(self, given: Any, emit: Emit | None, **extra: Any) -> tuple[Run, Awaitable[Result]]:
         history: list[Message] | None = extra.pop("history", None)
         user, files = extra.pop("user", None), extra.pop("files", None)
+        from_outside = extra.pop("outside", False)
         if extra:
             raise TypeError(f"unknown argument {next(iter(extra))!r}")
         if not isinstance(given, str):
@@ -170,6 +185,12 @@ class Agent(Runnable):
             self.require_sources.check()
         run = Run("agent", self.name, self.models[0].name, given, emit, user)
         message = attach(given, files)
+        if from_outside:
+            message["origin"] = "the request"
+        run.max_cost = self.max_cost
+        run.outside = max(run.outside, self.outside, key=ORDER.index)
+        for g in self.guards:
+            g.ready()
         if self.mask:
             run.masking = self.mask.start(run.masking)
         if run.masking and message.get("files") and run.masking.files is False:
@@ -196,7 +217,8 @@ class Agent(Runnable):
             "instructions": self.instructions, "model": self.auto or self.models, "tools": [*self._own, *self.sources],
             "output": self.output, "memory": self.memory or False,
             "require_sources": self.require_sources, "mask": self.mask or False,
-            "limits": self.limits, "name": self.name, "description": self.description,
+            "limits": self.limits, "guards": self.guards, "outside": self.outside,
+            "name": self.name, "description": self.description,
             "approve": self.approve, "max_steps": self.max_steps,
             "max_cost": self.max_cost, "context_limit": self.context_limit, "options": self.options,
         }  # fmt: skip
@@ -212,7 +234,7 @@ class Agent(Runnable):
 
         # Its own tools still ask, so the hand-over itself does not have to.
         made = Tool(ask, name=self.name, description=self.description, effect="write", ask=False)
-        made.quiet = True  # its own actions are written down, not the hand-over
+        made.hands_over = made.quiet = True  # its own actions are written down, not the hand-over
         return made
 
 

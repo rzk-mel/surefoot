@@ -13,7 +13,8 @@ import threading
 import time
 import traceback
 from collections import deque
-from collections.abc import Awaitable, Callable, Iterable
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
@@ -23,10 +24,12 @@ from .context import Gauge, shrink, size
 from .errors import BadValue, LimitReached, ModelError, NeedsApproval, SurefootError
 from .files import PDF, File, Handed, handed, light, pack, smaller, unpack
 from .guard import Tampered
+from .guards import Blocked, Guard
 from .limits import Limits
 from .loop import check_outside, submit
 from .mask import RULE, Masking, Restorer
 from .models import Message, Model, Reply, Request, Usage, bill
+from .origins import Origins, Outside
 from .record import Recorder, new_id, recorder, run_row
 from .schema import convert, schema_of, to_text
 from .settings import settings
@@ -75,6 +78,7 @@ class Ask:
     user: Any = None  # who the agent works for
     preview: str = ""  # what would happen, from @tool(preview=...)
     requester: str = ""  # the name of the user, for Approval
+    outside: list[str] = field(default_factory=list)  # tools whose data from outside was read before
 
 
 Answer = bool | str | dict[str, Any]  # yes or no, "always", the reason for no, or yes with these arguments
@@ -93,6 +97,7 @@ class Result:
     saved: float | None = None  # what the provider's cache saved; negative if it did not pay off
     seconds: float = 0
     stopped: bool = False
+    blocked: str = ""  # why a guard has put its own words in the place of the answer
     log: list[str] = field(repr=False, default_factory=list)
     files: list[File] = field(default_factory=list)  # what tools made or returned
     sources: list[Source] = field(default_factory=list)  # what the numbers in the text stand for
@@ -140,6 +145,10 @@ class Run:
         self.known: dict[str, Tool] = {}  # tools with undo= that were used
         self.masking: Masking | None = parent.masking if parent else None  # agents inside hide the same data
         self.limits: Limits | None = None
+        self.max_cost: float | None = None
+        self.aside: dict[str, float] = {}  # money for steps that are going on
+        self.origins = Origins()  # what was read from outside
+        self.outside: Outside = parent.outside if parent else "trust"  # what that means for tools that change things
         self.sources: SourceList | None = None  # set if every answer has to name its sources
         self.started = time.time()
         self.ended: float | None = None
@@ -212,46 +221,86 @@ class Run:
                 await asyncio.to_thread(run.limits.spend, run.id, run.user, run.spent(), run.name, go_on)
             run = run.above
 
-    async def set_aside(self, want: float, least: float) -> tuple[float, str]:
+    async def set_aside(self, want: float, least: float, step: str) -> tuple[float, str]:
         """Money for the next step from all limits around it. Waits a little if other runs have set some aside."""
         until = time.monotonic() + WAIT_FOR_MONEY
-        around: list[Run] = []
-        run: Run | None = self
-        while run:
-            around += [run] if run.limits and run.limits.about_cost else []
-            run = run.above
         room, why = want, ""
-        for r in around:
-            assert r.limits is not None  # noqa: S101
+        for r in self.around():
+            if r.max_cost is not None:
+                left = r.max_cost - (r.spent() or 0) - sum(r.aside.values())
+                if left < room:
+                    room, why = left, f"The run has ${max(left, 0):.4f} left of max_cost=${r.max_cost:.4f}."
+            if r.limits is None or not r.limits.about_cost:
+                continue
             while True:
-                have, text, others = await asyncio.to_thread(r.limits.hold, self.id, r.user, r.name, want, least)
+                have, text, others = await asyncio.to_thread(r.limits.hold, step, r.user, r.name, want, least)
                 if have >= want or not others or time.monotonic() > until or self.halted:
                     break
                 await asyncio.sleep(0.1)
             if have < room:
                 room, why = have, text
+        if room < least:
+            await self.step_over(step)
+            raise LimitReached(f"The next step could cost more than what is left. {why}")
+        for r in self.around():
+            r.aside[step] = room
         return room, why
 
-    async def step_over(self) -> None:
-        """Count what the step has really cost, and give back what was set aside."""
-        await self.count(False)
+    def around(self) -> Iterable[Run]:
+        """This run and those that wait for it, the inner one first."""
         run: Run | None = self
         while run:
-            if run.limits and run.limits.about_cost:
-                await asyncio.to_thread(run.limits.free, self.id, run.user, run.name)
+            yield run
             run = run.above
+
+    async def step_over(self, step: str) -> None:
+        """Count what the step has really cost, and give back what was set aside."""
+        for r in self.around():
+            r.aside.pop(step, None)
+        await self.count(False)
+        for r in self.around():
+            if r.limits and r.limits.about_cost:
+                await asyncio.to_thread(r.limits.free, step, r.user, r.name)
+
+    async def reckon(self, model: Model, tokens: int, step: str) -> int:
+        """Set the highest cost of a question to a model aside. Returns how long the answer may be, 0 for any length."""
+        if not self.costs_limited:
+            return 0
+        # Writing to the cache can cost more than reading without it.
+        read = max(bill(model.name, Usage(tokens))[0] or 0, bill(model.name, Usage(tokens, cache_write=tokens))[0] or 0)
+        each = ((bill(model.name, Usage(tokens, 1_000_000))[0] or 0) - (bill(model.name, Usage(tokens))[0] or 0)) / 1e6
+        if not read and not each:  # free, or without a price, which was reported before
+            return 0
+        room, _ = await self.set_aside(read + LONGEST_ANSWER * each, read + SHORTEST_ANSWER * each, step)
+        return min(LONGEST_ANSWER, int((room - read) / each)) if each else LONGEST_ANSWER
+
+    @asynccontextmanager
+    async def paying(self, highest: float) -> AsyncIterator[None]:
+        """Set money aside for something with a known highest cost, and count afterwards what it was."""
+        if not highest or not self.costs_limited:
+            yield
+            return
+        step = new_id()
+        await self.set_aside(highest, highest, step)
+        try:
+            yield
+        finally:
+            await asyncio.shield(self.step_over(step))
 
     async def leave(self) -> None:
         """Count the last costs, also if the run was cancelled or has failed."""
         try:
-            await asyncio.shield(self.step_over())
+            await asyncio.shield(self.step_over(self.id))
         except (OSError, sqlite3.Error, Tampered) as error:
             self.note("error", "limits", {"error": f"the costs could not be counted: {error}"})
 
+    def origins_around(self) -> list[str]:
+        """The names of everything outside that this run or those around it have read."""
+        return list(dict.fromkeys(name for r in self.around() for name in r.origins.texts))
+
     @property
     def costs_limited(self) -> bool:
-        own = self.limits is not None and self.limits.about_cost
-        return own or (self.above is not None and self.above.costs_limited)
+        return any(r.max_cost is not None or (r.limits is not None and r.limits.about_cost) for r in self.around())
 
     # -- recording ---------------------------------------------------------
 
@@ -294,6 +343,7 @@ class Run:
             self.above.inside.remove(self)
             self.above.files += self.files
             self.above.known |= self.known
+            self.above.origins.join(self.origins)
         if self.recorder:
             self.recorder.queue.put(run_row(self))
 
@@ -401,6 +451,9 @@ class _Loop:
     def __init__(self, agent: Agent, run: Run) -> None:
         self.agent, self.run, self.gauge = agent, run, Gauge()
         self.instructions = agent.instructions() if callable(agent.instructions) else agent.instructions
+        self.own_instructions = self.instructions
+        self.answer_guards = [g for g in agent.guards if g.looks_at("answer")]
+        self.hold_back = bool(self.answer_guards) or bool(agent.require_sources)  # nobody reads it before the check
         self.wrap, self.schema = False, None
         if agent.output is not str:
             schema = schema_of(agent.output)
@@ -424,6 +477,7 @@ class _Loop:
         messages = run.messages = [*history, given]
         if mask:
             messages = run.messages = [await mask.ready(m) for m in messages]
+        run.origins.start([*history, given])
         run.keep(unpack(f) for f in given.get("files", ()))
         own = len(self.instructions)
         if agent.memory:
@@ -440,16 +494,25 @@ class _Loop:
         if mask:
             await mask.learn(self.instructions)
             self.instructions = mask.hide(self.instructions) + RULE
+        if run.outside != "trust":
+            self.instructions += run.origins.rule
         self.fixed += len(self.instructions) - own
+        if refused := await self._look_at_question(messages, given["text"]):
+            return refused
+        guards = self.answer_guards
         mistakes = 0
         for turn in range(agent.max_steps):
             if turn:
                 await run.count()
-            await self._hear(messages)
+            for said in await self._hear(messages):
+                if refused := await self._look_at_question(messages, said):
+                    return refused
             if run.halted:
                 return self._stopped(messages)
             if shorter := await shrink(messages, agent.context_limit, self.gauge, self.fixed, self._summarize):
                 messages, action = shorter
+                if run.origins.texts:  # a summary can repeat what was read outside
+                    messages[0] = messages[0] | {"origin": ", ".join(run.origins.texts)}
                 self.sent = min(self.sent, len(messages))
                 run.note("shrink", data={"action": action}, line=f"  {action}")
                 run.tell("shrink", action)
@@ -472,19 +535,35 @@ class _Loop:
                 continue
             if run.inbox:
                 continue
-            if self.schema is None and run.sources is None:
+            if self.schema is None and run.sources is None and not guards:
                 return Result(reply.text, reply.text, run.id, messages)
             try:
                 if run.sources is None:
-                    return Result(self._parse(reply), reply.text, run.id, messages)
+                    value = reply.text if self.schema is None else self._parse(reply)
+                    await self._look_at_answer(reply.text, given["text"])
+                    if guards:
+                        run.tell("text", reply.text)
+                    kept = [m for m in messages if not m.get("rejected")]
+                    return Result(value, reply.text, run.id, kept)
                 cited = run.sources.cited(reply.text)
                 if isinstance(agent.require_sources, Model):
                     await judge(agent.require_sources, reply.text, cited)
                     self._within_budget()
                 text = clean(reply.text)
+                await self._look_at_answer(text, given["text"])
                 run.note("sources", data={"cited": packed(cited)}, line=f"  {len(cited)} sources named")
                 run.tell("text", text)
-                return Result(text, text, run.id, messages, sources=cited)
+                kept = [m for m in messages if not m.get("rejected")]
+                return Result(text, text, run.id, kept, sources=cited)
+            except _Unfit as error:
+                mistakes += 1
+                run.note("guard", error.guard.name, {"reason": str(error), "action": "answer rejected"},
+                         line=f"  answer rejected by {error.guard.name}: {error}")  # fmt: skip
+                if mistakes > 2:
+                    return self._blocked(messages, error.guard, str(error), "answer")
+                messages[-1]["rejected"] = True
+                again = f"That answer is not allowed: {error}. Give another one, and do not mention this."
+                messages.append({"role": "user", "text": mask.hide(again) if mask else again, "rejected": True})
             except BadValue as error:
                 mistakes += 1
                 self.step_up("the answer had the wrong form")
@@ -499,6 +578,38 @@ class _Loop:
             "Look at the trace with `surefoot dev`, or raise max_steps."
         )
 
+    async def _look_at_question(self, messages: list[Message], text: str) -> Result | None:
+        for guard in self.agent.guards:
+            if guard.looks_at("question") and (why := await guard.look(text, **self._about(text))):
+                self.run.note("guard", guard.name, {"reason": why, "action": "question refused"},
+                              line=f"  question refused by {guard.name}: {why}")  # fmt: skip
+                return self._blocked(messages, guard, why, "question")
+        return None
+
+    async def _look_at_answer(self, text: str, question: str) -> None:
+        if not self.answer_guards:
+            return
+        real = self.run.masking.show(text) if self.run.masking else text
+        for guard in self.answer_guards:
+            if why := await guard.look(real, **self._about(question)):
+                raise _Unfit(guard, why)
+        self._within_budget()
+
+    def _about(self, question: str) -> dict[str, Any]:
+        given = self.agent.instructions
+        own = given if isinstance(given, str) else self.own_instructions
+        return {"user": self.run.user, "question": question, "instructions": own}
+
+    def _blocked(self, messages: list[Message], guard: Guard, why: str, what: str) -> Result:
+        if not guard.say:
+            raise Blocked(f"The {what} was not let through by {guard.name}: {why}.", why)
+        kept = [m for m in messages if not m.get("rejected")]
+        if kept[-1]["role"] == "assistant":
+            kept.pop()  # nobody has read it, so it is not part of the conversation
+        kept.append({"role": "assistant", "text": guard.say})
+        self.run.tell("text", guard.say)
+        return Result(guard.say if self.schema is None else None, guard.say, self.run.id, kept, blocked=why)
+
     def step_up(self, why: str) -> None:
         """Let the strong model go on, if there is one and it is not at work yet."""
         if self.at < self.easy:
@@ -507,16 +618,23 @@ class _Loop:
             self.run.note("switch", model, {"reason": why, "action": "stronger model"}, line=f"  {why} -> {model}")
             self.run.tell("switch", why, model)
 
-    async def _hear(self, messages: list[Message]) -> None:
+    async def _hear(self, messages: list[Message]) -> list[str]:
+        heard = []
         while self.run.inbox:
             text = self.run.inbox.popleft()
             message: Message = {"role": "user", "text": text}
             messages.append(await self.run.masking.ready(message) if self.run.masking else message)
             self.run.note("say", data={"text": text}, line=f"  user added: {text[:80]}")
             self.run.tell("say", text)
+            heard.append(text)
+        return heard
 
     def _stopped(self, messages: list[Message], text: str = "") -> Result:
         self.run.log.append("  stopped")
+        if self.hold_back:  # half an answer cannot be checked
+            text = ""
+            if messages and messages[-1]["role"] == "assistant" and not messages[-1].get("calls"):
+                messages = messages[:-1]
         return Result(text if self.schema is None else None, text, self.run.id, messages, stopped=True)
 
     def _parse(self, reply: Reply) -> Any:
@@ -550,7 +668,7 @@ class _Loop:
         last = models[-1]
         plain = request
         for model in models:
-            request = replace(plain, most=await self._set_aside(model, messages))
+            request = replace(plain, most=await self._reckon(model, messages))
             retries = RETRIES if model is last else RETRIES // 2
             for attempt in range(retries + 1):
                 started = time.perf_counter()
@@ -587,32 +705,17 @@ class _Loop:
                 self.at = self.agent.models.index(model)
                 self._account(model, messages, reply, time.perf_counter() - started, first)
                 if request.most:
-                    await run.step_over()
+                    await run.step_over(run.id)
                 if reply.cut and 0 < request.most < LONGEST_ANSWER:
                     raise LimitReached("The answer was cut off, because there was not enough money left for all of it.")
                 return reply, model.name, ""
         raise AssertionError("unreachable")
 
-    async def _set_aside(self, model: Model, messages: list[Message]) -> int:
-        """Reckon with the highest cost of the next step before it is made. Returns how long the answer may be."""
-        run, limit = self.run, self.agent.max_cost
-        if limit is None and not run.costs_limited:
+    async def _reckon(self, model: Model, messages: list[Message]) -> int:
+        if not self.run.costs_limited:
             return 0
         words = self.instructions + "".join(t.description + str(t.schema) for t in self.tools)
-        tokens = self.gauge.at_most(messages, words)
-        # Writing to the cache can cost more than reading without it.
-        read = max(bill(model.name, Usage(tokens))[0] or 0, bill(model.name, Usage(tokens, cache_write=tokens))[0] or 0)
-        each = ((bill(model.name, Usage(tokens, 1_000_000))[0] or 0) - (bill(model.name, Usage(tokens))[0] or 0)) / 1e6
-        if not read and not each:  # free, or without a price, which was reported before
-            return 0
-        want, least = read + LONGEST_ANSWER * each, read + SHORTEST_ANSWER * each
-        room, why = await run.set_aside(want, least)
-        if limit is not None and limit - (run.spent() or 0) < room:
-            room = limit - (run.spent() or 0)
-            why = f"The run has ${max(room, 0):.4f} left of max_cost=${limit:.4f}."
-        if room < least:
-            raise LimitReached(f"The next step could cost more than what is left. {why}")
-        return min(LONGEST_ANSWER, int((room - read) / each)) if each else LONGEST_ANSWER
+        return await self.run.reckon(model, self.gauge.at_most(messages, words), self.run.id)
 
     async def _pause(self, seconds: float) -> bool:
         """Wait before the next try. True if the user pressed stop."""
@@ -632,8 +735,7 @@ class _Loop:
         restorer = Restorer(self.run.masking) if self.run.masking else None
 
         def show(text: str) -> None:
-            # An answer that has to name its sources is only shown after it was checked.
-            if text and self.run.emit and self.run.sources is None:
+            if text and self.run.emit and not self.hold_back:
                 self.run.emit(Event("text", text, run=self.run.id))
 
         async for item in model.stream(request):
@@ -670,13 +772,9 @@ class _Loop:
         self.run.note("model", model.name, data, seconds, f"  {seconds:6.2f}s  {model.name} -> {what}")
 
     async def _summarize(self, text: str) -> str:
-        model = self.agent.models[0]
-        started = time.perf_counter()
-        async for item in model.stream(Request("", [{"role": "user", "text": text}])):
-            if isinstance(item, Reply):
-                self.run.account("summary", model, item, time.perf_counter() - started)
-                return item.text
-        raise ModelError(f"{model.name} gave no summary.")
+        from .rank import ask_model
+
+        return await ask_model(self.agent.models[0], Request("", [{"role": "user", "text": text}]), "summary")
 
     def _within_budget(self) -> None:
         limit = self.agent.max_cost
@@ -713,7 +811,7 @@ class _Loop:
         started = time.perf_counter()
         ok, value, text = False, None, ""
         got: Handed | None = None
-        changed = action = ""
+        changed = action = origin = ""
         named: list[Source] = []
         run.tell("tool_start", name=name, data=args)
         run.note("tool_start", name, {"id": call["id"], "args": args})
@@ -727,13 +825,21 @@ class _Loop:
                 raise BadValue(f"there is no tool {name!r}; available: {', '.join(self.agent.tools) or 'none'}")
             if "__broken__" in args:
                 raise BadValue("the arguments are not a JSON object")
-            if tool.ask and name not in self.always:
-                allowed = await self._permission(tool, args)
+            strict = self._after_outside(tool)
+            if strict == "block":
+                raise _Refused(
+                    f"This tool must not run after data from outside was read ({', '.join(run.origins_around())}). "
+                    "Tell the user what you wanted to do."
+                )
+            if (tool.ask and name not in self.always) or strict:
+                allowed = await self._permission(tool, args, strict == "ask")
                 started = time.perf_counter()  # waiting for a person is not the tool's time
                 if allowed != args:
                     changed = f"The user changed the arguments to {json.dumps(allowed, ensure_ascii=False)}.\n"
                     args = allowed
-            value = await tool.call(args)
+            origin = name if tool.outside else ""
+            async with run.paying(tool.max_cost):
+                value = await tool.call(args)
             got = handed(value)
             text, ok = changed + (got.text if got else to_text(value)), True
             if tool.effect != "read" and tool is not self.help and not tool.quiet:
@@ -754,12 +860,16 @@ class _Loop:
                     self.step_up("two tool calls were wrong")
             else:
                 run.note("error", name, {"error": text, "trace": traceback.format_exc()})
+        if origin:  # also an error message can be written by somebody outside
+            run.origins.add(origin, text)
         real = text
         if mask:
             await mask.learn(text)
             text = mask.hide(text)  # before it is cut, because half a number cannot be recognized
         if len(text) > RESULT_LIMIT:
             text = f"{text[:RESULT_LIMIT]}\n[cut: {len(text) - RESULT_LIMIT} more characters]"
+        if origin and run.outside != "trust":
+            text = run.origins.wrap(origin, text)
         seconds = time.perf_counter() - started
         line = f"  {seconds:6.2f}s  {name}({_short(args)}) -> {text[:60]!r}"
         files = got.files if got else []
@@ -778,6 +888,8 @@ class _Loop:
             message["files"] = shown
             if mask:
                 message = await mask.ready(message, strict=False)
+        if origin:
+            message["origin"] = origin
         if named:
             message["sources"] = packed(named)
         return message
@@ -791,14 +903,28 @@ class _Loop:
             run.note("error", tool.name, {"error": f"the action could not be written down: {error}"})
             return ""
 
-    async def _permission(self, tool: Tool, args: dict[str, Any]) -> dict[str, Any]:
+    def _after_outside(self, tool: Tool) -> str:
+        """What the rule about data from outside says for this tool: "ask", "block" or nothing."""
+        rule = self.run.outside
+        harmless = tool.effect == "read" or tool is self.help or tool.hands_over
+        return "" if rule == "trust" or harmless or not self.run.origins_around() else rule
+
+    async def _permission(self, tool: Tool, args: dict[str, Any], strict: bool = False) -> dict[str, Any]:
         """Ask whether the tool may run. Returns the arguments, which a person may have changed."""
         run, how = self.run, self.agent.approve
         if how == "auto":
-            return args
+            if not strict:
+                return args
+            how = "ask"  # nobody has agreed to do what a stranger has written
         tool.valid(args)  # nobody should have to look at a call that cannot work
         ask = Ask(tool.name, args, self.agent.name, run.id, tool.effect is not None, user=run.user)
-        ask.preview, run.show = await tool.show(args), tool.show
+
+        async def show(arguments: dict[str, Any]) -> str:
+            lines = [await tool.show(arguments), *(r.origins.about(arguments) for r in run.around())]
+            return "\n".join(line for line in lines if line)
+
+        ask.outside = run.origins_around()
+        ask.preview, run.show = await show(args), show
         answer: Any
         if callable(how):
             answer = how(ask)
@@ -816,6 +942,14 @@ class _Loop:
         if said or not answer:
             raise _Refused(f"The user did not allow this.{f' Reason: {said}' if said else ''}")
         return args
+
+
+class _Unfit(Exception):
+    """A guard did not like the answer."""
+
+    def __init__(self, guard: Guard, why: str) -> None:
+        super().__init__(why)
+        self.guard = guard
 
 
 class _Refused(Exception):
@@ -841,6 +975,11 @@ _terminal = asyncio.Lock()
 
 async def _ask_in_terminal(ask: Ask) -> Answer:
     if not (sys.stdin and sys.stdin.isatty()):
+        if ask.outside:
+            raise NeedsApproval(
+                f"{ask.tool} wants to change something after data from outside was read ({', '.join(ask.outside)}), "
+                'there is nobody to ask here. Pass a function or Approval(...) as approve=, or outside="block".'
+            )
         fix = f'If it only looks things up, write @tool(effect="read") above {ask.tool}. Otherwise pass approve='
         raise NeedsApproval(
             f"{ask.tool} may change something and needs a yes, but there is nobody to ask here. {fix}"

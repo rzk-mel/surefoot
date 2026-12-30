@@ -9,6 +9,7 @@ import re
 import secrets
 import time
 from collections.abc import Callable
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import urlsplit
@@ -19,7 +20,7 @@ from .errors import ModelError, SurefootError
 from .files import File, Handed, open_file, sniff, unpack
 from .rank import _ADDRESSES, Service, _call, _GoogleService
 from .tools import Tool
-from .units import used
+from .units import cost_of, used
 
 Shape = Literal["square", "landscape", "portrait"]
 _TIMEOUT = 300  # seconds for one picture
@@ -33,6 +34,10 @@ class ImageModel:
     def check(self) -> None:
         """Raise early if it cannot be used, for example without a key."""
 
+    def highest(self, prompt: str, size: str, source: File | None) -> float:
+        """What one picture can cost at most, as far as it is known."""
+        return 0
+
     async def make(self, prompt: str, shape: str, size: str, quality: str, source: File | None) -> bytes:
         raise NotImplementedError
 
@@ -44,6 +49,10 @@ class _Gemini(ImageModel):
 
     def check(self) -> None:
         self.service.check()
+
+    def highest(self, prompt: str, size: str, source: File | None) -> float:
+        unit = "image" if self.name.startswith("gemini-2.5") else f"{(size or '1K').lower()} image"
+        return cost_of(self.name, 1, unit)
 
     async def make(self, prompt: str, shape: str, size: str, quality: str, source: File | None) -> bytes:
         old = self.name.startswith("gemini-2.5")  # it knows only one size
@@ -74,6 +83,10 @@ class _OpenAI(ImageModel):
 
     def check(self) -> None:
         self.service.check()
+
+    def highest(self, prompt: str, size: str, source: File | None) -> float:
+        given = cost_of(self.name, 10_000, "input image token") if source else 0
+        return cost_of(self.name, 10_000, "image token") + cost_of(self.name, len(prompt), "text token") + given
 
     async def make(self, prompt: str, shape: str, size: str, quality: str, source: File | None) -> bytes:
         pixels = {"square": "1024x1024", "landscape": "1536x1024", "portrait": "1024x1536"}[shape]
@@ -108,6 +121,10 @@ class _Flux(ImageModel):
 
     def check(self) -> None:
         self.service.check()
+
+    def highest(self, prompt: str, size: str, source: File | None) -> float:
+        given = cost_of(self.name, 4, "reference megapixel") if source else 0
+        return cost_of(self.name, 5 if size.upper() == "2K" else 2, "megapixel") + given
 
     async def make(self, prompt: str, shape: str, size: str, quality: str, source: File | None) -> bytes:
         factor = {"": 1, "1K": 1, "2K": 2}.get(size.upper())
@@ -266,7 +283,8 @@ class _ImageTool(Tool):
             prompt = run.masking.hide(prompt)
         for turn, model in enumerate(self.models, 1):
             try:
-                return await model.make(prompt, shape, size, quality, source)
+                async with run.paying(model.highest(prompt, size, source)) if run else nullcontext():
+                    return await model.make(prompt, shape, size, quality, source)
             except ModelError as error:
                 if turn == len(self.models):
                     raise

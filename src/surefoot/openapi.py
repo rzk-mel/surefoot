@@ -30,6 +30,7 @@ def from_openapi(
     only: Iterable[str] | None = None,
     read: Iterable[str] = (),
     timeout: float = 30,
+    trusted: bool = False,
 ) -> Source:
     """The operations of a web API, for ``Agent(tools=[from_openapi(...)])``.
 
@@ -43,8 +44,11 @@ def from_openapi(
         read: Operations that only look things up. All others ask before they run. ``["GET"]``
             stands for all GET requests.
         timeout: Seconds for one request.
+        trusted: Nobody outside can write what it returns. See ``Agent(outside=...)``.
     """
-    return OpenAPI(spec, name, base_url, key, headers, only, read, timeout)
+    made = OpenAPI(spec, name, base_url, key, headers, only, read, timeout)
+    made.trusted = trusted
+    return made
 
 
 class OpenAPI(Source):

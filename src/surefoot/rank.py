@@ -11,15 +11,18 @@ import random
 import time
 from array import array
 from collections.abc import Callable, Sequence
+from contextlib import AbstractAsyncContextManager, nullcontext
 from dataclasses import replace
 from functools import lru_cache
 from typing import Any
 
 from . import engine
-from .errors import ModelError, SurefootError
+from .context import size
+from .errors import LimitReached, ModelError, SurefootError
 from .models import _OTHERS, Model, Reply, Request, find
 from .models.base import HttpModel
-from .units import used
+from .record import new_id
+from .units import cost_of, used
 
 Embed = Callable[[list[str]], Any]
 Score = Callable[[str, list[str]], Any]
@@ -100,6 +103,11 @@ class _Remote(Embedder):
         self.service.check()
 
     async def vectors(self, texts: list[str], question: bool) -> list[Any]:
+        highest = 0 if self.prefix == "ollama" else cost_of(self.service.model, _tokens(texts), "token")
+        async with _paying(highest):
+            return await self._vectors(texts, question)
+
+    async def _vectors(self, texts: list[str], question: bool) -> list[Any]:
         model, ask = self.service.model, self.service.ask
         if self.prefix == "gemini":
             made, count = await self._gemini(texts, question)
@@ -243,6 +251,12 @@ class _RemoteReranker(Reranker):
         self.service.check()
 
     async def __call__(self, question: str, texts: list[str]) -> list[tuple[int, float | None]]:
+        what = self.service.model
+        by_token = cost_of(what, _tokens(texts) + len(texts) * _tokens([question]), "token")
+        async with _paying(max(by_token, cost_of(what, 1 + len(texts) // 100, "search"))):
+            return await self._ask(question, texts)
+
+    async def _ask(self, question: str, texts: list[str]) -> list[tuple[int, float | None]]:
         got = await self.service.ask("/rerank", {"model": self.service.model, "query": question, "documents": texts})
         meta = got.get("meta") or {}
         if searches := (meta.get("billed_units") or got.get("usage") or {}).get("search_units"):
@@ -251,6 +265,16 @@ class _RemoteReranker(Reranker):
             tokens = (got.get("usage") or got).get("total_tokens")
             used(self.service.model, 1 if tokens is None else tokens, "search" if tokens is None else "token")
         return _best_first({r["index"]: r["relevance_score"] for r in got.get("results") or got["data"]})
+
+
+def _tokens(texts: list[str]) -> int:
+    """Rather too many than too few."""
+    return int(sum(len(t.encode("utf-8", "replace")) for t in texts) / 2.5) + 10 * len(texts)
+
+
+def _paying(highest: float) -> AbstractAsyncContextManager[None]:
+    run = engine.current.get()
+    return run.paying(highest) if run else nullcontext()
 
 
 def _best_first(scores: dict[int, float]) -> list[tuple[int, float | None]]:
@@ -327,20 +351,31 @@ async def ask_model(model: Model, request: Request, kind: str) -> str:
         await mask.learn(request.instructions)
         asked = [await mask.ready(m) for m in request.messages]
         request = replace(request, instructions=mask.hide(request.instructions), messages=asked)
-    for attempt in range(3):
-        started = time.perf_counter()
-        try:
-            async for item in model.stream(request):
-                if isinstance(item, Reply):
-                    if run := engine.current.get():
-                        run.account(kind, model, item, time.perf_counter() - started)
-                    return mask.show(item.text) if mask else item.text
-            raise ModelError(f"{model.name} gave no complete answer.")
-        except ModelError as error:
-            if not error.retry or attempt == 2 or error.wait > _PATIENCE:
-                raise
-            await asyncio.sleep(error.wait + engine.BACKOFF * 2**attempt)
-    raise AssertionError("unreachable")
+    step, text = new_id(), request.instructions + "".join(m["text"] for m in request.messages)
+    files = sum(size([{"text": "", "files": m.get("files")}]) for m in request.messages) // 3
+    if run:
+        tokens = int(len(text.encode("utf-8", "replace")) / 2.5) + files + 200
+        request = replace(request, most=await run.reckon(model, tokens, step))
+    try:
+        for attempt in range(3):
+            started = time.perf_counter()
+            try:
+                async for item in model.stream(request):
+                    if isinstance(item, Reply):
+                        if run:
+                            run.account(kind, model, item, time.perf_counter() - started)
+                        if item.cut and 0 < request.most < engine.LONGEST_ANSWER:
+                            raise LimitReached("There was not enough money left for all of a helper's answer.")
+                        return mask.show(item.text) if mask else item.text
+                raise ModelError(f"{model.name} gave no complete answer.")
+            except ModelError as error:
+                if not error.retry or attempt == 2 or error.wait > _PATIENCE:
+                    raise
+                await asyncio.sleep(error.wait + engine.BACKOFF * 2**attempt)
+        raise AssertionError("unreachable")
+    finally:
+        if run and request.most:
+            await asyncio.shield(run.step_over(step))
 
 
 def find_reranker(model: str | Model | Score) -> Reranker:

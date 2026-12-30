@@ -14,7 +14,12 @@ from .schema import to_text
 
 
 def from_langchain(
-    *tools: Any, name: str = "", read: Iterable[str] = (), only: Iterable[str] | None = None, timeout: float = 60
+    *tools: Any,
+    name: str = "",
+    read: Iterable[str] = (),
+    only: Iterable[str] | None = None,
+    timeout: float = 60,
+    trusted: bool = False,
 ) -> Source:
     """LangChain tools, for ``Agent(tools=[from_langchain(search, calculator)])``.
 
@@ -24,12 +29,15 @@ def from_langchain(
         read: Tools that only look things up. All others ask before they run.
         only: Use just these tools.
         timeout: Seconds for one call.
+        trusted: Nobody outside can write what they return. See ``Agent(outside=...)``.
     """
     flat = [t for given in tools for t in (given if isinstance(given, list | tuple) else [given])]
     for one in flat:
         if not hasattr(one, "ainvoke") or not hasattr(one, "tool_call_schema"):
             raise SurefootError(f"{one!r} is not a LangChain tool.")
-    return LangChain(flat, name, only, read, timeout)
+    made = LangChain(flat, name, only, read, timeout)
+    made.trusted = trusted
+    return made
 
 
 class LangChain(Source):

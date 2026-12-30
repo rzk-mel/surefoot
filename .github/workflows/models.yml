@@ -2,7 +2,7 @@ name: Models
 # Checks against real models and real recorded answers. Needs no keys and costs nothing.
 on:
   pull_request:
-    paths: ["src/surefoot/models/**", "src/surefoot/engine.py", "src/surefoot/rank.py", "src/surefoot/knowledge.py", "src/surefoot/files.py", "src/surefoot/images.py", "src/surefoot/memory.py", "src/surefoot/auto.py", "src/surefoot/sources.py", "src/surefoot/mask.py", "src/surefoot/reading.py", "src/surefoot/limits.py", "scripts/**", ".github/workflows/models.yml"]
+    paths: ["src/surefoot/models/**", "src/surefoot/engine.py", "src/surefoot/rank.py", "src/surefoot/knowledge.py", "src/surefoot/files.py", "src/surefoot/images.py", "src/surefoot/memory.py", "src/surefoot/auto.py", "src/surefoot/sources.py", "src/surefoot/mask.py", "src/surefoot/reading.py", "src/surefoot/limits.py", "src/surefoot/guards.py", "src/surefoot/origins.py", "scripts/**", ".github/workflows/models.yml"]
   schedule:
     - cron: "41 5 * * 2"
   workflow_dispatch:

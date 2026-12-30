@@ -67,6 +67,9 @@ surefoot dev
 | Answers that name their sources, checked | `Agent(tools=[docs], require_sources=True)` and `result.sources` |
 | To hide private data from the model provider | `Agent(mask=True)` |
 | Limits for each user | `Agent(limits=Limits(cost_per_day=1, runs_per_minute=5))` |
+| Checks of questions and answers | `Agent(guards=[Links(["example.com"]), Leaks(), my_function])` |
+| To be careful after reading web pages or e-mails | `Agent(outside="ask")` |
+| To let the model write and run code | `Agent(tools=[Sandbox()])`, in a closed container |
 | To stop everything at once | `surefoot stop` |
 | Several agents that work together | `Agent(tools=[other_agent])` |
 | Tests without a model | `surefoot.testing.Scripted` |
@@ -224,15 +227,15 @@ none of these.
   with reads from and writes to the provider's cache. Your bill counts. A model without a known price shows "unknown",
   never zero. Set a price yourself under `[prices."model-name"]` in `surefoot.toml`.
 - The same goes for images, video, sound and searches: `surefoot prices` shows what is known, checked on the same day.
-- Tools run in your process with your rights. There is no sandbox yet.
+- Your own tools run in your process with your rights. Only code that the model writes for `Sandbox` is locked away.
 - `Mask(find=...)` finds names of people that are on no list, but not all of them. Names in `Mask(names=...)` are found, unless they are misspelled.
-- `CompanyLogin` is checked with real logins of GitHub and the real keys of Google and Microsoft. To try your own account:
-  `scripts/company_login.py`.
+- `CompanyLogin` is checked with a real login at Google and at GitHub, and with the real keys of Microsoft. To try your own
+  account: `scripts/company_login.py`.
 - No sound yet. Making pictures was tested with recorded answers of Gemini and OpenAI, and with an imitation of FLUX.
 - MCP: tools only, no resources or prompts.
 - Local models often have a small context. Set `context_limit` to match yours.
 
-Planned next: checks of answers, a sandbox, a server, evaluation, and generated documentation.
+Planned next: a server, evaluation, and generated documentation.
 
 ## Contributing
 

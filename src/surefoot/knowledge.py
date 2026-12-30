@@ -142,6 +142,7 @@ class Knowledge:
         size: The longest passage in characters.
         readers: Functions for other kinds of files, by ending: ``{".epub": read_epub}``. They get a path and
             return text.
+        outside: True if others can write the documents. See ``Agent(outside=...)``.
     """
 
     def __init__(
@@ -158,7 +159,9 @@ class Knowledge:
         description: str = "",
         size: int = 1200,
         readers: dict[str, Reader] | None = None,
+        outside: bool = False,
     ) -> None:
+        self.outside = outside
         if not paths:
             raise SurefootError('Knowledge needs a file or a folder, for example Knowledge("docs/").')
         functions = [p for p in paths if callable(p)]
@@ -441,7 +444,8 @@ class _KnowledgeTool(Tool):
             run = engine.current.get()
             return await knowledge.asearch(question, user=run.user if run else None)
 
-        super().__init__(search, name=knowledge.name, description=knowledge.description, effect="read")
+        super().__init__(search, name=knowledge.name, description=knowledge.description, effect="read",
+                         outside=knowledge.outside)  # fmt: skip
         self.schema["properties"]["question"]["description"] = "What you want to know, with the words that matter."
 
     def check(self, user: Any) -> None:

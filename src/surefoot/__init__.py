@@ -20,6 +20,11 @@ if TYPE_CHECKING:
     from .files import File as File
     from .flow import END as END
     from .flow import Flow as Flow
+    from .guards import Blocked as Blocked
+    from .guards import Guard as Guard
+    from .guards import Leaks as Leaks
+    from .guards import Links as Links
+    from .guards import Rules as Rules
     from .identity import CompanyLogin as CompanyLogin
     from .identity import Keys as Keys
     from .images import image_tool as image_tool
@@ -32,6 +37,7 @@ if TYPE_CHECKING:
     from .memory import Memory as Memory
     from .models import OpenAICompatible as OpenAICompatible
     from .openapi import from_openapi as from_openapi
+    from .sandbox import Sandbox as Sandbox
     from .sources import NoSources as NoSources
     from .tools import tool as tool
     from .units import used as used
@@ -53,6 +59,12 @@ _HOME = {
     "Flow": "flow",
     "Keys": "identity",
     "Knowledge": "knowledge",
+    "Blocked": "guards",
+    "Guard": "guards",
+    "Leaks": "guards",
+    "Links": "guards",
+    "Rules": "guards",
+    "Sandbox": "sandbox",
     "Limits": "limits",
     "MCP": "mcp",
     "Mask": "mask",

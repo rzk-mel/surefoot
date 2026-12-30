@@ -40,6 +40,23 @@ jobs:
       - run: python -m pip install -U "pip>=25.1"
       - run: python -m pip install -e . --group dev
       - run: pytest --cov
+  sandbox:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.15"
+      - run: python -m pip install -U "pip>=25.1"
+      - run: python -m pip install -e . --group dev
+      - run: docker pull python:3.13-slim
+      - run: pytest tests/test_sandbox.py -v
+        env:
+          SUREFOOT_REAL_SANDBOX: docker
+      - run: pytest tests/test_sandbox.py -v
+        env:
+          SUREFOOT_REAL_SANDBOX: podman
   package:
     runs-on: ubuntu-latest
     timeout-minutes: 10

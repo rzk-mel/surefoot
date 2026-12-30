@@ -36,6 +36,9 @@ class Tool:
     undo: Callable[..., Any] | None = None
     undo_within: float | None = None
     quiet = False  # True for changes that nobody has to hear about, such as notes in the memory
+    max_cost = 0.0  # dollars that one call can cost at most
+    outside = False  # True if others can write what it returns, such as web pages or e-mails
+    hands_over = False  # True for agents, whose own tools are checked by themselves
     source = ""  # where it comes from, if it is not a function in this program
 
     def __init__(
@@ -50,6 +53,8 @@ class Tool:
         preview: Callable[..., Any] | None = None,
         undo: Callable[..., Any] | None = None,
         undo_within: float | str | None = None,
+        max_cost: float = 0,
+        outside: bool = False,
     ) -> None:
         if effect not in (None, "read", "write"):
             raise SurefootError(f"effect must be 'read' or 'write', not {effect!r}.")
@@ -59,6 +64,9 @@ class Tool:
         self.description = description or (inspect.getdoc(function) or "").split("\nArgs:")[0].strip()
         self.effect, self.timeout, self.preview, self.undo = effect, timeout, preview, undo
         self.undo_within = None if undo_within is None else seconds_of(undo_within, "undo_within")
+        if isinstance(max_cost, bool) or not 0 <= max_cost < 10**6:
+            raise SurefootError(f"max_cost must be in dollars, not {max_cost!r}.")
+        self.max_cost, self.outside = max_cost, outside
         if undo and effect == "read":
             raise SurefootError(f"{self.name} only reads, so there is nothing to undo.")
         self.ask = effect != "read" if ask is None else ask
@@ -114,6 +122,8 @@ def tool(
     preview: Callable[..., Any] | None = ...,
     undo: Callable[..., Any] | None = ...,
     undo_within: float | str | None = ...,
+    max_cost: float = ...,
+    outside: bool = ...,
 ) -> Callable[[Callable[..., Any]], Tool]: ...
 def tool(function: Callable[..., Any] | None = None, /, **options: Any) -> Any:
     """Make a function available to agents.
@@ -124,6 +134,9 @@ def tool(function: Callable[..., Any] | None = None, /, **options: Any) -> Any:
     parameters that says what would happen, for the person who decides.
     ``undo`` is a function that takes it back. It gets the arguments that it
     names, and ``result``. ``undo_within="1h"`` says how long that works.
+    ``max_cost`` is what one call can cost at most, in dollars, for limits.
+    ``outside=True`` says that others can write what it returns, such as
+    web pages and e-mails. See ``Agent(outside=...)``.
     """
     if function is not None:
         return Tool(function)
