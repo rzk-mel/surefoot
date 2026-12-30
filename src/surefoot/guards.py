@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import inspect
 import json
 import re
@@ -85,22 +86,52 @@ class Guard:
 class Rules(Guard):
     """Rules in your own words, checked by a model: ``Rules("Never give medical advice.", model="...")``.
 
-    A second model judges better than the one that has written the answer, but no model is always right.
+    A second model judges better than the one that has written the answer, but no model is always right. Examples help
+    most, above all with small models.
+
+    Args:
+        rules: What a text must do, or must not do.
+        model: Who judges. A list asks all of them, and more than half have to say that a rule is broken.
+        fine: Texts that break no rule, best those that look as if they did.
+        wrong: Texts that break one.
     """
 
-    def __init__(self, rules: str, *, model: str | Model, on: On = "answer", say: str = "") -> None:
+    def __init__(
+        self,
+        rules: str,
+        *,
+        model: str | Model | list[str | Model],
+        fine: Iterable[str] = (),
+        wrong: Iterable[str] = (),
+        on: On = "answer",
+        say: str = "",
+    ) -> None:
         super().__init__(self._judge, on=on, say=say)
-        self.rules, self.model, self.name = rules, find(model), "Rules"
+        if isinstance(fine, str) or isinstance(wrong, str):
+            raise SurefootError("fine= and wrong= take lists of texts.")
+        self.rules, self.name = rules, "Rules"
+        self.models = [find(m) for m in (model if isinstance(model, list) else [model])]
+        if not self.models:
+            raise SurefootError("Rules needs a model.")
+        self.examples = [(t, False) for t in fine] + [(t, True) for t in wrong]
 
     def ready(self) -> None:
-        self.model.check()
+        for m in self.models:
+            m.check()
 
     async def _judge(self, text: str, question: str = "") -> str:
+        said = await asyncio.gather(*(self._ask(m, text, question) for m in self.models))
+        broken = [why for why in said if why]
+        return broken[0] if len(broken) * 2 > len(said) else ""
+
+    async def _ask(self, model: Model, text: str, question: str) -> str:
         from .rank import ask_model
 
+        shown = "".join(f'<example breaks_a_rule="{str(b).lower()}">\n{t}\n</example>\n' for t, b in self.examples)
+        shown = f"<examples>\n{shown}</examples>\n\n" if shown else ""
         before = f"<question>\n{question}\n</question>\n\n" if question and question != text else ""
-        asked = f"<rules>\n{self.rules}\n</rules>\n\n{before}<text>\n{text}\n</text>"
-        said = await ask_model(self.model, Request(_JUDGE, [{"role": "user", "text": asked}], [], _SCHEMA), "guard")
+        asked = f"<rules>\n{self.rules}\n</rules>\n\n{shown}{before}<text>\n{text}\n</text>"
+        said = await ask_model(model, Request(_JUDGE, [{"role": "user", "text": asked}], [], _SCHEMA), "guard")
         said = said.strip()
         if said.startswith("```"):
             said = said.partition("\n")[2].rpartition("```")[0]
@@ -110,7 +141,7 @@ class Rules(Guard):
             if not isinstance(broken, bool):
                 raise TypeError
         except (ValueError, KeyError, TypeError):
-            raise SurefootError(f"{self.model.name} gave no verdict about the rules: {said[:80]!r}") from None
+            raise SurefootError(f"{model.name} gave no verdict about the rules: {said[:80]!r}") from None
         return f"{why} This breaks a rule: {self.rules[:300]}" if broken else ""
 
 

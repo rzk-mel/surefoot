@@ -118,13 +118,13 @@ def _agents(app: Runnable) -> list[Agent]:
 
 
 def _approvals(app: Runnable) -> list[Approval]:
-    return [a.approve for a in _agents(app) if isinstance(a.approve, Approval)]
+    return [a.approval for a in _agents(app) if a.approval]
 
 
 def _rules(agent: Agent) -> bool:
     """Whether it has to know the user: for its memory, approvals, limits, or for documents not everybody may see."""
     return (
-        isinstance(agent.approve, Approval)
+        agent.approval is not None
         or bool(agent.limits and agent.limits.about_users)
         or bool(agent.memory and not agent.memory.shared)
         or any(t.knowledge.access for t in agent.tools.values() if hasattr(t, "knowledge"))

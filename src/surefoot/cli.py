@@ -125,6 +125,17 @@ def main(argv: Sequence[str] | None = None) -> int:
     usage.add_argument("file", nargs="?", default="app.py")
     for p in (run, find, memory, usage):
         p.add_argument("--user", help="who asks, for a memory and for documents with rules about access")
+    trust = sub.add_parser("trust", help="what tools have earned with Earned(...), and how to take it back")
+    trust.add_argument("--reset", action="store_true", help="count again from the beginning")
+    trust.add_argument("--agent", default="", help="only this agent")
+    trust.add_argument("--tool", default="", help="only this tool")
+    out = sub.add_parser("export", help="write everything that is stored about a user, as JSON")
+    gone = sub.add_parser("forget", help="delete everything that is stored about a user")
+    for p in (out, gone):
+        p.add_argument("user")
+        p.add_argument("--also", nargs="*", default=[], metavar="FILE", help="databases with a path= of their own")
+    gone.add_argument("--yes", action="store_true", help="do not ask again")
+    gone.add_argument("--by", default="", help="who does it, for the log")
     runs = sub.add_parser("runs", help="list recorded runs")
     runs.add_argument("--limit", type=int, default=20)
     show = sub.add_parser("show", help="show one recorded run")
@@ -241,9 +252,7 @@ def _search(args: argparse.Namespace) -> None:
 def _approvals(args: argparse.Namespace) -> None:
     import json
 
-    from .approvals import Approval
-
-    found = [a for a in dict.fromkeys(a.approve for a in _agents(args.file)) if isinstance(a, Approval)]
+    found = [a for a in dict.fromkeys(a.approval for a in _agents(args.file)) if a]
     if not found:
         raise SurefootError(f"The agents in {args.file} do not use Approval.")
     if not (args.yes or args.no):
@@ -389,6 +398,42 @@ def _memory(args: argparse.Namespace) -> None:
         else:
             notes = m.notes(args.user)
             print("\n".join([f"{title}{len(notes)} notes", *map(str, notes)]))
+
+
+def _trust(args: argparse.Namespace) -> None:
+    from .earned import lose, standings
+
+    if args.reset:
+        print(f"{lose(args.agent, args.tool, 'reset by hand')} tools have to begin again.")
+        return
+    found = [s for s in standings() if args.agent in ("", s.agent) and args.tool in ("", s.tool)]
+    for s in found:
+        print(f"{s.agent}  {s.tool}  {s.yes} times yes in a row, last {datetime.fromtimestamp(s.asked):%Y-%m-%d %H:%M}")
+    if not found:
+        print("Nothing yet.")
+
+
+def _export(args: argparse.Namespace) -> None:
+    import json
+
+    from .persons import export
+
+    print(json.dumps(export(args.user, args.also), ensure_ascii=False, indent=2, default=str))
+
+
+def _forget(args: argparse.Namespace) -> None:
+    from .persons import export, forget
+
+    found = {k: len(v) for k, v in export(args.user, args.also).items() if k != "user" and v}
+    if not found:
+        print(f"Nothing is stored about {args.user}.")
+        return
+    print(f"Stored about {args.user}: {', '.join(f'{n} {what}' for what, n in found.items())}.")
+    if not args.yes and input("This cannot be undone. Write the name again to delete it: ").strip() != args.user:
+        print("Nothing was deleted.")
+        return
+    gone = forget(args.user, args.also, by=args.by)
+    print(f"Deleted: {', '.join(f'{n} {what}' for what, n in gone.items())}. The log keeps its lines without the name.")
 
 
 def _runs(args: argparse.Namespace) -> None:

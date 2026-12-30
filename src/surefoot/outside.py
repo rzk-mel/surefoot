@@ -7,6 +7,7 @@ surefoot cannot see what they do, so each one asks first until you name it in
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 import os
 import re
@@ -21,6 +22,7 @@ from .loop import check_outside, submit
 from .settings import project
 from .tools import Tool
 
+_WHO = "{} acts for each user, so it must know the user: agent.run(text, user=...)."
 LOCK_FILE = "surefoot.lock"
 _MOST = 128  # providers accept no more tools in one request
 
@@ -40,14 +42,19 @@ class OutsideTool(Tool):
     """A tool whose function lives elsewhere. Its source checks the arguments."""
 
     def __init__(self, offer: Offer, name: str, reads: bool, timeout: float | None, source: str,
-                 trusted: bool = False) -> None:  # fmt: skip
+                 trusted: bool = False, source_of: Source | None = None) -> None:  # fmt: skip
         self.offer, self.name, self.source = offer, name, source
         self.__name__, self.__doc__ = name, offer.description
         self.description, self.schema = offer.description, offer.schema
         self.effect = "read" if reads else None
         self.ask, self.timeout = not reads, timeout
-        self.outside = not trusted
+        self.outside = self.sends = not trusted
+        self.source_of = source_of
         self.function, self.fields, self.is_async = self.__call__, {}, True
+
+    def check(self, user: Any) -> None:
+        if self.source_of is not None and self.source_of.as_user and user is None:
+            raise SurefootError(_WHO.format(self.source))
 
     def valid(self, arguments: dict[str, Any]) -> None:
         """The source checks them itself."""
@@ -68,6 +75,7 @@ class OutsideTool(Tool):
 class Source:
     """Something that offers tools. They are fetched when an agent first runs."""
 
+    as_user: Callable[[Any], Any] | None = None  # gives the token of the user that the agent works for
     trusted = False  # True if nobody outside can write what its tools return
 
     def __init__(
@@ -107,10 +115,30 @@ class Source:
             )
         return offers
 
+    def user(self) -> Any:
+        """Who the current run works for, if this source needs to know it."""
+        if self.as_user is None:
+            return None
+        from .wallet import current_user
+
+        if (user := current_user()) is None:
+            raise SurefootError(_WHO.format(self.label))
+        return user
+
+    async def token_of(self, user: Any) -> str:
+        assert self.as_user is not None  # noqa: S101
+        if inspect.iscoroutinefunction(self.as_user):
+            token = await self.as_user(user)
+        else:
+            token = await asyncio.to_thread(self.as_user, user)
+        if not token or not isinstance(token, str):
+            raise SurefootError(f"There is no token of {user} for {self.label}.")
+        return token
+
     def _tool(self, offer: Offer) -> Tool:
         reads = offer.name in self.read or bool(set(offer.tags) & set(self.read))
         return OutsideTool(offer, plain_name(f"{self.name}_{offer.name}" if self.name else offer.name), reads,
-                           self.timeout, self.label, self.trusted)  # fmt: skip
+                           self.timeout, self.label, self.trusted, self)  # fmt: skip
 
     def __repr__(self) -> str:
         return f"{type(self).__name__}({self.label})"

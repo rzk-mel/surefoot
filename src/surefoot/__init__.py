@@ -12,6 +12,7 @@ if TYPE_CHECKING:
     from .agent import Chat as Chat
     from .approvals import Approval as Approval
     from .auto import Auto as Auto
+    from .earned import Earned as Earned
     from .engine import Ask as Ask
     from .engine import Event as Event
     from .engine import Result as Result
@@ -37,10 +38,14 @@ if TYPE_CHECKING:
     from .memory import Memory as Memory
     from .models import OpenAICompatible as OpenAICompatible
     from .openapi import from_openapi as from_openapi
+    from .persons import export as export
+    from .persons import forget as forget
     from .sandbox import Sandbox as Sandbox
     from .sources import NoSources as NoSources
     from .tools import tool as tool
     from .units import used as used
+    from .wallet import Wallet as Wallet
+    from .wallet import current_user as current_user
 
 # Loaded on first use, so that `import surefoot` stays fast.
 _HOME = {
@@ -60,6 +65,11 @@ _HOME = {
     "Keys": "identity",
     "Knowledge": "knowledge",
     "Blocked": "guards",
+    "Earned": "earned",
+    "Wallet": "wallet",
+    "current_user": "wallet",
+    "export": "persons",
+    "forget": "persons",
     "Guard": "guards",
     "Leaks": "guards",
     "Links": "guards",

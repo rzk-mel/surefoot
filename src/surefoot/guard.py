@@ -7,6 +7,7 @@ of the whole first folder does not fit any more.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import hmac
 import json
@@ -41,6 +42,10 @@ PARTS = {
     "used": (
         "select id, space, user, at, seen, runs, cost, held, until from used where space = ? and user = ? order by id",
         "select distinct space, user from used",
+    ),
+    "earned": (
+        "select agent, tool, yes, seen, asked from earned order by agent, tool",
+        "select distinct 'x' from earned",
     ),
     "stops": ("select id, agent, tool, reason, by from stops order by id", "select distinct 'x' from stops"),
 }
@@ -86,10 +91,16 @@ def marks_folder() -> Path:
     return (Path(base) if base else Path.home() / ".local" / "state") / "surefoot"
 
 
-def _marks(work: Callable[[sqlite3.Connection], Any]) -> Any:
+def _marks(work: Callable[[sqlite3.Connection], Any], wipe: bool = False) -> Any:
     try:
-        with closing(open_database(marks_folder() / "marks.db", _MARKS)) as db, db:
-            return work(db)
+        with closing(open_database(marks_folder() / "marks.db", _MARKS)) as db:
+            if wipe:
+                db.execute("pragma secure_delete=on")
+            with db:
+                made = work(db)
+            if wipe:
+                db.execute("pragma wal_checkpoint(truncate)")
+            return made
     except (OSError, RuntimeError, sqlite3.Error) as error:  # RuntimeError: there is no home folder
         if os.environ.get(MARKS):
             raise SurefootError(f"The folder in {MARKS} cannot be used: {error}") from None
@@ -118,6 +129,17 @@ def known(file: Path) -> bool:
     """Whether there was ever something in this file."""
     name = str(file.resolve())
     return bool(_marks(lambda db: db.execute("select 1 from marks where file = ? limit 1", (name,)).fetchone()))
+
+
+def clean_marks() -> None:
+    """Write the file anew, so that nothing deleted is left between its rows."""
+    if secret():
+        with (
+            contextlib.suppress(OSError, RuntimeError, sqlite3.Error),
+            closing(open_database(marks_folder() / "marks.db", _MARKS)) as db,
+        ):
+            db.execute("vacuum")
+            db.execute("pragma wal_checkpoint(truncate)")
 
 
 def note(file: Path, part: str, version: int, back: bool = False) -> None:
@@ -158,6 +180,18 @@ def guarded(
             db.execute("pragma wal_checkpoint(truncate)")
     for name, version in changed:
         note(file, name, version)
+
+
+def drop_part(file: Path, part: Part) -> None:
+    """Forget a part that has no rows any more, because its name can be the name of a person."""
+    name, path = json.dumps(part, ensure_ascii=False), str(file.resolve())
+    with closing(open_database(file, _HEADS)) as db:
+        db.execute("pragma secure_delete=on")
+        with db:
+            db.execute("delete from heads where part = ?", (name,))
+        db.execute("pragma wal_checkpoint(truncate)")
+    if secret():
+        _marks(lambda db: db.execute("delete from marks where file = ? and part = ?", (path, name)), wipe=True)
 
 
 def _rows(db: sqlite3.Connection, part: Part) -> list[Any]:

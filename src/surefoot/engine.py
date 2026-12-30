@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING, Any
 from .actions import Action, list_actions, undo_run, write_down
 from .auto import hand_over_tool
 from .context import Gauge, shrink, size
+from .earned import Earned
 from .errors import BadValue, LimitReached, ModelError, NeedsApproval, SurefootError
 from .files import PDF, File, Handed, handed, light, pack, smaller, unpack
 from .guard import Tampered
@@ -482,6 +483,8 @@ class _Loop:
         own = len(self.instructions)
         if agent.memory:
             notes = await agent.memory.recall(given["text"], run.user)
+            if "<notes>" in notes:
+                run.origins.private = "the memory"
             self.instructions += notes
         if agent.auto:
             hard, why = await agent.auto.is_hard(given["text"])
@@ -513,6 +516,8 @@ class _Loop:
                 messages, action = shorter
                 if run.origins.texts:  # a summary can repeat what was read outside
                     messages[0] = messages[0] | {"origin": ", ".join(run.origins.texts)}
+                if run.origins.private:
+                    messages[0] = messages[0] | {"private": True}
                 self.sent = min(self.sent, len(messages))
                 run.note("shrink", data={"action": action}, line=f"  {action}")
                 run.tell("shrink", action)
@@ -810,6 +815,7 @@ class _Loop:
             args = mask.each(args, mask.show)
         started = time.perf_counter()
         ok, value, text = False, None, ""
+        tool: Tool | None = None
         got: Handed | None = None
         changed = action = origin = ""
         named: list[Source] = []
@@ -860,6 +866,10 @@ class _Loop:
                     self.step_up("two tool calls were wrong")
             else:
                 run.note("error", name, {"error": text, "trace": traceback.format_exc()})
+        private = ok and not origin and tool is not None and tool.private and tool is not self.help
+        private = private and tool is not None and not (tool.hands_over or tool.quiet)
+        if private:
+            run.origins.private = run.origins.private or name
         if origin:  # also an error message can be written by somebody outside
             run.origins.add(origin, text)
         real = text
@@ -890,6 +900,8 @@ class _Loop:
                 message = await mask.ready(message, strict=False)
         if origin:
             message["origin"] = origin
+        if private:
+            message["private"] = True
         if named:
             message["sources"] = packed(named)
         return message
@@ -906,12 +918,16 @@ class _Loop:
     def _after_outside(self, tool: Tool) -> str:
         """What the rule about data from outside says for this tool: "ask", "block" or nothing."""
         rule = self.run.outside
-        harmless = tool.effect == "read" or tool is self.help or tool.hands_over
-        return "" if rule == "trust" or harmless or not self.run.origins_around() else rule
+        if rule == "trust" or tool is self.help or tool.hands_over or not self.run.origins_around():
+            return ""
+        # A search does not change anything, but its words can carry away what is yours.
+        carries = tool.sends and any(r.origins.private for r in self.run.around())
+        return rule if tool.effect != "read" or carries else ""
 
     async def _permission(self, tool: Tool, args: dict[str, Any], strict: bool = False) -> dict[str, Any]:
         """Ask whether the tool may run. Returns the arguments, which a person may have changed."""
-        run, how = self.run, self.agent.approve
+        run = self.run
+        how: Any = self.agent.approve
         if how == "auto":
             if not strict:
                 return args
@@ -921,11 +937,26 @@ class _Loop:
 
         async def show(arguments: dict[str, Any]) -> str:
             lines = [await tool.show(arguments), *(r.origins.about(arguments) for r in run.around())]
+            own = next((r.origins.private for r in run.around() if r.origins.private), "")
+            if tool.sends and own and run.origins_around():
+                lines.append(f"It sends its arguments to others, and it has read your own data before ({own}).")
             return "\n".join(line for line in lines if line)
 
         ask.outside = run.origins_around()
         ask.preview, run.show = await show(args), show
         answer: Any
+        earned = how if isinstance(how, Earned) else None
+        if earned:
+            free = not strict and await asyncio.to_thread(earned.allows, self.agent.name, tool.name, args)
+            if free:
+                run.note("answer", tool.name, {"answer": "earned"}, line=f"  {tool.name} has earned to run unasked")
+                return args
+            how = earned.approve
+
+        async def learn(yes: bool) -> None:
+            if earned:
+                await asyncio.to_thread(earned.learn, self.agent.name, tool.name, args, yes)
+
         if callable(how):
             answer = how(ask)
             answer = await answer if inspect.isawaitable(answer) else answer
@@ -934,11 +965,13 @@ class _Loop:
             answer = await asker(ask)
         if isinstance(answer, dict):
             run.note("answer", tool.name, {"answer": "changed", "before": args, "arguments": answer})
+            await learn(False)
             return answer
-        if answer == "always":
+        if answer == "always" and not earned:  # with Earned, it is not one person who decides that
             self.always.add(tool.name)
         said = answer if isinstance(answer, str) and answer != "always" else ""
         run.note("answer", tool.name, {"answer": "yes" if answer and not said else "no", "reason": said})
+        await learn(bool(answer) and not said)
         if said or not answer:
             raise _Refused(f"The user did not allow this.{f' Reason: {said}' if said else ''}")
         return args

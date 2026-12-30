@@ -21,6 +21,7 @@ class Origins:
         self.own: list[str] = []
         self.mark = secrets.token_hex(6)  # nobody outside knows it, so nobody can write the end of a block
         self._size = 0
+        self.private = ""  # the first tool that has returned something of your own
 
     def add(self, name: str, text: str) -> None:
         kept = self.texts.setdefault(name, [])
@@ -31,10 +32,13 @@ class Origins:
     def join(self, other: Origins) -> None:
         for name, texts in other.texts.items():
             self.texts.setdefault(name, []).extend(texts)
+        self.private = self.private or other.private
 
     def start(self, messages: list[Message]) -> None:
         """What was read earlier in the conversation still counts."""
         for m in messages:
+            if m.get("private"):
+                self.private = self.private or m.get("name", "") or "the conversation"
             if m.get("origin"):
                 self.add(m["origin"], m["text"])
             elif m["role"] == "user":

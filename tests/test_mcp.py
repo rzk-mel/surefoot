@@ -93,7 +93,7 @@ def test_the_official_server(project):
     assert texts[2].startswith("Error")
     assert {t.name: t.ask for t in agent.tools.values()} == {"shop_stock": False, "shop_buy": True}
     assert agent.tools["shop_stock"](product="tea") == "12"  # also works as a function
-    assert next(iter(shop._links.values())).version == "2026-07-28"
+    assert next(iter(shop._links.values()))[""].version == "2026-07-28"
     copied = agent.copy(model=Scripted(call("shop_stock", product="x"), "ok"))
     assert copied.run("?").text == "ok"
     shop.close()

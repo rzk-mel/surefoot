@@ -38,6 +38,8 @@ class Tool:
     quiet = False  # True for changes that nobody has to hear about, such as notes in the memory
     max_cost = 0.0  # dollars that one call can cost at most
     outside = False  # True if others can write what it returns, such as web pages or e-mails
+    sends = False  # True if what it is called with goes to others, such as the words of a web search
+    private = True  # False if what it returns is no secret, such as the time
     hands_over = False  # True for agents, whose own tools are checked by themselves
     source = ""  # where it comes from, if it is not a function in this program
 
@@ -55,6 +57,8 @@ class Tool:
         undo_within: float | str | None = None,
         max_cost: float = 0,
         outside: bool = False,
+        sends: bool | None = None,
+        private: bool = True,
     ) -> None:
         if effect not in (None, "read", "write"):
             raise SurefootError(f"effect must be 'read' or 'write', not {effect!r}.")
@@ -66,12 +70,13 @@ class Tool:
         self.undo_within = None if undo_within is None else seconds_of(undo_within, "undo_within")
         if isinstance(max_cost, bool) or not 0 <= max_cost < 10**6:
             raise SurefootError(f"max_cost must be in dollars, not {max_cost!r}.")
-        self.max_cost, self.outside = max_cost, outside
+        self.max_cost, self.outside, self.private = max_cost, outside, private
         if undo and effect == "read":
             raise SurefootError(f"{self.name} only reads, so there is nothing to undo.")
         self.ask = effect != "read" if ask is None else ask
         self.fields, self.schema = parameters(function)
         self.is_async = inspect.iscoroutinefunction(function)
+        self.sends = outside and bool(self.fields) if sends is None else sends
 
     def __call__(self, *args: Any, **kwargs: Any) -> Any:
         return self.function(*args, **kwargs)
@@ -124,6 +129,8 @@ def tool(
     undo_within: float | str | None = ...,
     max_cost: float = ...,
     outside: bool = ...,
+    sends: bool | None = ...,
+    private: bool = ...,
 ) -> Callable[[Callable[..., Any]], Tool]: ...
 def tool(function: Callable[..., Any] | None = None, /, **options: Any) -> Any:
     """Make a function available to agents.
@@ -136,7 +143,9 @@ def tool(function: Callable[..., Any] | None = None, /, **options: Any) -> Any:
     names, and ``result``. ``undo_within="1h"`` says how long that works.
     ``max_cost`` is what one call can cost at most, in dollars, for limits.
     ``outside=True`` says that others can write what it returns, such as
-    web pages and e-mails. See ``Agent(outside=...)``.
+    web pages and e-mails. See ``Agent(outside=...)``. ``sends`` says that
+    its arguments go to others, which is so for tools from outside, and
+    ``private=False`` that its result is no secret.
     """
     if function is not None:
         return Tool(function)

@@ -22,6 +22,7 @@ from typing import Any
 
 from . import audit
 from .database import open_database
+from .earned import lose
 from .errors import SurefootError
 from .guard import Tampered
 from .record import new_id
@@ -165,6 +166,9 @@ def _claim(action: Action) -> bool:
 def _finish(id: str, status: str, note: str, by: str) -> None:
     _change(id, None, status, note[:1000], time.time() if status == "undone" else None, by)
     audit.write("undone" if status == "undone" else "undo failed", by, action=id)
+    if status == "undone":
+        action = get_action(id)
+        lose(action.agent, action.tool, "it was taken back")
 
 
 async def _call(undo: Callable[..., Any], action: Action) -> Any:

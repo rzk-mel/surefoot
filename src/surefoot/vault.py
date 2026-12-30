@@ -33,7 +33,7 @@ def _packages() -> tuple[Any, Any]:
     return keyring, Fernet
 
 
-@lru_cache(maxsize=4)
+@lru_cache(maxsize=256)
 def _from_password(password: str, salt: str) -> bytes:
     made = hashlib.scrypt(password.encode(), salt=bytes.fromhex(salt), n=2**15, r=8, p=1, maxmem=2**26, dklen=32)
     return base64.urlsafe_b64encode(made)

@@ -21,7 +21,7 @@ import shutil
 import time
 import warnings
 from collections import deque
-from collections.abc import AsyncIterator, Awaitable, Coroutine, Iterable
+from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Iterable
 from functools import partial
 from pathlib import Path
 from typing import Any
@@ -41,6 +41,7 @@ LEGACY = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 _META = "io.modelcontextprotocol/"
 _ME = {"name": "surefoot", "version": __version__}
 _ASK = "elicitation/create"
+_USERS = 500  # connections that are kept, one for each user
 _ROUNDS = 10  # questions during one call
 _OPEN_FIRST = -32042  # how the version of November 2025 asks to open a page
 _CAN: dict[str, Any] = {"elicitation": {"form": {}, "url": {}}}
@@ -111,6 +112,8 @@ class MCP(Source):
         only: Use just these tools.
         read: Tools that only look things up. All others ask before they run.
         timeout: Seconds for one call.
+        as_user: Gets the user and returns the token of that user, so that the service sees who it is and allows only
+            what this person may do: ``as_user=Wallet().of("crm")``, or a function of your own.
         trusted: Nobody outside can write what it returns. See ``Agent(outside=...)``.
     """
 
@@ -128,25 +131,33 @@ class MCP(Source):
         read: Iterable[str] = (),
         timeout: float = 60,
         trusted: bool = False,
+        as_user: Callable[[Any], Any] | None = None,
     ) -> None:
-        self.trusted = trusted
+        self.trusted, self.as_user = trusted, as_user
         self.url = target if isinstance(target, str) and re.match(r"https?://", target) else ""
         self.command = [] if self.url else _split(target)
         if not self.url and not self.command:
             raise SurefootError("MCP needs an address (https://...) or a command.")
         if self.command and (key or headers):
             raise SurefootError("key= and headers= are for servers with an address. Use env= for a command.")
+        if as_user and (key or self.command or "authorization" in {h.lower() for h in headers or {}}):
+            raise SurefootError("as_user= is for servers with an address, and goes without key= and Authorization.")
         self.key, self.headers, self.env = key, headers, env
         self.client_id, self._client_secret = client_id, client_secret
-        self._links: WeakKeyDictionary[asyncio.AbstractEventLoop, _Link] = WeakKeyDictionary()
+        self._links: WeakKeyDictionary[asyncio.AbstractEventLoop, dict[str, _Link]] = WeakKeyDictionary()
         self.limit = timeout  # not the timeout of the tool, because that would count the time of a person
         super().__init__(_label(self.url, self.command), name, only, read, None)
 
     async def _link(self) -> _Link:
-        loop = asyncio.get_running_loop()
-        link = self._links.get(loop)
+        links = self._links.setdefault(asyncio.get_running_loop(), {})
+        user = self.user()
+        name = "" if user is None else str(user)  # every user has a connection of their own
+        link = links.pop(name, None)
         if link is None or link.closed:
-            link = self._links[loop] = _Http(self) if self.url else _Program(self)
+            link = _Http(self, user) if self.url else _Program(self)
+        links[name] = link  # the newest is last
+        if len(links) > _USERS:
+            links.pop(next(iter(links))).close()
         await link.ready()
         return link
 
@@ -262,8 +273,9 @@ class MCP(Source):
 
     def close(self) -> None:
         """Stop the program. The next use starts it again."""
-        for loop, link in list(self._links.items()):
-            loop.call_soon_threadsafe(link.close)
+        for loop, links in list(self._links.items()):
+            for link in list(links.values()):
+                loop.call_soon_threadsafe(link.close)
 
 
 def _split(target: str | list[str]) -> list[str]:
@@ -604,8 +616,9 @@ class _Http(_Link):
 
     session = ""
 
-    def __init__(self, source: MCP) -> None:
+    def __init__(self, source: MCP, user: Any = None) -> None:
         super().__init__(source)
+        self.user = user
         self.renewing = asyncio.Lock()
         self.replies: set[asyncio.Task[None]] = set()
         own = {name.lower() for name in source.headers or {}}
@@ -625,6 +638,8 @@ class _Http(_Link):
         return challenge(response.headers.get("www-authenticate", "")) if response.status_code == 401 else None
 
     async def _token(self, refused: str = "") -> str:
+        if self.source.as_user:
+            return await self.source.token_of(self.user)
         if not self.logs_in:
             return ""
         async with self.renewing:  # two calls must not use up the same right to renew
@@ -676,6 +691,8 @@ class _Http(_Link):
             token = await self._token(refused=token)
             answer = await self._try(message, token) if token else None
         if answer is None:
+            if self.source.as_user:
+                raise SurefootError(f"{self.source.label} does not accept the token of {self.user}.")
             if not self.logs_in and not self.source.key:
                 raise SurefootError(f"{self.source.label} does not accept the Authorization header.")
             if self.source.key:

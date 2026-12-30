@@ -28,15 +28,15 @@ _TABLES = """
 create table if not exists runs (
   id text primary key, parent text, kind text, name text, env text, model text, status text, started real, ended real,
   input text, output text, tokens_in integer, tokens_out integer, tokens_cached integer, cost real, error text,
-  tokens_written integer, saved real, units text);
+  tokens_written integer, saved real, units text, user text);
 create table if not exists events (
   id integer primary key, run text, at real, seconds real, kind text, name text, data text);
 create index if not exists events_run on events (run);
 create index if not exists runs_parent on runs (parent, started);
 """
 Item = tuple[str, tuple[Any, ...]]
-_RUN_COLUMNS = 19
-_LATER = {"tokens_written": "integer", "saved": "real", "units": "text"}
+_RUN_COLUMNS = 20
+_LATER = {"tokens_written": "integer", "saved": "real", "units": "text", "user": "text"}
 _INSERT_RUN = f"insert or replace into runs values ({','.join('?' * _RUN_COLUMNS)})"  # noqa: S608
 _INSERT_EVENT = "insert into events (run, at, seconds, kind, name, data) values (?,?,?,?,?,?)"
 _listeners: list[Callable[[dict[str, Any]], None]] = []
@@ -257,4 +257,5 @@ def run_row(run: Any) -> Item:
         run.id, run.parent, run.kind, run.name, environment(), run.model_name, run.status, run.started, run.ended,
         run.input if keep else None, run.shown_output if keep else None, u.input, u.output, u.cached,
         run.cost, run.error, u.cache_write + u.cache_write_long, run.saved, json.dumps(u.units) if u.units else None,
+        str(run.user) if keep and isinstance(run.user, str | int) else None,
     )  # fmt: skip

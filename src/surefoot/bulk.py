@@ -101,7 +101,7 @@ def _nobody_to_ask(what: Any) -> None:
         if getattr(work, "sources", ()):
             submit(work.load()).result()
         asking = [t.name for t in getattr(work, "tools", {}).values() if t.ask]
-        if asking and work.approve == "ask":
+        if asking and "ask" in (work.approve, getattr(work.approve, "approve", "")):
             raise NeedsApproval(
                 f'bulk cannot ask about {asking[0]!r}. Declare it with @tool(effect="read") if it only looks things '
                 'up, or give the agent approve="auto" or your own function.'
