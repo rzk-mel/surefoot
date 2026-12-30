@@ -2,7 +2,7 @@ name: Models
 # Checks against real models and real recorded answers. Needs no keys and costs nothing.
 on:
   pull_request:
-    paths: ["src/surefoot/models/**", "src/surefoot/engine.py", "src/surefoot/rank.py", "src/surefoot/knowledge.py", "src/surefoot/files.py", "src/surefoot/images.py", "src/surefoot/memory.py", "src/surefoot/auto.py", "src/surefoot/sources.py", "src/surefoot/mask.py", "src/surefoot/reading.py", "src/surefoot/limits.py", "src/surefoot/guards.py", "scripts/check_rules.py", "src/surefoot/origins.py", "scripts/**", ".github/workflows/models.yml"]
+    paths: ["src/surefoot/models/**", "src/surefoot/engine.py", "src/surefoot/rank.py", "src/surefoot/knowledge.py", "src/surefoot/files.py", "src/surefoot/seeing.py", "src/surefoot/images.py", "src/surefoot/memory.py", "src/surefoot/auto.py", "src/surefoot/sources.py", "src/surefoot/mask.py", "src/surefoot/reading.py", "src/surefoot/limits.py", "src/surefoot/guards.py", "scripts/check_rules.py", "src/surefoot/origins.py", "scripts/**", ".github/workflows/models.yml"]
   schedule:
     - cron: "41 5 * * 2"
   workflow_dispatch:
@@ -61,6 +61,25 @@ jobs:
           sudo systemctl stop ollama || true
           nohup ollama serve > "$RUNNER_TEMP/ollama.log" 2>&1 &
           timeout 60 sh -c 'until ollama list > /dev/null 2>&1; do sleep 1; done'
-      - run: ollama pull ${{ matrix.model }} && ollama pull embeddinggemma && ollama pull granite3.2-vision:2b
-      - run: python scripts/live_check.py ollama/${{ matrix.model }} --embed ollama/embeddinggemma --look ollama/granite3.2-vision:2b
+      - run: ollama pull ${{ matrix.model }} && ollama pull embeddinggemma && ollama pull qwen3-vl:4b-instruct
+      - run: python scripts/live_check.py ollama/${{ matrix.model }} --embed ollama/embeddinggemma --look ollama/qwen3-vl:4b-instruct
       - run: python scripts/check_rules.py ollama/${{ matrix.model }}
+  flowcharts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      OLLAMA_CONTEXT_LENGTH: "8192"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.15"
+      - run: python -m pip install -e . pillow
+      - run: curl -fsSL https://ollama.com/install.sh | sh
+      - name: Start the server with our settings
+        run: |
+          sudo systemctl stop ollama || true
+          nohup ollama serve > "$RUNNER_TEMP/ollama.log" 2>&1 &
+          timeout 60 sh -c 'until ollama list > /dev/null 2>&1; do sleep 1; done'
+      - run: ollama pull qwen3-vl:4b-instruct
+      - run: python scripts/check_diagrams.py ollama/qwen3-vl:4b-instruct

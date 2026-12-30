@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterable, Iterator
 from typing import Any
 
 from ..errors import ModelError
@@ -51,12 +51,12 @@ class Anthropic(HttpModel):
             if m["role"] == "tool":
                 block = {"type": "tool_result", "tool_use_id": m["id"], "content": m["text"] or "(empty)"}
                 if m.get("files"):
-                    block["content"] = [*map(_file, m["files"]), {"type": "text", "text": m["text"] or "(empty)"}]
+                    block["content"] = [*_files(m["files"]), {"type": "text", "text": m["text"] or "(empty)"}]
                 if m.get("error"):
                     block["is_error"] = True
             else:
                 block = {"type": "text", "text": m["text"]}
-            blocks = [*map(_file, m.get("files", ()) if m["role"] == "user" else ()), block]
+            blocks = [*_files(m.get("files", ()) if m["role"] == "user" else ()), block]
             if block["type"] == "text" and not m["text"].strip() and len(blocks) > 1:
                 blocks.pop()  # a picture without words; empty text is refused
             if out and out[-1]["role"] == "user":
@@ -119,6 +119,13 @@ class Anthropic(HttpModel):
         # The API refuses empty text blocks when they are sent back.
         raw = [b for b in blocks.values() if b["type"] != "text" or b["text"].strip()]
         yield Reply(text, calls, usage, raw, reason == "max_tokens")
+
+
+def _files(files: Iterable[dict[str, Any]]) -> Iterator[dict[str, Any]]:
+    for f in files:
+        if f.get("label"):
+            yield {"type": "text", "text": f"{f['label']}:"}
+        yield _file(f)
 
 
 def _file(f: dict[str, str]) -> dict[str, Any]:

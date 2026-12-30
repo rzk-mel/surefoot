@@ -53,6 +53,7 @@ surefoot dev
 | Text while it is written | `for event in agent.stream(text)` |
 | To stop or correct a running agent | `stream.stop()`, `stream.say("In French, please")` |
 | A conversation | `agent.chat()` |
+| Pictures and flowcharts in documents | `agent.run("Explain the process", files=["leave.docx"])` |
 | Thousands of inputs | `agent.bulk("in.csv", prompt="Classify: {text}", save="out.jsonl")` |
 | Async code, such as FastAPI | `await agent.arun(...)`, `agent.astream(...)`, `await agent.abulk(...)` |
 | Costs of images, sound or searches in the total | `used("flux-2-pro", 1, "megapixel")` inside a tool |

@@ -6,6 +6,7 @@ place it comes from, such as a heading, a page or a row.
 
 from __future__ import annotations
 
+import contextlib
 import csv
 import datetime as dt
 import io
@@ -15,11 +16,13 @@ import re
 import xml.etree.ElementTree as ET
 import zipfile
 from collections.abc import Callable, Iterable, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from html.parser import HTMLParser
+from importlib.util import find_spec
 from pathlib import Path
 from typing import IO, Any
 
+from .drawings import Drawings, Figure
 from .errors import SurefootError
 
 _LARGEST = 200_000_000  # bytes of an unpacked Office file; a tiny file can unpack to a huge one
@@ -40,6 +43,7 @@ class Section:
     text: str
     place: str = ""
     head: str = ""
+    pictures: list[Figure] = field(default_factory=list)  # their names stand in brackets in the text
 
 
 Reader = Callable[[Path], "str | Iterable[Section]"]
@@ -217,8 +221,14 @@ def _pdf(path: Path) -> Iterator[Section]:
     texts = pdf_texts(path)
     if not any(t.strip() for t in texts):
         raise Unreadable('the PDF has only pictures. A model can read them: read_images="gemini-3.5-flash-lite"')
+    pictured = set[int]()
+    if find_spec("pypdfium2"):
+        from .files import pictured_pages
+
+        with contextlib.suppress(SurefootError):
+            pictured = set(pictured_pages(path.read_bytes(), large=True))
     for i, text in enumerate(texts, 1):
-        yield Section(text, f"page {i}")
+        yield Section(text, f"page {i}", pictures=[Figure(f"page {i}")] if i in pictured else [])
 
 
 # -- Word, PowerPoint and Excel --------------------------------------------
@@ -248,20 +258,37 @@ def _xml(archive: zipfile.ZipFile, name: str) -> ET.Element:
     return root
 
 
-def _words(item: ET.Element) -> str:
-    """The text of a paragraph."""
+def _words(item: ET.Element, draw: Callable[[ET.Element], str] | None = None) -> str:
+    """The text of a paragraph. ``draw`` reads the drawings in it."""
     out = []
-    for part in item.iter():
-        if part.tag == "t":
+
+    def walk(part: ET.Element) -> None:
+        if draw and part.tag in ("drawing", "pict", "object", "AlternateContent"):
+            out.append(f"\n{made}\n" if (made := draw(part)) else "")
+        elif part.tag == "t":
             out.append(part.text or "")
         elif part.tag in ("tab", "br", "cr"):
             out.append("\t" if part.tag == "tab" else "\n")
+        elif part.tag != "Fallback":
+            for child in part:
+                walk(child)
+
+    walk(item)
     return "".join(out)
+
+
+def _shown(sections: Iterable[Section], drawings: Drawings) -> Iterator[Section]:
+    """The sections with the pictures that their text names."""
+    for section in sections:
+        names = re.findall(r"\[(picture \d+)[]:]", section.text)
+        section.pictures = [drawings.figures[n] for n in dict.fromkeys(names) if n in drawings.figures]
+        yield section
 
 
 def _docx(path: Path) -> Iterator[Section]:
     with _unzip(path) as archive:
-        body = _xml(archive, "word/document.xml").find("body")
+        main = "word/document.xml"
+        body, drawings = _xml(archive, main).find("body"), Drawings(archive, _xml)
         levels: dict[str, int] = {}
         if "word/styles.xml" in archive.namelist():
             for style in _xml(archive, "word/styles.xml").iter("style"):  # the ids are translated, the names are not
@@ -269,26 +296,44 @@ def _docx(path: Path) -> Iterator[Section]:
                 found = re.fullmatch(r"heading (\d)", (name.get("val") or "").lower()) if name is not None else None
                 if found:
                     levels[style.get("styleId") or ""] = int(found[1])
-    lines: list[str] = []
+        lines: list[str] = []
 
-    def walk(items: Iterable[ET.Element]) -> None:
-        for item in items:
-            if item.tag == "p":
-                style = item.find("pPr/pStyle")
-                level = levels.get(style.get("val") or "", 0) if style is not None else 0
-                text = _words(item)
-                lines.extend(
-                    ["#" * min(level, 6) + " " + " ".join(text.split()) if level and text.strip() else text, ""]
-                )
-            elif item.tag == "tbl":
-                for row in item.iter("tr"):
-                    lines.append(" | ".join(" ".join(_words(c).split()) for c in row.findall("tc")))
-                lines.append("")
-            elif item.tag in ("sdt", "sdtContent"):  # content controls, as in forms
-                walk(item)
+        together: dict[int, list[ET.Element]] = {}  # shapes and arrows that stand alone, but belong to one paragraph
 
-    walk(body if body is not None else ())
-    yield from by_heading("\n".join(lines))
+        def draw(item: ET.Element) -> str:
+            top = ET.Element("top")
+            top.extend(together.get(id(item), [item]))
+            return drawings.read(main, top)
+
+        def walk(items: Iterable[ET.Element]) -> None:
+            for item in items:
+                if item.tag == "p":
+                    style = item.find("pPr/pStyle")
+                    level = levels.get(style.get("val") or "", 0) if style is not None else 0
+                    alone = [
+                        d for d in item.iter("AlternateContent") if d.find("Choice/drawing/anchor//wsp") is not None
+                    ]
+                    if (
+                        len(
+                            {tuple(p.get("relativeFrom") for p in d.iterfind("Choice/drawing/anchor/*")) for d in alone}
+                        )
+                        == 1
+                    ):
+                        together.update({id(d): [] for d in alone})
+                        together[id(alone[0])] = alone
+                    text = _words(item, draw)
+                    if level and text.strip() and "\n[" not in text:
+                        text = "#" * min(level, 6) + " " + " ".join(text.split())
+                    lines.extend([text, ""])
+                elif item.tag == "tbl":
+                    for row in item.iter("tr"):
+                        lines.append(" | ".join(" ".join(_words(c, draw).split()) for c in row.findall("tc")))
+                    lines.append("")
+                elif item.tag in ("sdt", "sdtContent"):  # content controls, as in forms
+                    walk(item)
+
+        walk(body if body is not None else ())
+        yield from _shown(by_heading("\n".join(lines)), drawings)
 
 
 def _targets(archive: zipfile.ZipFile, part: str) -> dict[str, str]:
@@ -303,11 +348,12 @@ def _targets(archive: zipfile.ZipFile, part: str) -> dict[str, str]:
 def _pptx(path: Path) -> Iterator[Section]:
     with _unzip(path) as archive:
         files = _targets(archive, "ppt/presentation.xml")
+        drawings = Drawings(archive, _xml)
         order = [s.get("id") or "" for s in _xml(archive, "ppt/presentation.xml").iter("sldId")]
         for number, key in enumerate(order, 1):
-            slide = _xml(archive, files.get(key, ""))
-            texts = [_words(p) for p in slide.iter("p")]
-            yield Section("\n".join(t for t in texts if t.strip()), f"slide {number}")
+            part = files.get(key, "")
+            text = drawings.read(part, _xml(archive, part))
+            yield from _shown([Section(text, f"slide {number}")], drawings)
 
 
 def _xlsx(path: Path) -> Iterator[Section]:
@@ -320,11 +366,16 @@ def _xlsx(path: Path) -> Iterator[Section]:
         dates = _date_styles(_xml(archive, "xl/styles.xml")) if "xl/styles.xml" in names else set[int]()
         setup = book.find("workbookPr")
         late = setup is not None and setup.get("date1904") in ("1", "true")
-        files = _targets(archive, "xl/workbook.xml")
+        files, drawings = _targets(archive, "xl/workbook.xml"), Drawings(archive, _xml)
         for sheet in book.iter("sheet"):
             file = files.get(sheet.get("id") or "", "")
             if "worksheets/" in file:
-                yield from table(_rows(_xml(archive, file), shared, dates, late), sheet.get("name") or "")
+                name, root = sheet.get("name") or "", _xml(archive, file)
+                yield from table(_rows(root, shared, dates, late), name)
+                for drawing in root.findall("drawing"):
+                    if part := drawings.target(file, drawing.get("id") or ""):
+                        text = drawings.read(part, _xml(archive, part))
+                        yield from _shown([Section(text, f"{name}, drawings")], drawings)
 
 
 def _date_styles(styles: ET.Element) -> set[int]:

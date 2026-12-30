@@ -3,14 +3,18 @@
 from __future__ import annotations
 
 import base64
+import ctypes
 import hashlib
 import io
+import re
+import warnings
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
+from .drawings import MOST, Figure
 from .errors import SurefootError
 
 IMAGES = {"image/png": ".png", "image/jpeg": ".jpg", "image/gif": ".gif", "image/webp": ".webp"}
@@ -117,11 +121,43 @@ def attach(text: str, given: Iterable[Any] | None) -> dict[str, Any]:
             except Unreadable as error:
                 raise SurefootError(f"{file.name}: {error}") from None
             inside = "\n\n".join("\n".join(p for p in (s.place, s.head, s.text) if p) for s in parts)
+            shown, inside = _figures({p.name: p for s in parts for p in s.pictures}, inside, file.name)
+            files += shown
             texts.append(f'<file name="{file.name}">\n{inside}\n</file>')
     if files:
         message["files"] = files
     message["text"] = "\n\n".join([*texts, text])
     return message
+
+
+def _figures(figures: dict[str, Figure], text: str, document: str) -> tuple[list[dict[str, Any]], str]:
+    """The pictures of a document for a message, and its text, which says why some of them are missing."""
+    made: list[dict[str, Any]] = []
+    for name, figure in figures.items():
+        ready = usable(figure.data) if len(made) < MOST else f"it is not shown, because a file may bring {MOST}"
+        if isinstance(ready, str):
+            text = re.sub(rf"\[{name}(?=[]:])", lambda m, why=ready: f"{m[0]} ({why})", text)  # type: ignore[misc]
+            warnings.warn(f"{document}, {name}: {ready}.", stacklevel=4)
+            continue
+        ready.name = f"{Path(document).stem} {name}{IMAGES.get(ready.type, '')}"
+        # Models that see nothing still get the text, so "part" says that the message is of use without the picture.
+        made.append({**pack(ready), "label": f"{name} of {document}", "part": True})
+    return made, text
+
+
+def usable(data: bytes) -> File | str:
+    """A picture in a form that models take, or why there is none."""
+    kind = sniff(data)
+    try:
+        if kind in IMAGES:
+            return smaller(File(data))
+        if kind == "image/heic":
+            return _from_heic(File(data))
+        if data[:2] == b"BM" or data[:4] in (b"II*\0", b"MM\0*"):
+            return _jpeg(_pillow("A BMP or TIFF picture").open(io.BytesIO(data)), "picture.jpg")
+    except (SurefootError, OSError, ValueError) as error:
+        return f"it cannot be read: {error}"
+    return "it is in a form that models cannot read, such as EMF; a PDF of the document would show it"
 
 
 def _on_disk(given: Any, file: File) -> Path:
@@ -240,8 +276,11 @@ def pdf_pages(data: bytes, numbers: Iterable[int] | None = None) -> list[File]:
         document.close()
 
 
-def pictured_pages(data: bytes) -> list[int]:
-    """The numbers of the pages with a picture on them, or without a text."""
+def pictured_pages(data: bytes, large: bool = False) -> list[int]:
+    """The numbers of the pages with a picture on them, or without a text.
+
+    With ``large``, a logo does not count, but a diagram that is drawn with lines does.
+    """
     try:
         import pypdfium2
         from pypdfium2 import raw
@@ -256,16 +295,54 @@ def pictured_pages(data: bytes) -> list[int]:
         for number in range(1, len(document) + 1):
             page = document[number - 1]
             pictures = page.get_objects(filter=[raw.FPDF_PAGEOBJ_IMAGE], max_depth=5)
-            if next(iter(pictures), None) or len(page.get_textpage().get_text_bounded().strip()) < 10:
+            seen = _is_large(page) if large else next(iter(pictures), None) is not None
+            if seen or len(page.get_textpage().get_text_bounded().strip()) < 10:
                 made.append(number)
         return made
     finally:
         document.close()
 
 
+def _is_large(page: Any) -> bool:
+    """Whether there is a picture or a diagram on the page that is more than a logo."""
+    from pypdfium2 import raw
+
+    width, height = page.get_size()
+    drawn: list[tuple[float, float, float, float]] = []
+    for item in page.get_objects(filter=[raw.FPDF_PAGEOBJ_IMAGE, raw.FPDF_PAGEOBJ_PATH], max_depth=5):
+        left, bottom, right, top = item.get_bounds()
+        if item.type == raw.FPDF_PAGEOBJ_IMAGE:
+            if (right - left) * (top - bottom) >= 0.03 * width * height:
+                return True
+        elif _is_drawn(item, raw):
+            drawn.append((left, bottom, right, top))
+    if not drawn:
+        return False
+    # The arrows of a flowchart can stand in one narrow line, so how far they reach counts, and not the area.
+    wide = max(d[2] for d in drawn) - min(d[0] for d in drawn)
+    high = max(d[3] for d in drawn) - min(d[1] for d in drawn)
+    return bool(wide >= 0.12 * width or high >= 0.12 * height)
+
+
+def _is_drawn(path: Any, raw: Any) -> bool:
+    """Tables and frames have only level and upright lines. Heads of arrows, diamonds and curves have others."""
+    before: tuple[float, float] | None = None
+    for i in range(min(raw.FPDFPath_CountSegments(path), 200)):
+        segment = raw.FPDFPath_GetPathSegment(path, i)
+        kind = raw.FPDFPathSegment_GetType(segment)
+        if kind == raw.FPDF_SEGMENT_BEZIERTO:
+            return True
+        x, y = ctypes.c_float(), ctypes.c_float()
+        raw.FPDFPathSegment_GetPoint(segment, x, y)
+        if kind == raw.FPDF_SEGMENT_LINETO and before and min(abs(x.value - before[0]), abs(y.value - before[1])) > 1:
+            return True
+        before = (x.value, y.value)
+    return False
+
+
 @lru_cache(maxsize=16)
-def pdf_parts(data: str, name: str) -> tuple[str, tuple[dict[str, str], ...]]:
-    """A PDF for models that take only text and pictures: its text, and pictures of the pages without text."""
+def pdf_parts(data: str, name: str) -> tuple[str, tuple[dict[str, Any], ...]]:
+    """A PDF for models that take only text and pictures: its text, and pictures of the pages where that is not all."""
     raw = base64.b64decode(data)
     try:
         from pypdf import PdfReader
@@ -276,6 +353,18 @@ def pdf_parts(data: str, name: str) -> tuple[str, tuple[dict[str, str], ...]]:
     except Exception as error:  # pypdf has many ways to fail
         raise SurefootError(f"{name}: the PDF is damaged or protected ({error})") from None
     empty = [i for i, t in enumerate(texts, 1) if not t]
-    pages = pdf_pages(raw, empty or None) if empty or not texts else []
+    left = ""
+    try:
+        numbers = sorted({*empty, *pictured_pages(raw, large=True)})
+    except SurefootError:
+        if empty or not texts:
+            raise
+        numbers, left = [], "\n[Pictures on these pages are not shown. That needs: pip install pypdfium2 pillow]"
+    if len(numbers) > MOST:
+        left = f"\n[Of the pages with pictures, only the first {MOST} are shown]"
+    pages = [{**pack(p), "label": f"page {n} of {name}"}
+             for n, p in zip(numbers, pdf_pages(raw, numbers[:MOST]) if numbers else (), strict=False)]  # fmt: skip
     written = "\n\n".join(f"page {i}\n{t}" for i, t in enumerate(texts, 1) if t)
-    return (f'<file name="{name}">\n{written}\n</file>' if written else f"[pages of {name}]"), tuple(map(pack, pages))
+    if not written:
+        return f"[pages of {name}]{left}", tuple(pages)
+    return f'<file name="{name}">\n{written}{left}\n</file>', tuple(pages)

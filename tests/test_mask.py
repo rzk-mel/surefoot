@@ -1,6 +1,7 @@
 import io
 import json
 import random
+import re
 import sys
 import time
 
@@ -546,8 +547,9 @@ def test_what_a_finder_saw_is_hidden_as_it_was_written():
         Agent(model=model, mask=Mask(find=lambda t, found=found: found)).run(text)
         for item in found:
             words = item if isinstance(item, str) else item[1]
-            assert words not in sent(model)
-            assert words.split()[-1] not in sent(model)
+            left = re.sub(r"<\w+>", "", sent(model))  # the names in their place have digits by chance
+            assert words not in left
+            assert words.split()[-1] not in left
     # a name with a large letter does not hide the same word in small ones
     model = Scripted("ok")
     Agent(model=model, mask=Mask(find=lambda t: ["Bunga"])).run("Bunga asks about bunga bank")
