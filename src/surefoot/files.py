@@ -221,7 +221,10 @@ def usable(file: File) -> File | str:
             return _jpeg(_pillow("A BMP or TIFF picture").open(io.BytesIO(data)), Path(file.name).stem + ".jpg")
     except (SurefootError, OSError, ValueError) as error:
         return f"it cannot be read: {error}"
-    return "it is in a form that models cannot read, such as EMF; a PDF of the document would show it, or read_images= with your own function"
+    return (
+        "it is in a form that models cannot read, such as EMF; a PDF of the document would show it, "
+        "or read_images= with your own function"
+    )
 
 
 def pack(file: File) -> dict[str, str]:
