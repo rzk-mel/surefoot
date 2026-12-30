@@ -194,7 +194,7 @@ agent = Agent(
 - `Guard(function, on="question", say="...")`; the function can also ask for `user`, `question` and `instructions` by name.
 - `Links` stops links and pictures of other sites, because a picture in an answer can carry data away. `Leaks` stops API keys
   and copies of the instructions. `Rules` asks a model, which can be wrong, so use a function where one is enough.
-- With `ollama/...` the same text always gets the same verdict. Other providers can judge a borderline text differently each time.
+- With `ollama/...` the same text gets the same verdict again on the same computer. Other providers can judge a borderline text differently each time.
 - Examples make `Rules` better, above all with small models: `Rules("...", model=m, fine=["Please ask a doctor."],
   wrong=["Take two pills."])`. With a list of models, more than half have to say that a rule is broken.
 
