@@ -186,7 +186,9 @@ def test_the_loop_goes_on_while_files_are_slow(project, monkeypatch):
     asyncio.run(go())
 
 
-def test_users_in_async_code(project):
+def test_users_in_async_code(project, monkeypatch):
+    monkeypatch.setenv("SUREFOOT_LOGIN_KEY", "a password for the tests")
+
     async def go():
         memory, wallet, keys = Memory(), Wallet(), Keys()
         note = await memory.aadd("likes tea", "ani")
