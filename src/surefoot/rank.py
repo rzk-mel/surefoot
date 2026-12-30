@@ -342,7 +342,7 @@ class _ModelReranker(Reranker):
         return [(i, None) for i in dict.fromkeys(best) if 0 <= i < len(texts)]
 
 
-_VERDICTS = {"guard", "check", "rerank", "choose"}  # these should not depend on luck
+_VERDICTS = {"guard", "check", "rerank", "choose", "read_image"}  # these should not depend on luck
 
 
 async def ask_model(model: Model, request: Request, kind: str) -> str:

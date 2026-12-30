@@ -3,7 +3,7 @@ on: {push: {branches: [figures]}}
 permissions: {contents: read}
 jobs:
   p:
-    strategy: {fail-fast: false, matrix: {m: ["qwen3-vl:4b-instruct", "qwen2.5vl:3b", "qwen2.5vl:7b", "gemma3:4b", "granite3.2-vision:2b"]}}
+    strategy: {fail-fast: false, matrix: {m: ["qwen3-vl:4b-instruct", "qwen2.5vl:3b", "qwen2.5vl:7b", "gemma3:4b"]}}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env: {OLLAMA_CONTEXT_LENGTH: "8192"}
@@ -18,7 +18,4 @@ jobs:
           nohup ollama serve > "$RUNNER_TEMP/o.log" 2>&1 &
           timeout 60 sh -c 'until ollama list > /dev/null 2>&1; do sleep 1; done'
       - run: ollama pull "${{ matrix.m }}" > /dev/null 2>&1
-      - run: ollama pull granite4:3b > /dev/null 2>&1 && python scripts/probe.py ollama/granite4:3b
-        if: matrix.m == 'gemma3:4b'
-      - run: python scripts/probe.py "ollama/${{ matrix.m }}"
       - run: python scripts/check_diagrams.py "ollama/${{ matrix.m }}"

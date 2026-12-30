@@ -232,10 +232,14 @@ def test_knowledge_writes_down_what_pictures_show(report, tmp_path, project):
     def look(request):
         file, ask = request.messages[0]["files"][0], request.instructions
         asked.append((file["name"], "known already" in ask))
-        assert "one line for each arrow" in ask
+        assert "one entry for every arrow" in ask
         shown = Image.open(io.BytesIO(base64.b64decode(file["data"]))).convert("RGB")
         if file["name"].startswith("page"):
-            return "Harvest -> Dry" if shown.getpixel((150, 900))[1] > 200 else "NOTHING."
+            steps = (
+                [("Harvest", "", "Dry"), ("Dry", "if wet", "Harvest")] if shown.getpixel((150, 900))[1] > 200 else []
+            )
+            arrows = [{"from": a, "label": label, "to": b} for a, label, b in steps]
+            return json.dumps({"text": "", "arrows": arrows, "shows": ""})
         return "Steam -> Roll" if shown.getpixel((2, 2))[0] > 200 else "A blue tin"
 
     know = Knowledge(tmp_path, read_images=Scripted(*[look] * 9))
@@ -245,8 +249,10 @@ def test_knowledge_writes_down_what_pictures_show(report, tmp_path, project):
     assert found.passages[0].title.startswith("report.docx")
     text = found.passages[0].text
     assert text.index("[picture 1: how it goes]\nSteam -> Roll") < text.index("Then") < text.index("A blue tin")
-    assert know.search("harvest").passages[0].title == "plan.pdf, page 1"
-    assert all("NOTHING" not in p.text for p in know.search("letter").passages)
+    plan = know.search("harvest").passages[0]
+    assert plan.title == "plan.pdf, page 1"
+    assert plan.text.endswith("[on a picture of this page:]\nHarvest -> Dry\nDry -> [if wet] Harvest")
+    assert "on a picture" not in know.search("letter").passages[0].text
     assert sorted(known for _, known in asked) == [False, False, True, True]
     know.search("again")
     assert len(asked) == 4

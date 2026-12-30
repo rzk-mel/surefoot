@@ -19,9 +19,8 @@ from PIL import Image, ImageDraw, ImageFont
 
 from surefoot import File
 from surefoot.files import pack
-from surefoot.knowledge import _WRITE_DOWN
-from surefoot.models import Request, find
-from surefoot.rank import ask_model
+from surefoot.knowledge import describe
+from surefoot.models import find
 
 # Boxes with their place (column, row), and arrows with what is written on them. A question gets a diamond.
 CHARTS = {
@@ -118,9 +117,7 @@ async def main(name: str) -> bool:
     model.check()
     for title, (boxes, arrows) in CHARTS.items():
         started = time.perf_counter()
-        file = pack(File(draw(boxes, arrows), "chart.png"))
-        ask = Request(_WRITE_DOWN, [{"role": "user", "text": "The picture:", "files": [file]}])
-        text = await ask_model(model, ask, "read_image")
+        text = await describe(model, pack(File(draw(boxes, arrows), "chart.png")))
         found = read_arrows(text, list(boxes))
         real = {(a, b): bare(label) for a, b, label in arrows}
         hits = real.keys() & found.keys()
