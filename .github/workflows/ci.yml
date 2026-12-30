@@ -57,6 +57,7 @@ jobs:
       - run: pytest tests/test_sandbox.py -v
         env:
           SUREFOOT_REAL_SANDBOX: podman
+      - run: python scripts/check_sandbox.py
   package:
     runs-on: ubuntu-latest
     timeout-minutes: 10
