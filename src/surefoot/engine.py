@@ -802,7 +802,11 @@ class _Loop:
                 group.append(call)
                 continue
             if group:
-                done += await asyncio.gather(*(self._use(c) for c in group))
+                # If one of them ends the run, the others still have to finish, or nobody counts what they cost.
+                got = await asyncio.gather(*(self._use(c) for c in group), return_exceptions=True)
+                if wrong := next((g for g in got if isinstance(g, BaseException)), None):
+                    raise wrong
+                done += [g for g in got if not isinstance(g, BaseException)]
                 group = []
             if call:
                 done.append(await self._use(call))

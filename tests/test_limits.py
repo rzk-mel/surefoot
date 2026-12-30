@@ -230,6 +230,20 @@ def test_a_tool_says_what_it_costs_at_most():
     with pytest.raises(LimitReached):
         Agent(model=both, tools=[expensive], max_cost=1).run("x")
     assert len(ran) == 2
+
+    # One of them ends the run while the other is still at work. It is counted all the same.
+    @tool(effect="read", max_cost=0.6)
+    def slow() -> str:
+        """Use something slow."""
+        time.sleep(0.3)
+        used("service", 1, "call", price=0.5)
+        return "ok"
+
+    limits = Limits(cost_per_day=1)
+    both = Scripted([call("slow"), call("slow")], "ok")
+    with pytest.raises(LimitReached):
+        Agent(model=both, tools=[slow], max_cost=1, limits=limits, name="s").run("x", user="ani")
+    assert limits.usage("ani", "s")["cost_day"] == 0.5
     with pytest.raises(SurefootError, match="max_cost"):
         tool(max_cost=-1)(lambda: 1)
 

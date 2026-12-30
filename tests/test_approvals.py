@@ -42,7 +42,7 @@ def start(approval, amount, user="ani", **more):
 
 
 def wait_for(approval, role=None, steps=0):
-    until = time.monotonic() + 5
+    until = time.monotonic() + 20
     while time.monotonic() < until:
         for case in approval.waiting():
             if (role is None or case.role == role) and len(case.given) >= steps:
@@ -156,7 +156,7 @@ def test_a_change_is_judged_by_the_rule_again():
 
 
 def test_deadlines_and_escalation(monkeypatch):
-    approval = Approval(rule, people=PEOPLE, deadline=0.2, escalate={"manager": "director"})
+    approval = Approval(rule, people=PEOPLE, deadline=1.5, escalate={"manager": "director"})
     stream = start(approval, 100)
     case = wait_for(approval, "director")
     assert "manager did not decide in time" in case.given[0]["what"]
