@@ -64,6 +64,7 @@ surefoot dev
 | To tell your own app how jobs end | `agent.tell("https://shop.example/told", secret="SHOP_SECRET")` |
 | A chat on your website | `agent.widget(["https://shop.example"])`, and one line in the page |
 | A bot in Telegram | `agent.telegram("TELEGRAM_TOKEN")` and `surefoot work app.py` |
+| An app in Slack | `agent.slack()`, then `surefoot slack app.py` says how to make it |
 | People who take over a conversation | `agent.handover(["budi"])`, at `/desk` |
 | Agents behind an address, for an app or website | `surefoot serve app.py` |
 | To use them from Python, a website or Node | `Client("https://...", key)`, and `surefoot client` for JavaScript |

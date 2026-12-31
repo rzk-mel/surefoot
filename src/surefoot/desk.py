@@ -7,7 +7,6 @@ time, at ``/desk`` of `surefoot serve`. Meanwhile the agent is silent. Afterward
 from __future__ import annotations
 
 import asyncio
-import base64
 import hashlib
 import inspect
 import json
@@ -23,7 +22,7 @@ from . import audit, chats, engine
 from .chats import _BUSY, _LEASE, ChatBusy, Kept, _messages, opened
 from .database import exists
 from .errors import BadValue, SurefootError
-from .files import compose, open_parts
+from .files import File, compose, open_parts, pack
 from .guard import guarded
 from .record import new_id
 from .tools import Tool, seconds_of
@@ -204,12 +203,12 @@ def give_back(id: str, by: str) -> Desk:
     return found
 
 
-def say(id: str, by: str, text: str, key: str = "") -> bool:
+def say(id: str, by: str, text: str, key: str = "", files: Iterable[File] = ()) -> bool:
     """A message of a person into the conversation. False if it was there already."""
-    from .telegram import pass_on
+    from .channels import pass_on
     from .waiting import _closed
 
-    now = time.time()
+    now, packed = time.time(), [pack(f) for f in files]
     said = hashlib.sha256(f"{id} {key}".encode()).hexdigest()[:24] if key else new_id()
     with guarded(chats._file(), chats.TABLES, ("chats", id), write=True, locks=[("desk", id)]) as db:
         row = db.execute("select messages, lock, owner, seen, run, called from chats where id = ?", (id,)).fetchone()
@@ -219,16 +218,19 @@ def say(id: str, by: str, text: str, key: str = "") -> bool:
             return False
         if (row[2] and now - row[3] < _LEASE) or row[4]:  # the agent is still answering, and would write over it
             raise ChatBusy(_BUSY)
-        messages = [*_messages(row[1], row[0]), {"role": "assistant", "text": text, "person": by, "at": now}]
+        n = db.execute("select coalesce(max(n), 0) + 1 from said where chat = ?", (id,)).fetchone()[0]
+        message: dict[str, Any] = {"role": "assistant", "text": text, "person": by, "at": now, "said": n}
+        if packed:  # a model gets no files of its own side, but has to know that there were some
+            message |= {"files": packed, "text": "\n".join([text, *map(_note, packed)]).strip()}
+        messages = [*_messages(row[1], row[0]), message]
         made = _closed(row[1], json.dumps(messages, ensure_ascii=False))
         db.execute("update chats set messages = ?, changed = ?, key = '', answer = '' where id = ?", (made, now, id))
-        n = db.execute("select coalesce(max(n), 0) + 1 from said where chat = ?", (id,)).fetchone()[0]
         db.execute("insert into said values (?,?,?,?,?,?)", (said, id, n, by, _closed(row[1], text), now))
         found = _look(db, id)
         assert found  # noqa: S101
         found.status, found.who, found.unread = "person", by, 0
         _put(db, found)
-    pass_on(row[5], found.agent, found.person, text, said)
+    pass_on(row[5], found.agent, found.person, text, packed, said)
     return True
 
 
@@ -240,7 +242,18 @@ def heard(id: str, after: int) -> list[dict[str, Any]]:
         query = """select s.n, s.who, s.text, c.lock from said s join chats c on c.id = s.chat
                    where s.chat = ? and s.n > ? order by s.n"""
         rows = db.execute(query, (id, after)).fetchall()
-    return [{"n": r[0], "role": "assistant", "name": r[1], "text": opened(r[3], r[2])} for r in rows]
+        if not rows:
+            return []
+        kept = db.execute("select lock, messages from chats where id = ?", (id,)).fetchone()
+    made = [{"n": r[0], "role": "assistant", "name": r[1], "text": opened(r[3], r[2])} for r in rows]
+    messages = _messages(*kept) if kept else []
+    places = {m["said"]: at for at, m in enumerate(messages) if m.get("said") and m.get("files")}
+    for one in made:
+        if one["n"] in places:
+            at = places[one["n"]]
+            one["saved"] = _saved(at, enumerate(messages[at]["files"]))
+            one["files"] = [f["name"] for f in one["saved"]]
+    return made
 
 
 def last(id: str) -> int:
@@ -285,14 +298,22 @@ def read(id: str) -> list[dict[str, Any]]:
         row = db.execute("select lock, messages from chats where id = ?", (id,)).fetchone()
     if not row:
         raise SurefootError("There is no such conversation any more.")
-    return said_in(_messages(*row), pictures=True)
+    return said_in(_messages(*row), saved=True)
 
 
 _INSIDE = re.compile(r'<file name="([^"\n]*)">\n.*?\n</file>(?:\n\n|\Z)', re.S)  # what compose() has made of a document
 
 
-def said_in(messages: list[dict[str, Any]], pictures: bool = False) -> list[dict[str, Any]]:
-    """What was said, without what happened in between. With ``pictures``, also where to find them."""
+def _saved(at: int, files: Iterable[tuple[int, dict[str, str]]]) -> list[dict[str, str]]:
+    return [{"at": f"{at}/{n}", "name": f["name"], "type": f["type"]} for n, f in files]
+
+
+def _note(file: dict[str, str]) -> str:
+    return f"[file {file['name']}]"
+
+
+def said_in(messages: list[dict[str, Any]], saved: bool = False) -> list[dict[str, Any]]:
+    """What was said, without what happened in between. With ``saved``, also where to find the files."""
     found = []
     for at, m in enumerate(messages):
         files = [(n, f) for n, f in enumerate(m.get("files") or ()) if not f.get("part")]
@@ -303,23 +324,28 @@ def said_in(messages: list[dict[str, Any]], pictures: bool = False) -> list[dict
                 names.append(inside[1])
                 text = text[inside.end() :]
             m["text"] = text
+        if m.get("person") and names:
+            m = m | {"text": m["text"].removesuffix("\n".join(_note(f) for _, f in files)).rstrip()}
         if m["role"] not in ("user", "assistant") or not (m.get("text") or names):
             continue
         one = {"role": m["role"], "text": m.get("text", "")}
         found.append(one | ({"name": m["person"]} if m.get("person") else {}) | ({"files": names} if names else {}))
-        if pictures and (there := [f"{at}/{n}" for n, f in files if f.get("type") in PICTURES]):
-            found[-1]["pictures"] = there
+        if saved and files:
+            found[-1]["saved"] = _saved(at, files)
     return found
 
 
-def picture(id: str, at: int, n: int) -> tuple[str, bytes] | None:
-    """A picture in a conversation, for the people."""
+def file_in(messages: list[dict[str, Any]], at: int, n: int) -> dict[str, str] | None:
+    """A file that somebody has sent. Never what a tool has returned, because not everybody may see that."""
+    if at < len(messages) and messages[at]["role"] in ("user", "assistant"):
+        files = messages[at].get("files") or ()
+        if n < len(files) and not files[n].get("part"):
+            return dict(files[n])
+    return None
+
+
+def file_of(id: str, at: int, n: int) -> dict[str, str] | None:
+    """The same, for the people."""
     with guarded(chats._file(), chats.TABLES, ("chats", id)) as db:
         row = db.execute("select lock, messages from chats where id = ?", (id,)).fetchone()
-    try:
-        file = _messages(*row)[at]["files"][n]
-        if file["type"] in PICTURES:
-            return file["type"], base64.b64decode(file["data"])
-    except (LookupError, TypeError, ValueError):
-        pass
-    return None
+    return file_in(_messages(*row), at, n) if row else None

@@ -82,3 +82,5 @@ First version.
 - Google refuses batches for keys without billing, and the error says so now.
 - `agent.widget(files=True)`: visitors can send photos and documents, and people see the pictures at the desk.
 - `agent.telegram(..., groups=True)`: the bot answers in groups if somebody talks to it.
+- `agent.slack()` makes the agent an app in Slack: in direct messages, and in threads of channels if somebody mentions it. `surefoot slack app.py` makes the app with one link, and tries its tokens. It needs no address of its own.
+- People can send files from the desk, to the widget, Telegram and Slack. Files stay in the widget when the page is loaded again.

@@ -7,9 +7,10 @@ import pytest
 from fake_telegram import TOKEN, Telegram
 from test_api import PNG, count, helper
 
-from surefoot import File, Limits, SurefootError, desk, engine, forget, telegram, tool, waiting
+from surefoot import File, Limits, SurefootError, channels, desk, engine, forget, telegram, tool, waiting
+from surefoot.channels import split
 from surefoot.errors import ModelError
-from surefoot.telegram import as_html, split
+from surefoot.telegram import as_html
 from surefoot.testing import call
 from surefoot.waiting import Worker
 
@@ -165,7 +166,7 @@ def test_errors_of_the_model_and_limits(there, monkeypatch):
     def broken(_):
         raise ValueError("secret")
 
-    for where, name, value in ((engine, "RETRIES", 1), (engine, "BACKOFF", 0.01), (telegram, "_AGAIN", 0.01)):
+    for where, name, value in ((engine, "RETRIES", 1), (engine, "BACKOFF", 0.01), (channels, "_AGAIN", 0.01)):
         monkeypatch.setattr(where, name, value)
     agent = bot(there, *[busy] * 4, "now", broken, count)
     there.write("a")
@@ -216,31 +217,31 @@ def test_a_person_takes_over(there):
 
 
 def test_only_one_worker_asks(there, monkeypatch):
-    first, second, third = (telegram.Post([bot(there)], o) for o in ("a", "b", "c"))
-    assert (first._hold("helper"), second._hold("helper")) == (0, None)
-    first._leave()
-    assert second._hold("helper") == 0
+    first, second, third = (channels.Post([bot(there)], o) for o in ("a", "b", "c"))
+    assert (first.hold("telegram helper"), second.hold("telegram helper")) == (0, None)
+    first.leave()
+    assert second.hold("telegram helper") == 0
     now = time.time
-    monkeypatch.setattr(telegram.time, "time", lambda: now() + 40)
-    assert third._hold("helper") == 0  # the other one is gone
+    monkeypatch.setattr(channels.time, "time", lambda: now() + 40)
+    assert third.hold("telegram helper") == 0  # the other one is gone
 
 
 def test_what_comes_too_late_changes_nothing(there):
     agent = bot(there)
-    first, second = (telegram.Post([agent], o) for o in ("a", "b"))
+    first, second = (channels.Post([agent], o) for o in ("a", "b"))
     there.write("one")
-    assert first._hold("helper") == 0
-    first._leave()
-    assert first._hold("helper") is None  # a thread that was still at it
-    assert second._hold("helper") == 0
-    first._keep(agent.bots[0], there.updates)
-    assert second._take("inbox") == []
+    assert first.hold("telegram helper") == 0
+    first.leave()
+    assert first.hold("telegram helper") is None  # a thread that was still at it
+    assert second.hold("telegram helper") == 0
+    agent.bots[0].keep(first, there.updates)
+    assert second.take("inbox") == []
     for _ in range(2):
-        second._keep(agent.bots[0], there.updates)
-    (row,) = second._take("inbox")
-    second._done("inbox", row)
-    second._keep(agent.bots[0], there.updates)  # Telegram gives it again
-    assert second._take("inbox") == []
+        agent.bots[0].keep(second, there.updates)
+    (row,) = second.take("inbox")
+    second.done("inbox", row)
+    agent.bots[0].keep(second, there.updates)  # Telegram gives it again
+    assert second.take("inbox") == []
 
 
 def test_wrong_settings(there, monkeypatch):

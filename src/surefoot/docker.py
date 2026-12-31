@@ -140,7 +140,7 @@ CMD ["python", "-I", "/box.py", "/boxes"]
 
 _REQUIREMENTS = """\
 # For a fixed version, put a commit in the place of refs/heads/main.
-surefoot[server,postgres,login] @ https://github.com/rzk-mel/surefoot/archive/refs/heads/main.zip
+surefoot[server,postgres,login,slack] @ https://github.com/rzk-mel/surefoot/archive/refs/heads/main.zip
 """
 
 _ENV = """\

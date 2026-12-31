@@ -190,6 +190,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     docker.add_argument("file", nargs="?", default="app.py")
     docker.add_argument("--domain", default="", help="also HTTPS for this domain, with a certificate")
     docker.add_argument("--sandbox", action="store_true", help="also containers for Sandbox(), if they are not noticed")
+    slack = sub.add_parser("slack", help="make the app in Slack for an agent, and try its tokens")
+    slack.add_argument("file", nargs="?", default="app.py")
     sub.add_parser("client", help="write surefoot.js, with which a website or a Node program talks to `surefoot serve`")
     clear = sub.add_parser("clear", help="delete recorded runs")
     clear.add_argument("--older-than", type=float, default=0, metavar="DAYS")
@@ -336,8 +338,9 @@ def _work(args: argparse.Namespace) -> int:
     clocks = sum(len(a.schedules) for a in apps)
     if not args.once:
         names = ", ".join(a.name for a in apps)
-        if bots := [a.name for a in apps if getattr(a, "bots", ())]:
-            print(f"In Telegram: {', '.join(bots)}.", flush=True)
+        for kind in ("telegram", "slack"):
+            if there := [a.name for a in apps if any(b.kind == kind for b in getattr(a, "bots", ()))]:
+                print(f"In {kind.title()}: {', '.join(there)}.", flush=True)
         print(f"Works for {names}, with {clocks} schedules. Ctrl+C stops it in good order.", flush=True)
     _tell_waiting(list(apps))
     done, failed = work(*apps, parallel=args.parallel, once=args.once, tell=lambda text: print(text, flush=True))
@@ -738,6 +741,35 @@ def _docker(args: argparse.Namespace) -> None:
 
     print("\n".join(write(Path(args.file), args.domain.lower(), args.sandbox)))
     print("\nNext: docker compose up -d --build")
+
+
+def _slack(args: argparse.Namespace) -> None:
+    import asyncio
+
+    from .slack import Slack, look, make_app
+
+    bots = [(a, b) for a in _agents(args.file) for b in a.bots if isinstance(b, Slack)]
+    if not bots:
+        raise SurefootError(f"No agent in {args.file} is in Slack. Add this below it: agent.slack()")
+    for agent, bot in bots:
+        try:
+            bot.check()
+        except SurefootError as error:
+            print(f"""{agent.name}: {error}
+
+1. Open this page, choose your workspace, and say yes to everything:
+
+   {make_app(agent.name, agent.description or "")}
+
+2. Under "Install App", install it. Copy the "Bot User OAuth Token":
+   export {bot.bot_token}=xoxb-...
+3. Under "Basic Information", "App-Level Tokens", make one with the scope connections:write:
+   export {bot.app_token}=xapp-...
+4. Run `surefoot slack {args.file}` again. It tries the tokens.
+""")
+            raise SystemExit(1) from None
+        print(f"{agent.name}: {asyncio.run(look(bot))}")
+    print(f"\nNext: surefoot work {args.file}")
 
 
 def _client(args: argparse.Namespace) -> None:
