@@ -719,7 +719,7 @@ curl localhost:8000/agents/shop/runs -H "Authorization: Bearer $KEY" -H "Content
 
 | Address | What it does |
 | --- | --- |
-| `POST /agents/NAME/runs` | Runs it. `input`, and if you like `chat`, `stream`, `files` as `[{"name": "a.pdf", "data": "<base64>"}]` |
+| `POST /agents/NAME/runs` | Runs it. `input`, and if you like `chat`, `key`, `stream`, `files` as `[{"name": "a.pdf", "data": "<base64>"}]` |
 | `POST /agents/NAME/jobs` | Does it later and answers at once. `input`, `files`, `delay` or `at`, and `key`, so that a repeated request makes one job |
 | `GET` or `DELETE /jobs/ID` | How it stands, with the result. Or do not do it |
 | `GET` or `DELETE /agents/NAME/chats/ID` | What was said in a chat. Or forget it |
@@ -729,6 +729,8 @@ curl localhost:8000/agents/shop/runs -H "Authorization: Bearer $KEY" -H "Content
 
 - With `"stream": true` the answer is `text/event-stream` with the events `start`, `text`, `tool`, `step`, `approval`, and at the
   end `done` with everything, or `error`. If the other side leaves, the run stops at its next step.
+- **Give every message in a chat its own `key`**, such as a random text that your app makes. If the answer gets lost on the way, send
+  the same again: it is not done twice, and you get the answer that there is, or 409 while it is still being made.
 - Every request needs a key, and the agent works for the person of that key, as with `user=`. Limits, memory, approvals and
   `forget` count for them. Chats and jobs of others look as if they did not exist. For people who log in to your app:
   `API(identity=CompanyLogin(...))` takes their token instead.
@@ -756,7 +758,7 @@ api = API(
   for people keeps the connection open, so a job is better there.
 - **After a crash**, a server goes on with interrupted runs of `durable=True`, also those of other servers, and the answer gets into its chat.
   `doubt=` is as for `resume()`. When a server is ended, it puts them down first, and whoever waits gets `restart`: the
-  work goes on, so it must not be sent again.
+  work goes on. Send it again only with the same `key`.
 - `--work` also does the jobs of `later()` and `every()` in the same program. More safety: `surefoot work app.py` beside it.
 - It listens only on this computer. `--host 0.0.0.0` opens it, and then it needs something with HTTPS in front, as every cloud
   has it, or keys can be read on the way. `PORT` is respected.

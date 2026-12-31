@@ -359,11 +359,11 @@ def texts(file: str | Path, root: str) -> list[str]:
 
 def _row(id: str) -> dict[str, Any]:
     if not exists(_file()):
-        raise SurefootError(f"There is no unfinished run {id!r}.")
+        raise Taken(f"There is no unfinished run {id!r}.")
     with _open() as db:
         rows = db.execute(f"{_EVERY} where root = id and substr(id, 1, ?) = ? limit 2", (len(id), id)).fetchall()
     if not id or len(rows) != 1:
-        raise SurefootError(f"No single unfinished run starts with {id!r}.")
+        raise Taken(f"No single unfinished run starts with {id!r}.")
     return dict(zip(_NAMES, rows[0], strict=True))
 
 

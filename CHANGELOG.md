@@ -60,6 +60,6 @@ First version.
 - `bulk(..., save=...)` with a durable agent also goes on if the program died between the end of a run and the note about it.
 - Jobs that wait for an `Approval` make room for others. Hundreds can wait for days, and each one goes on when somebody has decided.
 - `surefoot serve app.py` puts agents and flows behind an address: runs, streams, chats, jobs and approvals, each for the person of the key. `API(...)` sets it up, also inside of FastAPI and others.
-- `agent.chat(user=..., id=...)` is kept, and goes on in another program, also if the first one died before the answer.
+- `agent.chat(user=..., id=...)` is kept, and goes on in another program, also if the first one died before the answer. Over HTTP, a message with a `key` can be sent again without being done twice.
 - `surefoot docker app.py` writes the files for a server, two workers and Postgres in containers.
 - Many requests with the same key at the same moment do not get into each other's way.

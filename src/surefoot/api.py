@@ -19,7 +19,7 @@ from urllib.parse import parse_qs, unquote
 from . import engine
 from .agent import Agent, AsyncStream, Runnable
 from .approvals import Approval, Case
-from .chats import ChatBusy, Kept
+from .chats import ChatBusy, Kept, shown
 from .chats import clean as clean_chats
 from .engine import Event
 from .errors import BadFile, BadValue, LimitReached, ModelError, SurefootError
@@ -255,7 +255,10 @@ class _Request:
             return Wrong(429, "limit", str(error) if self.api.details else "A limit is reached. Try again later.", 60)
         if isinstance(error, Paused):
             return Wrong(
-                503, "restart", "The server ends, and another one goes on with this. Do not send it again.", 10
+                503,
+                "restart",
+                "The server ends, and another one goes on with this. Send it again only with the same key.",
+                10,
             )
         if isinstance(error, Stopped):
             return Wrong(503, "stopped", "This is switched off at the moment.", 60)
@@ -439,6 +442,12 @@ class _Request:
                 raise Wrong(400, "wrong", 'A file is {"name": "a.pdf", "data": "<base64>"}.') from None
         return given, files
 
+    def _key(self, body: dict[str, Any]) -> str:
+        key = body.get("key") or self.headers.get("idempotency-key") or ""
+        if not isinstance(key, str) or len(key) > 200:
+            raise Wrong(400, "wrong", '"key" has to be a text of up to 200 letters.')
+        return key
+
     def _kept(self, name: str, id: Any, user: Any) -> Kept:
         app = self._app(name)
         if not isinstance(app, Agent):
@@ -451,24 +460,28 @@ class _Request:
 
     async def _run(self, name: str) -> None:
         app, body = self._app(name), await self._body()
-        given, files = self._given(app, body, {"input", "files", "chat", "stream", "user"})
+        given, files = self._given(app, body, {"input", "files", "chat", "key", "stream", "user"})
         user = self._user(body.get("user"))
         kept = self._kept(name, body["chat"], user) if body.get("chat") else None
+        key = self._key(body)
+        if key and not kept:
+            raise Wrong(400, "wrong", '"key" goes with "chat", or with a job.')
+        if key:  # the same key with something else is a new message
+            key = hashlib.sha256(json.dumps([key, given, [f.key for f in files]], default=str).encode()).hexdigest()
         if self.api.stopping or self.api.running >= self.api.parallel:
             raise Wrong(503, "busy", "Too much is going on. Try again in a moment.", 2)
         self.api.running += 1
         try:
             extra: dict[str, Any] = {"files": files} if files else {}
             if kept:
-                extra["history"] = await asyncio.to_thread(kept.take)
+                extra |= {"history": await asyncio.to_thread(kept.take, key), "_chat": kept}
+                if kept.answer:  # to a message that was sent again, because its answer got lost on the way
+                    await self._again(kept.answer, bool(body.get("stream")))
+                    return
             try:
                 engine.alone.set(True)  # for this request and what it starts
                 stream = app.astream(given, user=user, **extra)
-                if kept:
-                    await asyncio.to_thread(kept.mark, stream.active.id)
-                result = await self._follow(app, stream, bool(body.get("stream")))
-                if kept:
-                    await asyncio.to_thread(kept.put, result.messages)
+                result = await self._follow(app, stream, bool(body.get("stream")), bool(key))
             finally:
                 if kept:
                     await asyncio.shield(asyncio.to_thread(kept.let))
@@ -480,30 +493,42 @@ class _Request:
         else:
             await self._json(200, self._result(result))
 
-    async def _follow(self, app: Runnable, stream: AsyncStream, shown: bool) -> Any:
-        """Tell what happens until the end. If the other side leaves, the run stops at its next step."""
+    async def _again(self, answer: dict[str, Any], told: bool) -> None:
+        if not told:
+            await self._json(200, answer)
+            return
+        await self._stream(answer["id"])
+        await self._part("text", {"text": answer["text"]})
+        await self._part("done", answer)
+        await self.send({"type": "http.response.body", "body": b""})
+
+    async def _stream(self, id: str) -> None:
+        await self._head(200, "text/event-stream; charset=utf-8", {"X-Accel-Buffering": "no"})
+        self.begun = True
+        await self._part("start", {"id": id})
+
+    async def _follow(self, app: Runnable, stream: AsyncStream, told: bool, back: bool) -> Any:
+        """Tell what happens until the end. If the other side leaves, and will not be ``back``, the run stops."""
         gone = asyncio.create_task(self._gone())
         root = stream.active.id
-        if shown:
-            await self._head(200, "text/event-stream; charset=utf-8", {"X-Accel-Buffering": "no"})
-            self.begun = True
-            await self._part("start", {"id": root})
+        if told:
+            await self._stream(root)
         events = aiter(stream)
         now = asyncio.ensure_future(anext(events, None))
         try:
             while True:
                 watched = {now} if gone.done() else {now, gone}
                 done, _ = await asyncio.wait(watched, timeout=_QUIET, return_when=asyncio.FIRST_COMPLETED)
-                if gone in done:
+                if gone in done and not back:
                     stream.stop()
                 if now in done:
                     event = now.result()
                     if event is None:
                         break
-                    if shown and (said := self._told(event, root, isinstance(app, Agent))):
+                    if told and (said := self._told(event, root, isinstance(app, Agent))):
                         await self._part(*said)
                     now = asyncio.ensure_future(anext(events, None))
-                elif shown and not done:
+                elif told and not done:
                     await self.send({"type": "http.response.body", "body": b": still at work\n\n", "more_body": True})
             return await stream.result()
         finally:
@@ -532,11 +557,7 @@ class _Request:
         return None
 
     def _result(self, result: Any) -> dict[str, Any]:
-        made = {
-            "id": result.id, "text": result.text, "output": result.output, "stopped": result.stopped,
-            "blocked": bool(result.blocked), "files": [pack(f) for f in result.files],
-            "sources": [str(s) for s in result.sources],
-        }  # fmt: skip
+        made = shown(result)
         if self.api.details:
             made |= {"cost": result.cost, "seconds": result.seconds, "reason": result.blocked,
                      "usage": {"input": result.usage.input, "output": result.usage.output}}  # fmt: skip
@@ -548,9 +569,7 @@ class _Request:
         app, body = self._app(name), await self._body()
         given, files = self._given(app, body, {"input", "files", "user", "delay", "at", "key"})
         user = self._user(body.get("user"))
-        key = body.get("key") or self.headers.get("idempotency-key") or ""
-        if not isinstance(key, str) or len(key) > 200:
-            raise Wrong(400, "wrong", '"key" has to be a text of up to 200 letters.')
+        key = self._key(body)
         if key:  # nobody can find the jobs of others by guessing their keys
             who = "" if user is None else str(user)
             key = "api:" + hashlib.sha256(json.dumps([who, key]).encode()).hexdigest()[:32]
@@ -703,7 +722,7 @@ def describe(api: API) -> dict[str, Any]:
         agent = isinstance(app, Agent)
         about = getattr(app, "description", "") or f"Run {name}"
         sent = {"input": text if agent else {}, "user": text} | ({"files": many(file)} if agent else {})
-        talk = {"chat": text} if agent else {}
+        talk = {"chat": text, "key": text} if agent else {}
         stream = {"stream": {"type": "boolean", "description": "Get events (text/event-stream) while it happens."}}
         answers = content(result)
         answers["content"]["text/event-stream"] = {"schema": text}

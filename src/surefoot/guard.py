@@ -58,7 +58,7 @@ PARTS = {
         "select distinct root from kept",
     ),
     "chats": (
-        "select id, name, person, called, messages, made, changed, lock from chats where id = ?",
+        "select id, name, person, called, messages, made, changed, lock, run, key, answer from chats where id = ?",
         "select distinct id from chats",
     ),
     "jobs": (

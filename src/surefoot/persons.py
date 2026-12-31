@@ -75,7 +75,7 @@ def export(user: Any, files: Iterable[str | Path] = ()) -> dict[str, Any]:
     made["keys"] = every("keys", "select id, created, expires, used, revoked from keys where person = ?", who)
     made["unfinished"] = [{k: r[k] for k in ("id", "name", "status", "started", "error")}
                           for file in have.get("kept", ()) for r in _kept(file) if r["user"] == who]  # fmt: skip
-    made["chats"] = chats.listed(who)
+    made["chats"] = [{k: v for k, v in chat.items() if k != "answer"} for chat in chats.listed(who)]
     made["jobs"] = [vars(waiting._job(row)) for row in waiting.of_user(who)]
     made["connected"] = [r["service"] for r in every("wallet", "select service from wallet where user = ?", who)]
     made["sent_to"] = sent_to(who, files)
@@ -420,7 +420,7 @@ def _mentions(files: Iterable[str | Path], words: re.Pattern[str], who: str, wri
         for row in _kept(file):
             left += row["user"] != who and any(words.search(t) for t in journal.texts(file, row["id"]))
     for chat in chats.listed():
-        if chat["person"] != who and words.search(dumps(chat["messages"])):
+        if chat["person"] != who and words.search(dumps(chat["messages"]) + chat["answer"]):
             found += 1
             if write:
                 chats.rewrite(chat["id"], lambda text: _in_json(text, words) or "")

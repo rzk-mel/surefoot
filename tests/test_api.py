@@ -376,14 +376,54 @@ def test_one_message_at_a_time(monkeypatch):
     assert error(post(api, "/agents/helper/runs", {"input": "Hi", "chat": "1"}, key)) == (409, "busy")
     kept.let()
     assert post(api, "/agents/helper/runs", {"input": "Hi", "chat": "1"}, key).status_code == 200
-    # A program that has died does not hold it for ever.
-    kept.take()
+    # A program that has died does not hold it for ever, and it is too late if it was not dead.
+    late, other = chats.Kept(helper(), "ani", "1"), chats.Kept(helper(), "ani", "1")
+    late.take()
     monkeypatch.setattr(chats, "_LEASE", 0)
-    other = chats.Kept(helper(), "ani", "1")
     assert len(other.take()) == 2
-    kept.put([])  # it was not dead, but it is too late
-    other.put([{"role": "user", "text": "x"}])
-    assert kept.read() == [{"role": "user", "text": "x"}]
+    with pytest.raises(ChatBusy, match="too long"):
+        helper().run("late", user="ani", _chat=late)
+    helper().run("x", user="ani", _chat=other)
+    assert [m["text"] for m in kept.read()] == ["x", "1: x"]
+
+
+def test_a_message_that_is_sent_again():
+    asked = []
+
+    def answer(request):
+        asked.append(request)
+        return f"answer {len(asked)}"
+
+    api, path = API(helper(*[answer] * 9), public=True), "/agents/helper/runs"
+    first = post(api, path, {"input": "a", "chat": CHAT, "key": "1"}).json()
+    assert post(api, path, {"input": "a", "chat": CHAT, "key": "1"}).json() == first
+    assert post(api, path, {"input": "a", "chat": CHAT}, headers={"Idempotency-Key": "1"}).json() == first
+    found = events(post(api, path, {"input": "a", "chat": CHAT, "key": "1", "stream": True}).text)
+    assert [k for k, _ in found] == ["start", "text", "done"]
+    assert found[-1][1] == first
+    assert len(asked) == 1
+    for new in ({"input": "b", "key": "1"}, {"input": "b", "key": "2"}, {"input": "b"}, {"input": "b"}):
+        post(api, path, {"chat": CHAT, **new})
+    assert len(asked) == 5
+    assert error(post(api, path, {"input": "a", "key": "1"})) == (400, "wrong")
+
+    def broken(request):
+        raise RuntimeError
+
+    api = API(helper(broken, "ok"), public=True)  # what has failed is tried again
+    message = {"input": "a", "chat": "d" * 24, "key": "1"}
+    assert post(api, path, message).status_code == 500
+    assert post(api, path, message).json()["text"] == "ok"
+
+
+def test_the_answer_is_in_the_chat_before_the_run_is_done(monkeypatch):
+    """Or a program that dies in between would leave a payment that nobody has heard of."""
+    order = []
+    real, close = chats.finish, journal.Journal.close
+    monkeypatch.setattr(chats, "finish", lambda *a: (order.append("chat"), real(*a)))
+    monkeypatch.setattr(journal.Journal, "close", lambda *a: (order.append("run"), close(*a)))
+    helper(durable=True).chat(user="ani", id="1").run("Hi")
+    assert order == ["chat", "run"]
 
 
 def test_a_failed_answer_frees_the_chat():
@@ -652,7 +692,9 @@ def until(test, seconds=90):
         time.sleep(0.02)
 
 
-def test_who_leaves_stops_the_run():
+@pytest.mark.parametrize("key", ["", "1"])
+def test_who_leaves_stops_the_run(key):
+    """Unless the message has a key, because then it is sent again."""
     go, begun = threading.Event(), threading.Event()
     asked = []
 
@@ -675,13 +717,17 @@ def test_who_leaves_stops_the_run():
     thread.start()
     until(lambda: server.started)
     url = f"http://127.0.0.1:{server.config.port}/agents/helper/runs"
-    with httpx.stream("POST", url, json={"input": "Hi", "stream": True}) as answer:
+    message = {"input": "Hi", "chat": CHAT, "key": key}
+    with httpx.stream("POST", url, json=message | {"stream": True}) as answer:
         assert answer.status_code == 200
         assert begun.wait(60)
     time.sleep(0.3)  # the server has to hear of it first
     go.set()
     until(lambda: api.running == 0)
-    assert asked == []
+    assert len(asked) == len(key)
+    if key:
+        assert httpx.post(url, json=message).json()["text"] == "late"
+        assert len(asked) == 1
     server.should_exit = True
     thread.join(60)
 

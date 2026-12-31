@@ -176,6 +176,8 @@ class Run:
         self.recorder: Recorder | None = recorder()
         self.full = settings().record == "full"
         self.kept: Kept | None = None  # what is written down, if it has to survive a crash
+        self.before: Callable[[], Awaitable[None]] | None = None  # for the chat that waits for this run
+        self.after: Callable[[Result], Awaitable[None]] | None = None
         self.pausing = False
         self.counted: dict[str, float] = {}  # what runs inside have cost that is in the numbers of this one
 
@@ -496,6 +498,8 @@ async def _running(run: Run, durable: bool, question: str) -> AsyncIterator[None
 async def run_agent(agent: Agent, given: Message, history: list[Message], run: Run, files: Any = None) -> Result:
     """Run an agent to the end."""
     started = time.perf_counter()
+    if run.before:
+        await run.before()
     try:
         async with running(run, agent.durable, f"{given['text']}{history and dumps(history)}"):
             if run.kept and run.kept.status == "done":  # an agent inside, whose answer is known already
@@ -508,13 +512,16 @@ async def run_agent(agent: Agent, given: Message, history: list[Message], run: R
                 if run.kept and (run.kept.where or run.kept.job):
                     await _keep_result(agent, run, result)
             run.end("stopped" if result.stopped else "done", result.output)
+            if run.masking:
+                show = run.masking.show
+                result.text, result.output = show(result.text), run.masking.each(result.output, show)
+                result.messages = [run.masking.real(m) for m in result.messages]
+            result.files = run.files
+            if run.after:
+                await run.after(result)
     finally:
         await run.leave()
-    if run.masking:
-        show = run.masking.show
-        result.text, result.output = show(result.text), run.masking.each(result.output, show)
-        result.messages = [run.masking.real(m) for m in result.messages]
-    result.usage, result.cost, result.saved, result.files = run.usage, run.cost, run.saved, run.files
+    result.usage, result.cost, result.saved = run.usage, run.cost, run.saved
     result.tools = run.known.get
     result.seconds = time.perf_counter() - started
     result.log = [f"{agent.name or 'agent'} ({result.seconds:.2f}s, {_money(run)})", *run.log]
