@@ -114,7 +114,7 @@ def main(package: str) -> None:
                 lambda: (j := http.get(f"/jobs/{job}").json())["status"] == "done" and j, "done after both died"
             )
             assert done["text"] == "answer 1", done
-            assert notes("pay a ") == 1
+            assert notes("pay pay a ") == 1
             until(lambda: docker("ps", "--status", "running", "-q", "worker").count("\n") == 2, "both workers are back")
 
             # A new version while somebody waits for an answer.
@@ -133,7 +133,7 @@ def main(package: str) -> None:
                     return 0
 
             until(lambda: said() == 4, "the answer is in the chat")
-            assert notes("pay b ") == 1
+            assert notes("pay pay b ") == 1
 
             # Everything is new, apart from the volumes.
             docker("down")
