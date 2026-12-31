@@ -94,6 +94,18 @@ jobs:
         env:
           SUREFOOT_REAL_SANDBOX: podman
       - run: python scripts/check_sandbox.py
+  docker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.15"
+      - run: python -m pip install .
+      - run: python scripts/check_docker.py "https://github.com/$GITHUB_REPOSITORY/archive/$COMMIT.zip"
+        env:
+          COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
   package:
     runs-on: ubuntu-latest
     timeout-minutes: 10

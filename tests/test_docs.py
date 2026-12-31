@@ -53,3 +53,15 @@ def test_the_guide_uses_real_parameters_for_documents():
         assert name in inspect.signature(Knowledge).parameters
     for ending in set(READERS) - {".markdown", ".yml", ".htm"}:
         assert ending in text
+
+
+def test_the_guide_uses_real_parameters_for_the_api():
+    text = GUIDE.partition("## Behind an address")[2].partition("\n## ")[0]
+    real = inspect.signature(surefoot.API).parameters
+    for name in ("identity", "services", "origins", "parallel", "max_body", "public", "details", "doubt", "keep_chats"):
+        assert f"{name}=" in text
+        assert name in real
+    server = inspect.getsource(inspect.getmodule(surefoot.API))
+    for name in ("wrong", "file", "not_allowed", "unknown", "busy", "limit", "model", "stopped", "restart"):
+        assert f'"{name}"' in server
+        assert f"`{name}`" in text

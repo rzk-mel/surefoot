@@ -6,12 +6,15 @@ import asyncio
 import datetime as dt
 import queue
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Iterator, Mapping
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, Self
 
 from .actions import Action, undo_run
 from .approvals import Approval
 from .auto import Auto
+from .chats import Kept as Conversation
+from .chats import finish
 from .earned import Earned
 from .engine import Answer, Ask, Event, Result, Run, run_agent
 from .errors import SurefootError
@@ -100,6 +103,7 @@ class Runnable:
             made.kept = Kept(journal, made, job=row["place"])
             await asyncio.to_thread(made.kept.load, row)
             made.input = made.kept.input.get("question", made.kept.input.get("given"))
+            made.after = in_thread(partial(finish, made.id))  # a chat may wait for it
             token = deciding.set(doubt)
             try:
                 return await self._revive(made)
@@ -343,7 +347,7 @@ class Agent(Runnable):
     def _start(self, given: Any, emit: Emit | None, **extra: Any) -> tuple[Run, Awaitable[Result]]:
         history: list[Message] | None = extra.pop("history", None)
         user, files = extra.pop("user", None), extra.pop("files", None)
-        from_outside = extra.pop("outside", False)
+        from_outside, chat = extra.pop("outside", False), extra.pop("_chat", None)
         if extra:
             raise TypeError(f"unknown argument {next(iter(extra))!r}")
         if not isinstance(given, str):
@@ -357,6 +361,8 @@ class Agent(Runnable):
         if from_outside:
             message["origin"] = "the request"
         self._ready(run)
+        if chat:
+            chat.join(run)
         return run, run_agent(self, message, list(history or ()), run, files)
 
     def _ready(self, run: Run) -> None:
@@ -395,9 +401,12 @@ class Agent(Runnable):
         self._ready(run)
         return run_agent(self, {"role": "user", "text": ""}, [], run)
 
-    def chat(self, messages: list[Message] | None = None, *, user: Any = None) -> Chat:
-        """A conversation that remembers what was said."""
-        return Chat(self, messages, user)
+    def chat(self, messages: list[Message] | None = None, *, user: Any = None, id: str = "") -> Chat:
+        """A conversation that remembers what was said.
+
+        With an ``id`` it is kept in .surefoot or Postgres, and goes on in another program with the same user and id.
+        """
+        return Chat(self, messages, user, id)
 
     def copy(self, **changes: Any) -> Agent:
         """The same agent with some settings changed."""
@@ -430,28 +439,62 @@ class Agent(Runnable):
 class Chat:
     """A conversation with an agent. ``messages`` can be saved as JSON and passed back later."""
 
-    def __init__(self, agent: Agent, messages: list[Message] | None = None, user: Any = None) -> None:
-        self.agent, self.messages, self.user = agent, list(messages or ()), user
+    def __init__(self, agent: Agent, messages: list[Message] | None = None, user: Any = None, id: str = "") -> None:
+        self.agent, self.messages, self.user, self.kept = agent, list(messages or ()), user, None
+        if id:
+            if messages:
+                raise SurefootError("A chat with an id has its own messages.")
+            self.kept = Conversation(agent, user, id)
+            self.messages = self.kept.read()
 
     def run(self, text: str, files: Any = None) -> Result:
-        return self._keep(self.agent.run(text, history=self.messages, user=self.user, files=files))
+        result: Result = self.stream(text, files).result()
+        return result
 
     async def arun(self, text: str, files: Any = None) -> Result:
-        return self._keep(await self.agent.arun(text, history=self.messages, user=self.user, files=files))
+        await asyncio.to_thread(self._begin)
+        try:
+            return self._keep(await self.agent.arun(text, **self._with(files)))
+        finally:
+            await asyncio.shield(asyncio.to_thread(self._end))
 
     def stream(self, text: str, files: Any = None) -> Stream:
-        made = self.agent.stream(text, history=self.messages, user=self.user, files=files)
+        self._begin()
+        try:
+            made = self.agent.stream(text, **self._with(files))
+        except BaseException:
+            self._end()
+            raise
         made.then = self._keep
+        made._future.add_done_callback(self._end)
         return made
 
     def astream(self, text: str, files: Any = None) -> AsyncStream:
-        made = self.agent.astream(text, history=self.messages, user=self.user, files=files)
+        self._begin()
+        try:
+            made = self.agent.astream(text, **self._with(files))
+        except BaseException:
+            self._end()
+            raise
         made.then = self._keep
+        made._task.add_done_callback(self._end)
         return made
+
+    def _with(self, files: Any) -> dict[str, Any]:
+        return {"history": self.messages, "user": self.user, "files": files, "_chat": self.kept}
+
+    def _begin(self) -> None:
+        """Another program may have gone on with this chat, and only one message can be answered at a time."""
+        if self.kept:
+            self.messages = self.kept.take()
 
     def _keep(self, result: Result) -> Result:
         self.messages = result.messages
         return result
+
+    def _end(self, _: Any = None) -> None:
+        if self.kept:
+            self.kept.let()
 
 
 class _Live:

@@ -100,13 +100,18 @@ class Keys(Identity):
         if not found:
             raise wrong
         with self._open() as db:
-            row = db.execute("select person, hash, expires, revoked from keys where id = ?", (found[1],)).fetchone()
+            row = db.execute(
+                "select person, hash, expires, revoked, used from keys where id = ?", (found[1],)
+            ).fetchone()
             if row is None or not hmac.compare_digest(row[1], _print(found[0])):
                 raise wrong
             if row[3] is not None or (row[2] is not None and time.time() >= row[2]):
                 raise wrong
-            db.execute("update keys set used = ? where id = ?", (time.time(), found[1]))
-            return Person(row[0], "key")
+        if time.time() - (row[4] or 0) > 60:
+            # Apart from reading, or two requests at the same moment get into each other's way.
+            with self._open(write=True) as db:
+                db.execute("update keys set used = ? where id = ?", (time.time(), found[1]))
+        return Person(row[0], "key")
 
     def list(self) -> list[dict[str, Any]]:
         """All keys, without the secret part."""

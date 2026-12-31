@@ -133,7 +133,7 @@ def _driver() -> Any:
     try:
         import psycopg
     except ImportError:
-        raise SurefootError('For Postgres, install its driver: pip install "surefoot[postgres]"') from None
+        raise SurefootError('For Postgres, install its driver: pip install "psycopg[binary]"') from None
     return psycopg
 
 

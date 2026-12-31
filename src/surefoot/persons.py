@@ -12,7 +12,7 @@ from contextlib import closing
 from pathlib import Path
 from typing import Any
 
-from . import actions, approvals, audit, identity, journal, limits, memory, waiting, wallet
+from . import actions, approvals, audit, chats, identity, journal, limits, memory, waiting, wallet
 from .database import begin, file_of, open_database, rows_of, tables_of
 from .errors import SurefootError
 from .guard import clean_marks, drop_part, guarded, remember_forgotten, when_forgotten
@@ -75,6 +75,7 @@ def export(user: Any, files: Iterable[str | Path] = ()) -> dict[str, Any]:
     made["keys"] = every("keys", "select id, created, expires, used, revoked from keys where person = ?", who)
     made["unfinished"] = [{k: r[k] for k in ("id", "name", "status", "started", "error")}
                           for file in have.get("kept", ()) for r in _kept(file) if r["user"] == who]  # fmt: skip
+    made["chats"] = [{k: v for k, v in chat.items() if k != "answer"} for chat in chats.listed(who)]
     made["jobs"] = [vars(waiting._job(row)) for row in waiting.of_user(who)]
     made["connected"] = [r["service"] for r in every("wallet", "select service from wallet where user = ?", who)]
     made["sent_to"] = sent_to(who, files)
@@ -150,6 +151,7 @@ def forget_again(files: Iterable[str | Path] = ()) -> dict[str, int]:
             names |= {r["name"][2:] for r in _rows(file, query, ())}
     for file in _files(files).get("kept", ()):
         names |= {r["user"] for r in _kept(file) if r["user"]}
+    names |= {c["person"] for c in chats.listed() if c["person"]}
     names |= {str(j.user) for j in waiting.listed(limit=1_000_000) if j.user is not None}
     total = dict[str, int]()
     found = when_forgotten(Path(settings().path), sorted(names))
@@ -182,6 +184,10 @@ def _forget(who: str, files: Iterable[str | Path], before: float, marks: list[st
         with guarded(file, identity.TABLES, ("keys",), write=True, wipe=True) as db:
             query = "delete from keys where person = ? and created < ?"
             add("keys", db.execute(query, (who, before)).rowcount)
+    for chat in chats.listed(who):
+        if chat["made"] < before:
+            chats._delete(chat["id"])
+            add("chats", 1)
     for row in waiting.of_user(who):
         if row["made"] < before:  # one that is at work stops at its next step, because its run is gone, too
             waiting.delete(row["id"], row["name"], row["kind"])
@@ -302,7 +308,8 @@ def find_mentions(user: Any, texts: Iterable[str] = (), files: Iterable[str | Pa
 def find_in_files(user: Any, texts: Iterable[str], files: Iterable[str | Path] = ()) -> FileMentions:
     """Read the pictures, PDFs and other files in the runs of others, and say which show one of these texts.
 
-    It happens on this computer and takes about a second for each picture: pip install "surefoot[mask]".
+    It happens on this computer and takes about a second for each picture: pip install rapidocr onnxruntime pillow
+    pypdf pypdfium2.
     """
     flush()
     return look_into(kept_files(_files(files).get("runs", ()), name_of(user)), texts)
@@ -412,6 +419,11 @@ def _mentions(files: Iterable[str | Path], words: re.Pattern[str], who: str, wri
     for file in have.get("kept", ()):  # a run that somebody goes on with must find what it has written
         for row in _kept(file):
             left += row["user"] != who and any(words.search(t) for t in journal.texts(file, row["id"]))
+    for chat in chats.listed():
+        if chat["person"] != who and words.search(dumps(chat["messages"]) + chat["answer"]):
+            found += 1
+            if write:
+                chats.rewrite(chat["id"], lambda text: _in_json(text, words) or "")
     for job in waiting.listed(limit=1_000_000):
         if str(job.user or "") == who or not words.search(dumps([job.input, job.output, job.text, job.error])):
             continue

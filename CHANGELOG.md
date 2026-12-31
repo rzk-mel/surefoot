@@ -59,3 +59,7 @@ First version.
 - `agent.later(...)` puts work into a queue, `agent.every("mon-fri 08:00", ...)` does it again and again, and `surefoot work app.py` is the worker. `surefoot jobs` and `surefoot schedule` show what there is. The same for flows.
 - `bulk(..., save=...)` with a durable agent also goes on if the program died between the end of a run and the note about it.
 - Jobs that wait for an `Approval` make room for others. Hundreds can wait for days, and each one goes on when somebody has decided.
+- `surefoot serve app.py` puts agents and flows behind an address: runs, streams, chats, jobs and approvals, each for the person of the key. `API(...)` sets it up, also inside of FastAPI and others.
+- `agent.chat(user=..., id=...)` is kept, and goes on in another program, also if the first one died before the answer. Over HTTP, a message with a `key` can be sent again without being done twice.
+- `surefoot docker app.py` writes the files for a server, two workers and Postgres in containers.
+- Many requests with the same key at the same moment do not get into each other's way.

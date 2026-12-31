@@ -57,6 +57,10 @@ PARTS = {
         "from kept_calls c join kept k on k.id = c.run where k.root = ?1 order by 1, 2, 3",
         "select distinct root from kept",
     ),
+    "chats": (
+        "select id, name, person, called, messages, made, changed, lock, run, key, answer from chats where id = ?",
+        "select distinct id from chats",
+    ),
     "jobs": (
         "select id, kind, name, user, given, once, first, due, made, status, tries, most, owner, begun, ended, result, "
         "error, wish, lock from jobs where id = ?",

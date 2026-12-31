@@ -25,3 +25,7 @@ class NeedsApproval(SurefootError):
 
 class BadValue(SurefootError):
     """A value does not fit its type."""
+
+
+class BadFile(SurefootError):
+    """A file that was given with a question is damaged, or of a kind that nobody can read."""

@@ -1,6 +1,6 @@
 """Measure how many names and addresses a finder sees, and what it hides by mistake. Downloads its model once.
 
-pip install "surefoot[names]"
+pip install "surefoot[names] @ git+https://github.com/rzk-mel/surefoot"
 python scripts/check_names.py gliner/urchade/gliner_multi_pii-v1
 
 Everything here is made up. Names, addresses and sentences are in two halves: settings may be chosen with the first one
