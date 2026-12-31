@@ -37,7 +37,7 @@ from .when import When, moment_of
 if TYPE_CHECKING:
     from pathlib import Path
 
-    from .agent import Runnable
+    from .agent import Agent, Runnable
 
 TABLES = """
 create table if not exists jobs (
@@ -243,6 +243,16 @@ def _cipher(lock: str) -> Any:
 
 _ciphers: dict[str, Any] = {}
 _my_lock: dict[str, str] = {}  # one key for all jobs of this program, because making one takes a moment
+
+
+def inside(app: Runnable) -> list[Agent]:
+    """The agents that do the work, also inside of flows in flows."""
+    from .agent import Agent, Runnable
+
+    steps = getattr(app, "steps", None)
+    if steps is None:
+        return [app] if isinstance(app, Agent) else []
+    return [a for s in steps.values() if isinstance(s.work, Runnable) for a in inside(s.work)]
 
 
 def _new_lock(what: Runnable) -> str:

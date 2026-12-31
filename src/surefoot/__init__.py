@@ -14,6 +14,8 @@ if TYPE_CHECKING:
     from .approvals import Approval as Approval
     from .auto import Auto as Auto
     from .chats import ChatBusy as ChatBusy
+    from .client import Client as Client
+    from .client import ServerError as ServerError
     from .earned import Earned as Earned
     from .engine import Ask as Ask
     from .engine import Event as Event
@@ -84,6 +86,8 @@ _HOME = {
     "Flow": "flow",
     "API": "api",
     "ChatBusy": "chats",
+    "Client": "client",
+    "ServerError": "client",
     "Job": "waiting",
     "awork": "waiting",
     "work": "waiting",

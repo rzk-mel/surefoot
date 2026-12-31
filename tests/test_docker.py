@@ -56,3 +56,34 @@ def test_wrong_files():
     Path('a" b.py').write_text("", "utf-8") if os.name != "nt" else Path("a b.py").write_text("", "utf-8")
     with pytest.raises(SurefootError, match="a name of letters"):
         write(next(Path().glob("a*.py")))
+
+
+def test_https_and_the_sandbox(capsys):
+    Path("app.py").write_text("agent = Agent(tools=[Sandbox()])", "utf-8")
+    main(["docker", "--domain", "agents.example.com"])
+    compose = yaml.safe_load(Path("compose.yaml").read_text("utf-8"))
+    services = compose["services"]
+    assert "@" not in Path("compose.yaml").read_text("utf-8").replace("@database", "")
+    assert "--from agents.example.com --to server:8000" in services["https"]["command"]
+    assert services["sandbox"]["network_mode"] == "none"
+    assert services["sandbox"]["volumes"] == ["boxes:/boxes"]
+    assert "env_file" not in services["sandbox"]
+    assert services["server"]["environment"]["SUREFOOT_SANDBOX"] == "/boxes"
+    used = {v.split(":")[0] for s in services.values() for v in s.get("volumes", [])}
+    assert used == set(compose["volumes"])
+    compile(Path("sandbox/box.py").read_text("utf-8"), "box.py", "exec")
+    assert "/boxes" in Path("sandbox/Dockerfile").read_text("utf-8")
+    assert "agents.example.com point to" in capsys.readouterr().out
+    main(["docker", "--domain", "agents.example.com"])
+    assert "give it another name" in capsys.readouterr().out
+
+
+def test_without_them_they_are_not_there():
+    Path("app.py").write_text("# Sandbox is not used", "utf-8")
+    main(["docker"])
+    text = Path("compose.yaml").read_text("utf-8")
+    assert "@" not in text.replace("@database", "")
+    assert set(yaml.safe_load(text)["services"]) == {"server", "worker", "database"}
+    assert not Path("sandbox").exists()
+    for wrong in ("a b.com", "x; rm -rf /", "nodots", "https://a.com", "a.com/x"):
+        assert main(["docker", "--domain", wrong]) == 1

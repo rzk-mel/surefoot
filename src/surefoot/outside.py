@@ -36,6 +36,7 @@ class Offer:
     schema: dict[str, Any]
     call: Callable[[dict[str, Any]], Awaitable[Any]]
     tags: tuple[str, ...] = ()  # other words for only= and read=
+    once: bool = False  # the service itself takes care that a repeated call does nothing twice
 
 
 class OutsideTool(Tool):
@@ -149,7 +150,7 @@ class Source:
     def _tool(self, offer: Offer) -> Tool:
         reads, repeat = (bool({offer.name, *offer.tags} & set(names)) for names in (self.read, self.repeat))
         return OutsideTool(offer, plain_name(f"{self.name}_{offer.name}" if self.name else offer.name), reads,
-                           self.timeout, self.label, self.trusted, self, repeat)  # fmt: skip
+                           self.timeout, self.label, self.trusted, self, repeat or offer.once)  # fmt: skip
 
     def __repr__(self) -> str:
         return f"{type(self).__name__}({self.label})"

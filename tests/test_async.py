@@ -11,6 +11,7 @@ import pytest
 from surefoot import (
     Agent,
     Approval,
+    Client,
     Flow,
     Job,
     Keys,
@@ -37,6 +38,7 @@ PAIRS = {
     Job: ["refresh", "result", "cancel", "again", "decide"],
     Flow: ["run", "bulk", "resume", "resume_all", "interrupted"],
     Chat: ["run"],
+    Client: ["run", "later", "job", "cancel", "messages", "forget", "waiting", "decide"],
     Result: ["undo"],
     Knowledge: ["search"],
     Sandbox: ["run"],

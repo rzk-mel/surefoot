@@ -63,3 +63,6 @@ First version.
 - `agent.chat(user=..., id=...)` is kept, and goes on in another program, also if the first one died before the answer. Over HTTP, a message with a `key` can be sent again without being done twice.
 - `surefoot docker app.py` writes the files for a server, two workers and Postgres in containers.
 - Many requests with the same key at the same moment do not get into each other's way.
+- `Client` for Python and `surefoot client` for JavaScript talk to `surefoot serve`, and send again what got lost, without doing it twice.
+- `surefoot docker --domain ...` adds HTTPS, and `Sandbox()` works in those containers, each of which runs one piece of code and starts again empty.
+- `from_openapi` sends an `Idempotency-Key` by itself where a service takes one, or with `once=`, so that nobody has to look after a crash. `surefoot tools`, `serve` and `work` name the tools that would wait for you.

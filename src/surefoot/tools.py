@@ -45,6 +45,13 @@ class Tool:
     hands_over = False  # True for agents, whose own tools are checked by themselves
     source = ""  # where it comes from, if it is not a function in this program
 
+    @property
+    def after_crash(self) -> str:
+        """After a crash in the middle of it, a durable run does it "again", "looks", or "waits" for you."""
+        if self.effect == "read" or self.repeat or self.hands_over:
+            return "again"
+        return "looks" if self.was_done else "waits"
+
     def __init__(
         self,
         function: Callable[..., Any],

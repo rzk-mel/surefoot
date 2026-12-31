@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import re
+import secrets
 import warnings
 from collections.abc import Callable, Iterable
 from functools import partial
@@ -13,6 +15,7 @@ from typing import Any
 from urllib.parse import quote, urljoin, urlsplit
 
 from .errors import BadValue, SurefootError
+from .journal import call_id
 from .models.base import _client
 from .outside import Offer, Source, headers_with, plain_name
 
@@ -33,6 +36,7 @@ def from_openapi(
     timeout: float = 30,
     trusted: bool = False,
     as_user: Callable[[Any], Any] | None = None,
+    once: str = "",
 ) -> Source:
     """The operations of a web API, for ``Agent(tools=[from_openapi(...)])``.
 
@@ -50,16 +54,23 @@ def from_openapi(
         timeout: Seconds for one request.
         as_user: Gets the user and returns the token of that user, so that the service sees who it is and allows only
             what this person may do: ``as_user=Wallet().of("crm")``, or a function of your own.
+        once: The name of the header in which the service takes a key for each request, so that it does nothing twice,
+            such as ``"Idempotency-Key"``. surefoot sends the same key again after a crash. If the description
+            lists this header, it happens by itself.
         trusted: Nobody outside can write what it returns. See ``Agent(outside=...)``.
     """
     made = OpenAPI(spec, name, base_url, key, headers, only, read, timeout, repeat)
     if as_user and (key or "authorization" in {h.lower() for h in headers or {}}):
         raise SurefootError("as_user= goes without key= and Authorization.")
-    made.trusted, made.as_user = trusted, as_user
+    if once and not re.fullmatch(r"[\w-]+", once):
+        raise SurefootError(f"once= is the name of a header, not {once!r}.")
+    made.trusted, made.as_user, made.once = trusted, as_user, once
     return made
 
 
 class OpenAPI(Source):
+    once = ""
+
     def __init__(
         self,
         spec: str | Path | dict[str, Any],
@@ -101,8 +112,10 @@ class OpenAPI(Source):
                     warnings.warn(f"{self.label}: {called!r} is left out: {error}", stacklevel=2)
                     continue
                 about = work.get("description") or work.get("summary") or f"{method.upper()} {path}"
-                call = partial(self._call, method.upper(), base, path, places)
-                made[called] = Offer(called, about.strip(), schema, call, (method.upper(), *work.get("tags", ())))
+                once = _take_out(schema, places) or (self.once if method != "get" else "")
+                call = partial(self._call, method.upper(), base, path, places, once)
+                tags = (method.upper(), *work.get("tags", ()))
+                made[called] = Offer(called, about.strip(), schema, call, tags, once=bool(once))
         return list(made.values())
 
     async def _load(self) -> dict[str, Any]:
@@ -150,11 +163,12 @@ class OpenAPI(Source):
         except httpx.TransportError as error:
             raise SurefootError(f"{self.label} cannot be reached: {error!r}") from error
 
-    async def _call(self, method: str, base: str, path: str, places: dict[str, str], arguments: dict[str, Any]) -> Any:
+    async def _call(self, method: str, base: str, path: str, places: dict[str, str], once: str,
+                    arguments: dict[str, Any]) -> Any:  # fmt: skip
         if unknown := [a for a in arguments if a not in places]:
             raise BadValue(f"unknown field {unknown[0]}; allowed: {', '.join(places) or 'none'}")
         query: list[tuple[str, str]] = []
-        headers: dict[str, str] = {}
+        headers: dict[str, str] = {once: _once()} if once else {}
         for name, value in arguments.items():
             if value is None or places[name] == "body":
                 continue
@@ -180,6 +194,25 @@ class OpenAPI(Source):
             where = response.headers.get("location")
             raise BadValue(f"the API answered {response.status_code}: {text[:_CUT] or where or 'no details'}")
         return text or f"done ({response.status_code})"
+
+
+def _once() -> str:
+    """The same for the same call, also after a crash, and different for every other one."""
+    try:
+        return hashlib.sha256(call_id().encode()).hexdigest()[:48]
+    except SurefootError:  # the tool was called from normal code
+        return secrets.token_hex(24)
+
+
+def _take_out(schema: dict[str, Any], places: dict[str, str]) -> str:
+    """The header for such a key, if the operation has one. The model has nothing to do with it."""
+    for name, place in places.items():
+        if place == "header" and name.lower() in ("idempotency-key", "x-idempotency-key"):
+            del places[name]
+            del schema["properties"][name]
+            schema["required"] = [r for r in schema["required"] if r != name]
+            return name
+    return ""
 
 
 def _is_url(value: Any) -> bool:

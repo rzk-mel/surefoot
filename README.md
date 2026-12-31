@@ -60,7 +60,8 @@ surefoot dev
 | Work for later, tried again if it fails | `agent.later("Write the report", delay="2h")` and `surefoot work app.py` |
 | Every morning at 8 | `agent.every("mon-fri 08:00", "Report", zone="Asia/Jakarta")` |
 | Agents behind an address, for an app or website | `surefoot serve app.py` |
-| Containers with a server, workers and Postgres | `surefoot docker app.py` |
+| To use them from Python, a website or Node | `Client("https://...", key)`, and `surefoot client` for JavaScript |
+| Containers with a server, workers and Postgres | `surefoot docker app.py`, with HTTPS: `--domain agents.example.com` |
 | A chat that goes on in another program | `agent.chat(user="ani", id="1")` |
 | To run on several servers or in the cloud | `SUREFOOT_DATABASE=postgresql://...` |
 | Async code, such as FastAPI | `await agent.arun(...)`, `agent.astream(...)`, `await agent.abulk(...)` |
@@ -228,7 +229,10 @@ curl localhost:8000/agents/assistant/runs -H "Authorization: Bearer $KEY" \
   -H "Content-Type: application/json" -d '{"input": "Hello", "chat": "1"}'
 ```
 
-On GitHub, a test starts these containers for every change, kills both workers in the middle of a job, and replaces the server
+With `--domain agents.example.com` it also gets a certificate for HTTPS, and if an agent uses `Sandbox()`, there are containers
+in which the code of the model runs, without network and without your data.
+
+On GitHub, a test starts these containers for every change, tries to break out of the sandbox in 15 ways, kills both workers in the middle of a job, and replaces the server
 while somebody waits for an answer. The payment in it is made once. We also killed two servers 83 times at random moments while
 12 people wrote 5,419 messages, each with a payment, with files and with Postgres: every message has one answer and one payment.
 

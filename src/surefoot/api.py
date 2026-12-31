@@ -24,7 +24,6 @@ from .chats import clean as clean_chats
 from .engine import Event
 from .errors import BadFile, BadValue, LimitReached, ModelError, SurefootError
 from .files import File, pack
-from .flow import Flow
 from .guard import Tampered
 from .identity import Identity, Keys, NotProven, Person
 from .journal import _LEASE, Paused, Taken, pause_all
@@ -32,7 +31,7 @@ from .outside import plain_name
 from .schema import plain
 from .switch import Stopped
 from .tools import seconds_of
-from .waiting import Job
+from .waiting import Job, inside
 
 log = logging.getLogger("surefoot.api")
 Receive = Callable[[], Awaitable[dict[str, Any]]]
@@ -107,7 +106,7 @@ class API:
                 raise SurefootError("Everything behind an address needs a name: Agent(..., name=...).")
             if name in self.apps:
                 raise SurefootError(f"Two things to serve are called {name!r}.")
-            for one in _inside(app):
+            for one in inside(app):
                 _refuse_questions(one, "The API")
             self.apps[name] = app
 
@@ -200,13 +199,6 @@ class API:
             except Exception:
                 log.exception("Old chats could not be deleted")
             await asyncio.sleep(3600)
-
-
-def _inside(app: Runnable) -> list[Agent]:
-    """The agents that do the work, also inside of flows in flows."""
-    if isinstance(app, Flow):
-        return [a for s in app.steps.values() if isinstance(s.work, Runnable) for a in _inside(s.work)]
-    return [app] if isinstance(app, Agent) else []
 
 
 # -- one request -----------------------------------------------------------
@@ -632,7 +624,7 @@ class _Request:
     def _rules(self) -> list[Approval]:
         found: dict[int, Approval] = {}
         for app in self.api.apps.values():
-            for agent in _inside(app):
+            for agent in inside(app):
                 if agent.approval:
                     found[id(agent.approval)] = agent.approval
         return list(found.values())
@@ -731,7 +723,14 @@ def describe(api: API) -> dict[str, Any]:
         }
         times = {"delay": text, "at": text, "key": text}
         paths[f"/agents/{name}/jobs"] = {
-            "post": does(f"later_{name}", f"{about}, later", content(job), thing(["input"], **sent, **times), "202")
+            "post": does(
+                f"later_{name}",
+                f"{about}, later",
+                content(job),
+                thing(["input"], **sent, **times),
+                "202",
+                more=[{"name": "Idempotency-Key", "in": "header", "schema": text}],
+            )
         }
         if agent:
             said = thing(messages=many(thing(role=text, text=text)))

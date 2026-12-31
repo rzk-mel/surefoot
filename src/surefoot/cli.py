@@ -187,6 +187,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     serve.add_argument("--tools", action="store_true", help="also offer the @tool functions of the file")
     docker = sub.add_parser("docker", help="write a Dockerfile and a compose.yaml with a server, workers and Postgres")
     docker.add_argument("file", nargs="?", default="app.py")
+    docker.add_argument("--domain", default="", help="also HTTPS for this domain, with a certificate")
+    docker.add_argument("--sandbox", action="store_true", help="also containers for Sandbox(), if they are not noticed")
+    sub.add_parser("client", help="write surefoot.js, with which a website or a Node program talks to `surefoot serve`")
     clear = sub.add_parser("clear", help="delete recorded runs")
     clear.add_argument("--older-than", type=float, default=0, metavar="DAYS")
     prices = sub.add_parser("prices", help="list the known prices")
@@ -333,9 +336,22 @@ def _work(args: argparse.Namespace) -> int:
     if not args.once:
         names = ", ".join(a.name for a in apps)
         print(f"Works for {names}, with {clocks} schedules. Ctrl+C stops it in good order.", flush=True)
+    _tell_waiting(list(apps))
     done, failed = work(*apps, parallel=args.parallel, once=args.once, tell=lambda text: print(text, flush=True))
     print(f"{done} done, {failed} failed or in doubt")
     return int(args.once and failed > 0)
+
+
+def _tell_waiting(apps: list[Any], jobs: bool = True) -> None:
+    """Better to hear it now than after a crash."""
+    from .waiting import inside
+
+    names = {t.name: 0 for app in apps if jobs or app.durable for a in inside(app) for t in a.tools.values()
+             if t.after_crash == "waits"}  # fmt: skip
+    if names:
+        print(f"If the program dies in the middle of {', '.join(names)}, nobody knows whether it was done, and the run "
+              "waits for you. was_done= can look by itself: `surefoot guide`, \"Go on after a crash\".",
+              file=sys.stderr)  # fmt: skip
 
 
 def _jobs(args: argparse.Namespace) -> None:
@@ -692,6 +708,8 @@ def _tools(args: argparse.Namespace) -> None:
             where = f"  [{t.source}]" if t.source else ""
             about = " ".join(t.description.split())[:80]
             print(f"  {'asks first' if t.ask else 'runs freely':<12} {t.name:<32} {about}{where}")
+        if waits := [t.name for t in agent.tools.values() if t.after_crash == "waits"]:
+            print(f"  After a crash in the middle of these, a durable run waits for you: {', '.join(waits)}")
 
 
 def _lock(args: argparse.Namespace) -> None:
@@ -710,8 +728,16 @@ def _lock(args: argparse.Namespace) -> None:
 def _docker(args: argparse.Namespace) -> None:
     from .docker import write
 
-    print("\n".join(write(Path(args.file))))
+    print("\n".join(write(Path(args.file), args.domain.lower(), args.sandbox)))
     print("\nNext: docker compose up -d --build")
+
+
+def _client(args: argparse.Namespace) -> None:
+    file = Path("surefoot.js")
+    if file.exists():
+        raise SurefootError(f"{file} is there already.")
+    file.write_text(Path(__file__).with_name("client.js").read_text("utf-8"), "utf-8")
+    print(f"Wrote {file}. It begins with an example.")
 
 
 def _serve(args: argparse.Namespace) -> None:
@@ -737,6 +763,7 @@ def _serve(args: argparse.Namespace) -> None:
         print("Everybody who can reach this server can use it, and spend your money.", file=sys.stderr)
     elif api.identity:
         print("Who wants to use it needs a key: surefoot key add NAME", file=sys.stderr)
+    _tell_waiting(list(api.apps.values()), api.work)
     serve(api, args.host, args.port or int(os.environ.get("PORT") or 8000))
 
 

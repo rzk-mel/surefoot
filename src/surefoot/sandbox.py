@@ -5,51 +5,28 @@ from __future__ import annotations
 import asyncio
 import base64
 import contextlib
+import inspect
 import json
 import os
 import re
 import secrets
 import shutil
 import time
+import warnings
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from .box import INSIDE
 from .errors import SurefootError
 from .files import File, Handed, open_file
 from .tools import Tool, seconds_of
 
 _START = 20  # seconds that the container itself may need
-# Runs inside. It gets the code and the files as JSON, and gives back what was printed and what is new.
-_INSIDE = """
-import base64, json, os, subprocess, sys
-given = json.load(sys.stdin)
-for name, data in given["files"].items():
-    with open(name, "wb") as f:
-        f.write(base64.b64decode(data))
-with open("main.py", "w", encoding="utf-8") as f:
-    f.write(given["code"])
-def look():
-    return {n: (s.st_size, s.st_mtime_ns) for n in os.listdir(".") if os.path.isfile(n) and not os.path.islink(n)
-            for s in [os.stat(n)]}
-before, ended = look(), None
-with open("/tmp/said", "wb") as out:
-    try:
-        ended = subprocess.run([sys.executable, "-u", "main.py"], stdout=out, stderr=out, stdin=subprocess.DEVNULL,
-                               timeout=given["seconds"]).returncode
-    except subprocess.TimeoutExpired:
-        pass
-with open("/tmp/said", "rb") as f:
-    said = f.read(given["most"] + 1)
-files, room = {}, given["room"]
-for name, about in sorted(look().items()):
-    if name != "main.py" and before.get(name) != about and about[0] <= room:
-        room -= about[0]
-        with open(name, "rb") as f:
-            files[name] = base64.b64encode(f.read()).decode()
-json.dump({"said": said.decode("utf-8", "replace"), "ended": ended, "files": files}, sys.stdout)
-"""
+_PATIENCE = 120  # seconds to wait for a free container, if there is a fixed number of them
+BOXES = "SUREFOOT_SANDBOX"  # the folder in which they can be found
+_told = False
 
 
 @dataclass(slots=True)
@@ -66,7 +43,8 @@ class Sandbox:
     """A place for code that nobody has read. ``Agent(tools=[Sandbox()])`` lets the model write and run Python.
 
     Every run gets a new container without network, without your files and environment variables, as a user without
-    rights, and with limits for time, memory, processes and disk. It needs Docker or Podman.
+    rights, and with limits for time, memory, processes and disk. It needs Docker or Podman. In the containers of
+    `surefoot docker` it uses those that are made for it there, and then ``compose.yaml`` sets the image and the limits.
 
     Args:
         image: What is installed in it. Make your own with the packages that you need.
@@ -127,7 +105,7 @@ class Sandbox:
             "--ipc", "none", "--ulimit", "nofile=1024:1024", "--log-driver", "none", "--workdir", "/work",
             "--env", "HOME=/work", "--env", "PYTHONDONTWRITEBYTECODE=1",
             *(["--runtime", self.runtime] if self.runtime else []),
-            "--entrypoint", "python", self.image, "-c", _INSIDE,
+            "--entrypoint", "python", self.image, "-c", INSIDE,
         ]  # fmt: skip
 
     async def _do(self, *args: str, seconds: float) -> tuple[int, str]:
@@ -160,11 +138,13 @@ class Sandbox:
 
     async def arun(self, code: str, files: Iterable[File] = ()) -> Ran:
         """run() for async code."""
-        await self._get_ready()
-        name = f"surefoot-{secrets.token_hex(8)}"
         inside = {Path(f.name).name: base64.b64encode(f.data).decode() for f in [*self.files, *files]}
         room = 20_000_000
         given = {"code": code, "files": inside, "seconds": self.timeout, "most": self.most, "room": room}
+        if boxes := os.environ.get(BOXES):
+            return await self._in_box(Path(boxes), given)
+        await self._get_ready()
+        name = f"surefoot-{secrets.token_hex(8)}"
         started = time.perf_counter()
         process = await asyncio.create_subprocess_exec(
             *self.command(name), stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
@@ -183,17 +163,61 @@ class Sandbox:
                     process.kill()
                 await asyncio.shield(self._remove(name))
                 await process.wait()
-        seconds = time.perf_counter() - started
+        return self._read(said, process.returncode or 0, wrong, time.perf_counter() - started)
+
+    def _read(self, said: bytes, code: int, wrong: bytes, seconds: float) -> Ran:
         try:
             got = json.loads(said)
             made = [File(base64.b64decode(data), Path(str(n)).name) for n, data in got["files"].items()]
             return Ran(str(got["said"]), None if got["ended"] is None else int(got["ended"]), made, seconds)
         except (ValueError, KeyError, TypeError, AttributeError):
-            if process.returncode == 137:
+            if code == 137:
                 return Ran(f"[it needed more than {self.memory} of memory]", 137, [], seconds)
-            if process.returncode in (125, 126, 127):
+            if code in (125, 126, 127):
                 raise SurefootError(f"The sandbox could not start: {wrong.decode('utf-8', 'replace')[-300:]}") from None
-            return Ran("[it broke off without a result]", process.returncode or 1, [], seconds)
+            return Ran("[it broke off without a result]", code or 1, [], seconds)
+
+    # -- containers that are there already ---------------------------------
+
+    async def _in_box(self, folder: Path, given: dict[str, Any]) -> Ran:
+        """Use one of the containers of `surefoot docker`. Each one takes one request, and is new after that."""
+        global _told
+        if self.network:
+            raise SurefootError("The sandbox containers have no network, so Sandbox(network=True) does not work here.")
+        usual = inspect.signature(Sandbox).parameters
+        other = [n for n in ("image", "memory", "cpus", "disk", "runtime") if getattr(self, n) != usual[n].default]
+        if other and not _told:
+            _told = True
+            warnings.warn(f"{', '.join(other)} of Sandbox comes from compose.yaml and the folder sandbox here.",
+                          stacklevel=2)  # fmt: skip
+        body = json.dumps(given).encode()
+        until = time.monotonic() + _PATIENCE
+        while (talk := await _find_box(folder)) is None:
+            if time.monotonic() > until:
+                raise SurefootError("No sandbox container is free. More of them: replicas in compose.yaml.")
+            await asyncio.sleep(0.1)
+        reader, writer = talk
+        started = time.perf_counter()
+        try:
+            writer.write(f"{len(body)}\n".encode() + body)
+            head, rest = b"", b""
+            async with asyncio.timeout(self.timeout + _START):
+                await writer.drain()
+                head = await reader.readline()
+                rest = await reader.read(2 * given["room"] + 8 * self.most)
+                while part := await reader.read(1_000_000):
+                    rest += part
+            seconds = time.perf_counter() - started
+            ended = json.loads(head)["ended"] if head else -9  # the whole container was ended
+        except TimeoutError:
+            return Ran("", None, [], time.perf_counter() - started)
+        except (ConnectionError, ValueError, KeyError, TypeError):
+            return Ran("[it broke off without a result]", 1, [], time.perf_counter() - started)
+        finally:
+            writer.close()
+        if ended == -9:
+            return Ran("[it was ended, maybe because it needed more memory than there is]", 137, [], seconds)
+        return Ran("", None, [], seconds) if ended is None else self._read(rest, int(ended), b"", seconds)
 
     async def _remove(self, name: str) -> None:
         with contextlib.suppress(OSError, TimeoutError):
@@ -234,6 +258,24 @@ class Sandbox:
         made = Tool(run_python, name=self.name, description=about, effect=None if self.network else "read")
         made.outside = self.network
         return made
+
+
+async def _find_box(folder: Path) -> tuple[asyncio.StreamReader, asyncio.StreamWriter] | None:
+    """One that has nothing to do. The first word comes from it, because two may knock at the same door."""
+    free = await asyncio.to_thread(lambda: sorted(folder.glob("*.sock"), key=lambda _: secrets.randbits(16)))
+    for path in free:
+        try:
+            reader, writer = await asyncio.wait_for(asyncio.open_unix_connection(path), 5)
+        except ConnectionRefusedError:  # its container was killed
+            path.unlink(missing_ok=True)
+            continue
+        except (OSError, TimeoutError):
+            continue
+        with contextlib.suppress(OSError, TimeoutError):
+            if await asyncio.wait_for(reader.readline(), 5) == b"ready\n":
+                return reader, writer
+        writer.close()
+    return None
 
 
 async def _talk(process: asyncio.subprocess.Process, given: bytes, most: int) -> tuple[bytes, bytes]:
