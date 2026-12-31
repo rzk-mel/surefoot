@@ -5,13 +5,13 @@
 //   const answer = await server.run("shop", "Where is order 7?", { chat: "1", onText: (text) => show(text) });
 //   for await (const event of server.stream("shop", "And order 8?", { chat: "1" })) console.log(event);
 //
-// If an answer gets lost, a message in a chat and a job are sent again by themselves, with a key that keeps the server
-// from doing them twice. A run without a chat is not, because it could do something twice.
+// If an answer gets lost, it is asked for again by itself, with a key that keeps the server from doing it twice.
 //
 // Whoever opens a website can read what is in it. Give it the key or login token of that person, never one of a service.
 
 const SILENT = 45_000; // the server says something every 15 seconds
 const FALLS = 5; // so often a connection may end in the middle of an answer
+const STATUS = { busy: 503, restart: 503, unsure: 409, limit: 429, model: 502, stopped: 503, file: 400 };
 const LATER = ["busy", "restart"]; // the server itself says that it can be sent again
 
 export class ServerError extends Error {
@@ -51,9 +51,8 @@ export class Surefoot {
 
   /** Events while it happens: text, tool, step, approval, and done last. After "again", the text begins anew. */
   async *stream(agent, input, { chat = "", files = [], key = "", signal } = {}) {
-    const body = { ...(await this.#body(input, files)), stream: true };
-    if (chat) Object.assign(body, { chat, key: key || newKey() });
-    const tries = this.#tries(Boolean(chat), signal);
+    const body = { ...(await this.#body(input, files)), stream: true, key: key || newKey(), ...(chat && { chat }) };
+    const tries = this.#tries(true, signal);
     for (;;) {
       let seen = false;
       let told = false;
@@ -101,6 +100,17 @@ export class Surefoot {
 
   decide(id, yes, { reason = "", args } = {}) {
     return this.#ask("POST", `/approvals/${encodeURIComponent(id)}`, { yes, reason, arguments: args }, false);
+  }
+
+  /** What waits because a server has died in the middle of it, for API(deciders=[...]). */
+  async doubts() {
+    return (await this.#ask("GET", "/doubts")).doubts;
+  }
+
+  /** answer: "done", "again" or "stop". result: what it returned, if it was done. */
+  answer(doubt, answer, result) {
+    const body = { answer, key: doubt.key, ...(result !== undefined && { result }) };
+    return this.#ask("POST", `/doubts/${encodeURIComponent(doubt.id)}`, body, false);
   }
 
   // files: File or Blob objects of a browser, or { name, data } with bytes
@@ -162,7 +172,7 @@ export class Surefoot {
           const [, type, text] = /^event: (.*)\ndata: (.*)$/s.exec(block) ?? [];
           if (!type) continue;
           const data = JSON.parse(text);
-          if (type === "error") throw wrong(LATER.includes(data.type) ? 503 : 500, JSON.stringify({ error: data }), 0);
+          if (type === "error") throw wrong(STATUS[data.type] ?? 500, JSON.stringify({ error: data }), 0);
           yield { type, ...data };
         }
       }
@@ -181,7 +191,7 @@ export class Surefoot {
       async wait(error, seen = false) {
         if (!(error instanceof Lost) || signal?.aborted) throw error;
         if (!safe && error.begun) {
-          throw new Error(`The answer got lost (${error.message}), and nobody knows what was done. With a chat, it is sent again safely.`);
+          throw new Error(`The answer got lost (${error.message}), and nobody knows what was done. Look before you do it again.`);
         }
         const now = Date.now();
         if (!first || (seen && now - last > patience)) [first, pause] = [now, 300]; // all was well for a long time

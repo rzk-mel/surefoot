@@ -72,8 +72,10 @@ class Flow(Runnable):
     With ``durable=True``, every step is written down, and ``resume_all()`` goes on after the program has died.
     """
 
-    def __init__(self, name: str = "", *, description: str = "", max_steps: int = 100, durable: bool = False) -> None:
+    def __init__(self, name: str = "", *, description: str = "", max_steps: int = 100, durable: bool = False,
+                 on_doubt: Callable[[Doubt], Any] | None = None) -> None:  # fmt: skip
         self.name, self.description, self.max_steps, self.durable = name, description, max_steps, durable
+        self.on_doubt = on_doubt
         self.steps: dict[str, _Step] = {}
         self.branches: dict[str, _Branch] = {}
 
@@ -90,6 +92,7 @@ class Flow(Runnable):
         retry: int = 0,
         timeout: float | None = None,
         repeat: bool = False,
+        db: Callable[[], Any] | None = None,
     ) -> Flow:
         """Add a step.
 
@@ -98,7 +101,8 @@ class Flow(Runnable):
         or what ``prompt`` says, for example ``prompt="Shorten this: {write}"``.
 
         ``repeat=True`` says that a function may run again if the program died in the middle of it. That is also so with
-        ``retry``. Agents and flows go on where they were.
+        ``retry``. Agents and flows go on where they were. With ``db``, a function that opens a connection to your own
+        database, the function gets it as its first parameter ``db``, and what it writes there is written exactly once.
         """
         if name in self.steps:
             raise SurefootError(f"There already is a step called {name!r}.")
@@ -110,6 +114,12 @@ class Flow(Runnable):
             raise SurefootError(f"Step {name!r}: prompt only works with an agent.")
         if isinstance(work, Runnable) and not work.name:
             work.name = name  # so that the trace is readable
+        if db is not None:
+            if isinstance(work, Runnable):
+                raise SurefootError(f"Step {name!r}: db= goes with a function.")
+            from .exact import exactly_once
+
+            work, repeat = exactly_once(work, db, timeout, "step"), True
         before = [after] if isinstance(after, str) else list(after)
         self.steps[name] = _Step(name, work, before, prompt, retry, timeout, repeat or bool(retry))
         return self
@@ -204,10 +214,12 @@ class Flow(Runnable):
     # -- running -----------------------------------------------------------
 
     def _start(self, given: Any, emit: Emit | None, **extra: Any) -> tuple[Run, Awaitable[FlowResult]]:
-        user = extra.pop("user", None)
+        user, chat = extra.pop("user", None), extra.pop("_chat", None)
         if extra:
             raise TypeError(f"unknown argument {next(iter(extra))!r}")
         run = Run("flow", self.name, "", given, emit, user)
+        if chat:
+            chat.join(run)
         return run, self._begin(given, run)
 
     _what = "flow"
@@ -230,14 +242,18 @@ class Flow(Runnable):
             question = dumps(given) if self.durable or job.get() or (run.above and run.above.kept) else ""
         except (TypeError, ValueError):
             raise SurefootError(f"A durable flow cannot write down its input, a {type(given).__name__}.") from None
+        if run.before:
+            await run.before()
         async with around(run, self.durable, question):
             state, output, stopped = await self._drive(given, run)
             if run.kept and (run.kept.where or run.kept.job):
                 await run.kept.save(run.kept.state | {"numbers": run.numbers(), "over": True}, status="done")
             run.end("stopped" if stopped else "done", output)
+            text = "" if output is None else to_text(output)
+            if run.after:
+                await run.after(FlowResult(output, text, run.id, stopped=stopped, files=run.files))
         seconds = time.perf_counter() - started
         log = [f"{self.name or 'flow'} ({seconds:.2f}s, {_money(run)})", *run.log]
-        text = "" if output is None else to_text(output)
         result = FlowResult(output, text, run.id, [], run.usage, run.cost, run.saved, seconds, stopped, "", log,
                             run.files, [], run.known.get, state)  # fmt: skip
         run.tell("done", text, data=result)

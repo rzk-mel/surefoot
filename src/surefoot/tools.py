@@ -70,9 +70,14 @@ class Tool:
         private: bool = True,
         repeat: bool = False,
         was_done: Callable[..., Any] | None = None,
+        db: Callable[[], Any] | None = None,
     ) -> None:
         if effect not in (None, "read", "write"):
             raise SurefootError(f"effect must be 'read' or 'write', not {effect!r}.")
+        if db is not None:
+            from .exact import exactly_once
+
+            function, repeat = exactly_once(function, db, timeout), True
         functools.update_wrapper(self, function)
         self.function = function
         self.name = name or function.__name__
@@ -156,6 +161,7 @@ def tool(
     private: bool = ...,
     repeat: bool = ...,
     was_done: Callable[..., Any] | None = ...,
+    db: Callable[[], Any] | None = ...,
 ) -> Callable[[Callable[..., Any]], Tool]: ...
 def tool(function: Callable[..., Any] | None = None, /, **options: Any) -> Any:
     """Make a function available to agents.
@@ -176,6 +182,9 @@ def tool(function: Callable[..., Any] | None = None, /, **options: Any) -> Any:
     the program died in the middle of it. ``was_done`` is a function that
     looks whether it was done. It gets the arguments that it names, and
     ``key``, which is ``call_id()``, and returns the result, or None if not.
+    ``db`` is a function that opens a connection to your own database. The tool
+    gets it as its first parameter ``db``, and what it writes there is written
+    exactly once, also after a crash.
     """
     if function is not None:
         return Tool(function)

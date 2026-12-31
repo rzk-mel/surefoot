@@ -2,6 +2,7 @@
 
 import inspect
 import re
+import textwrap
 from pathlib import Path
 
 import surefoot
@@ -42,8 +43,8 @@ def test_python_blocks_are_valid():
     texts = [GUIDE]
     if (ROOT / "README.md").is_file():
         texts.append((ROOT / "README.md").read_text("utf-8"))
-    for block in re.findall(r"```python\n(.*?)```", "\n".join(texts), re.S):
-        compile(block, "example", "exec")
+    for block in re.findall(r"^ *```python\n(.*?)```", "\n".join(texts), re.S | re.M):
+        compile(textwrap.dedent(block), "example", "exec")
 
 
 def test_the_guide_uses_real_parameters_for_documents():
@@ -58,10 +59,21 @@ def test_the_guide_uses_real_parameters_for_documents():
 def test_the_guide_uses_real_parameters_for_the_api():
     text = GUIDE.partition("## Behind an address")[2].partition("\n## ")[0]
     real = inspect.signature(surefoot.API).parameters
-    for name in ("identity", "services", "origins", "parallel", "max_body", "public", "details", "doubt", "keep_chats"):
+    for name in (
+        "identity",
+        "services",
+        "origins",
+        "parallel",
+        "max_body",
+        "public",
+        "details",
+        "doubt",
+        "keep_chats",
+        "deciders",
+    ):
         assert f"{name}=" in text
         assert name in real
     server = inspect.getsource(inspect.getmodule(surefoot.API))
-    for name in ("wrong", "file", "not_allowed", "unknown", "busy", "limit", "model", "stopped", "restart"):
+    for name in ("wrong", "file", "not_allowed", "unknown", "busy", "unsure", "limit", "model", "stopped", "restart"):
         assert f'"{name}"' in server
         assert f"`{name}`" in text

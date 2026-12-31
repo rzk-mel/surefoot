@@ -190,7 +190,7 @@ agent.resume_all()  # when your program starts
 Every step is written down before the next one begins, so another program can go on where this one has died. What was done is
 not done again. If it died in the middle of a payment, nobody can know whether the money has left: surefoot does not guess,
 it asks. Tools can also answer that themselves, with `@tool(was_done=...)`, or give `call_id()` to the bank, which stays the
-same.
+same. A tool that writes into your own database needs none of this: with `@tool(db=connect)`, it is written exactly once.
 
 Our tests kill the program at every moment at which something is written, also with encrypted and sealed data, and let
 another one go on each time. They also take away everything that had not reached the disk yet, as a power failure would.
@@ -232,9 +232,11 @@ curl localhost:8000/agents/assistant/runs -H "Authorization: Bearer $KEY" \
 With `--domain agents.example.com` it also gets a certificate for HTTPS, and if an agent uses `Sandbox()`, there are containers
 in which the code of the model runs, without network and without your data.
 
-On GitHub, a test starts these containers for every change, tries to break out of the sandbox in 15 ways, kills both workers in the middle of a job, and replaces the server
+On GitHub, a test starts these containers for every change, tries to break out of the sandbox in 15 ways,
+gets a certificate from the test server of Let's Encrypt and has it renewed, kills both workers in the middle of a job, and replaces the server
 while somebody waits for an answer. The payment in it is made once. We also killed two servers 83 times at random moments while
-12 people wrote 5,419 messages, each with a payment, with files and with Postgres: every message has one answer and one payment.
+12 people wrote 5,419 messages, each with a payment, with files and with Postgres: every message has one answer and one payment. Another 80 times, clients
+asked without a chat, and the tool wrote into its own database: 10,111 requests, and as many payments.
 
 All servers share limits, approvals, memory, the emergency stop and unfinished runs, and go on with the work of one that has
 died. The [guide](src/surefoot/GUIDE.md#in-the-cloud-or-on-several-servers) says what to set, and how to use it inside of FastAPI.

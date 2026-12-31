@@ -20,7 +20,7 @@ result.text, result.output, result.cost, result.saved, result.usage, result.seco
 print(result.trace())
 ```
 
-`Agent(instructions, *, model, tools, output, memory, require_sources, mask, limits, guards, outside, name, description, approve, max_steps, max_cost, context_limit, options, read_images, readers, durable)`
+`Agent(instructions, *, model, tools, output, memory, require_sources, mask, limits, guards, outside, name, description, approve, max_steps, max_cost, context_limit, options, read_images, readers, durable, on_doubt)`
 
 - `model`: `claude-...`, `gpt-...`, `gemini-...`, `ollama/<name>`, `mistral/<name>` (also deepseek, xai, moonshot,
   zai, groq, cerebras, together, fireworks, huggingface, openrouter), a list to fall back on, or
@@ -639,7 +639,21 @@ agent.resume_all()  # when your program starts: go on with everything that was i
 - **If the program died in the middle of a tool, nobody knows whether it was done.** surefoot does not guess: the run waits
   with `InDoubt`. Look, and then `agent.resume(id, doubt="done")`, `"again"`, `"stop"`, or `Done(result)` with what it has
   returned. A function can decide, too: `resume_all(doubt=decide)` gets a `Doubt` with `tool`, `arguments` and `key`.
-- Better, so that nobody has to look: `@tool(effect="read")` and `@tool(repeat=True)` simply run again. `@tool(was_done=check)`
+- **Tools that write into your own database are done exactly once**, and nobody has to look:
+
+  ```python
+  @tool(db=lambda: psycopg.connect(ADDRESS))
+  def book(db, room: str, day: str) -> str:
+      """Book a room."""
+      db.execute("insert into bookings values (%s, %s)", (room, day))
+      return "booked"
+  ```
+
+  The tool gets the connection as its first parameter `db`. What it writes and the note that it was done are kept in the same
+  moment, or not at all. The note is in the table `surefoot_done`, which is made by itself. It works with sqlite3, psycopg, MySQL
+  drivers, aiosqlite and Sessions of SQLAlchemy, for `async def` too, and for steps: `flow.step("book", book, db=connect)`. The tool
+  does not call `commit()`. What it sends elsewhere, such as an e-mail, is not part of that.
+- Better than a doubt for all others: `@tool(effect="read")` and `@tool(repeat=True)` simply run again. `@tool(was_done=check)`
   asks your function, which gets the arguments that it names, and `key`. It returns the result, `True` if that is not known,
   or `None` if it was not done. For steps: `flow.step(..., repeat=True)`; a step with `retry` may run again anyway.
   For tools from outside: `MCP(..., repeat=["set_status"])`, `from_openapi(..., repeat=["PUT", "DELETE"])`.
@@ -648,6 +662,8 @@ agent.resume_all()  # when your program starts: go on with everything that was i
   Look how long the service remembers its keys, because a run that waits longer than that could do it twice.
 - `surefoot tools app.py`, `surefoot serve` and `surefoot work` name the tools that would wait for you.
 - `call_id()` inside of a tool or step is a key that stays the same when it is repeated. Many payment services take one.
+- `Agent(on_doubt=tell)`, also for `Flow`, calls your function with each new `Doubt`, for example to write somebody a message.
+  Behind an address, they can decide there: see `/doubts` in "Behind an address".
 - `resume_all()` returns the same as `bulk`: `.outputs`, and `.failed` for runs that need somebody. It leaves runs alone that
   are at work in another program. For 30 seconds after the last sign of life it is not sure, and waits (6 on the same computer).
 - `surefoot resume app.py` does it in the terminal and asks about each doubt. `--list` only shows them, `--failed` also tries
@@ -729,13 +745,18 @@ curl localhost:8000/agents/shop/runs -H "Authorization: Bearer $KEY" -H "Content
 | `GET` or `DELETE /jobs/ID` | How it stands, with the result. Or do not do it |
 | `GET` or `DELETE /agents/NAME/chats/ID` | What was said in a chat. Or forget it |
 | `GET /approvals`, `POST /approvals/ID` | What waits for the person with this key. `{"yes": true}`, or `{"yes": false, "reason": "..."}` |
+| `GET /doubts`, `POST /doubts/ID` | What a server or worker was doing when it died. `{"answer": "done"}`, with `result` if you know it, `"again"` or `"stop"` |
 | `GET /agents`, `GET /openapi.json` | What there is, also in the form from which tools make a client for your language |
 | `GET /health`, `GET /ready` | For load balancers, without a key |
 
 - With `"stream": true` the answer is `text/event-stream` with the events `start`, `text`, `tool`, `step`, `approval`, and at the
   end `done` with everything, or `error`. If the other side leaves, the run stops at its next step.
-- **Give every message in a chat its own `key`**, such as a random text that your app makes. If the answer gets lost on the way, send
-  the same again: it is not done twice, and you get the answer that there is, or 409 while it is still being made.
+- **Give every request its own `key`**, such as a random text that your app makes. If the answer gets lost on the way, send
+  the same again: it is not done twice, and you get the answer that there is, or 409 while it is still being made. Errors are
+  answers, too, so a new try needs a new key. Without a chat, answers are kept for a day. If the server died in the middle and the
+  agent is not `durable`, nobody knows what was done, and you get 409 `unsure`, unless its tools only look things up.
+- Doubts can be decided by the people in `API(deciders=["budi"])`, and by nobody else. Each answer is for one call. They are
+  written into the log of `surefoot audit`.
 - Every request needs a key, and the agent works for the person of that key, as with `user=`. Limits, memory, approvals and
   `forget` count for them. Chats and jobs of others look as if they did not exist. For people who log in to your app:
   `API(identity=CompanyLogin(...))` takes their token instead.
@@ -757,7 +778,7 @@ api = API(
 - `origins=` are the websites whose pages may ask directly. `parallel=100` runs at the same time are the most, others get 503 with
   `Retry-After`. `max_body=25_000_000` bytes. `public=True`, or `--public`, lets everybody in without a key, and they spend your money.
 - Errors say `{"error": {"type": ..., "message": ...}}`: 400 `wrong` or `file`, 401 and 403 `not_allowed`, 404 `unknown`, 409 `busy`
-  if the message before has no answer yet, 429 `limit`, 502 `model`, 503 `busy`, `stopped` or `restart`. What went wrong inside is in
+  if the message before has no answer yet, 409 `unsure`, 429 `limit`, 502 `model`, 503 `busy`, `stopped` or `restart`. What went wrong inside is in
   the log of the server, and costs and the arguments of tools are not told. `details=True` tells them, for programs of your own.
 - Nobody sits in front of a server. Tools that ask need `approve="auto"`, a function, or `Approval(...)`. A request for something that waits
   for people keeps the connection open, so a job is better there.
@@ -769,8 +790,8 @@ api = API(
   has it, or keys can be read on the way. `PORT` is respected.
 - `API(...)` is a normal ASGI app. In FastAPI: `app.mount("/ai", api)`, with `await api.start()` and `await api.stop()` in its lifespan.
 
-**Clients**, so that you do not have to write this yourself. They read the stream, and if an answer gets lost, they send messages in
-a chat and jobs again, with a key by themselves:
+**Clients**, so that you do not have to write this yourself. They read the stream, and if an answer gets lost, they ask for
+it again, with a key by themselves:
 
 ```python
 from surefoot import Client
@@ -788,8 +809,8 @@ const server = new Surefoot("https://agents.example.com", () => loginToken);
 const answer = await server.run("shop", "Where is order 7?", { chat: "1", onText: (text) => show(text) });
 ```
 
-- In Python, each one has an async form: `arun`, `astream`, `alater`, `ajob`, `acancel`, `amessages`, `aforget`, `awaiting`, `adecide`.
-- A run without a chat is not sent again if its answer gets lost, because it could do something twice. You get an error then.
+- In Python, each one has an async form: `arun`, `astream`, `alater`, `ajob`, `acancel`, `amessages`, `aforget`, `awaiting`, `adecide`,
+  `adoubts`, `aanswer`.
 - `ServerError` has `status` and `type`. While a stream is read, the event `again` means that the text now comes from its beginning.
 - Whoever opens a website can read what is in it. Give it the login token of that person, and never a key of a service.
 
@@ -809,7 +830,7 @@ docker compose exec server surefoot key add ani
 - The secrets in `.env` are made for you. Keep a copy: without them, the data cannot be opened. The file gets neither into git
   nor into the image.
 - **HTTPS**: `surefoot docker app.py --domain agents.example.com` adds Caddy, which gets a certificate and renews it. The domain has
-  to point to that computer, and its ports 80 and 443 have to be open. Without `--domain`, port 8000 is only open on that computer.
+  to point to that computer, and its ports 80 and 443 have to be open. The file `Caddyfile` has room for more. Without `--domain`, port 8000 is only open on that computer.
   In a cloud that has HTTPS of its own, you do not need it.
 - **`Sandbox()`**: if your files use it, or with `--sandbox`, there are four more containers, which run the code of the model.
   They have no network, no secrets and none of your files. Each one runs one piece of code and starts again, empty. More than four

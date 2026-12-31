@@ -66,3 +66,6 @@ First version.
 - `Client` for Python and `surefoot client` for JavaScript talk to `surefoot serve`, and send again what got lost, without doing it twice.
 - `surefoot docker --domain ...` adds HTTPS, and `Sandbox()` works in those containers, each of which runs one piece of code and starts again empty.
 - `from_openapi` sends an `Idempotency-Key` by itself where a service takes one, or with `once=`, so that nobody has to look after a crash. `surefoot tools`, `serve` and `work` name the tools that would wait for you.
+- `@tool(db=connect)` and `flow.step(..., db=connect)`: what a tool writes into your own database is written exactly once, also after a crash.
+- Requests without a chat can have a `key`, too, and the clients send every request again if its answer gets lost.
+- `API(deciders=[...])`, `/doubts` and `client.doubts()`: people decide over HTTP what to do after a crash, one call at a time. `Agent(on_doubt=...)` tells them.

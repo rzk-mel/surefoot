@@ -26,7 +26,22 @@ from typing import TYPE_CHECKING, Any
 from . import audit, journal
 from .errors import SurefootError
 from .guard import forget_old_marks, guarded
-from .journal import Done, Held, InDoubt, Paused, Taken, _exists, _me, _pack_user, _unpack_user, dumps, loads, revive
+from .journal import (
+    Done,
+    Held,
+    InDoubt,
+    Paused,
+    Taken,
+    _exists,
+    _me,
+    _pack_user,
+    _unpack_user,
+    dumps,
+    loads,
+    only,
+    question_in,
+    revive,
+)
 from .loop import check_outside, in_thread, wait_for
 from .record import new_id
 from .settings import settings
@@ -155,15 +170,20 @@ class Job:
         return done
 
     def decide(self, doubt: str | Done, *, by: str = "") -> bool:
-        """Say what to do if a worker has died in the middle of something: "done", "again", "stop" or Done(result)."""
+        """Say what to do if a worker has died in the middle of something: "done", "again", "stop" or Done(result).
+
+        It is for the call that ``error`` names. If there is another one, the job waits again after that.
+        """
         if doubt not in ("again", "done", "stop") and not isinstance(doubt, Done):
             raise SurefootError(f'It must be "again", "done", "stop" or Done(result), not {doubt!r}.')
-        answer = {"done": doubt.result} if isinstance(doubt, Done) else doubt
+        answer = {"done": doubt.result} if isinstance(doubt, Done) else {"say": doubt}
 
         def change(row: dict[str, Any]) -> bool:
             if row["status"] != "doubt":
                 return False
-            row |= {"status": "waiting", "due": time.time(), "wish": _closed(row["lock"], dumps(answer)), "error": ""}
+            key = question_in(_opened(row["lock"], row["error"]) if row["error"] else "")[1]
+            wish = _closed(row["lock"], dumps(answer | {"key": key}))
+            row |= {"status": "waiting", "due": time.time(), "wish": wish, "error": ""}
             return True
 
         done = _update(self.id, change)
@@ -630,7 +650,12 @@ class Worker:
         if not row["wish"] or row["wish"] == "stop" or row["wish"].startswith(_WAITS):
             return self.doubt
         answer = loads(_opened(row["lock"], row["wish"]))
-        return Done(answer["done"]) if isinstance(answer, dict) else answer
+        if not isinstance(answer, dict):  # from before there were keys
+            return answer
+        said = only(answer.get("key", ""), Done(answer["done"]) if "done" in answer else answer["say"])
+        if not callable(said) or not self.doubt:
+            return said
+        return lambda doubt: said(doubt) or (self.doubt(doubt) if callable(self.doubt) else self.doubt)
 
     def _finish(self, row: dict[str, Any], end: dict[str, Any]) -> None:
         run, kept = end.pop("run", ""), False

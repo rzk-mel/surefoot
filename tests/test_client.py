@@ -21,9 +21,9 @@ from surefoot.testing import Scripted
 class Server:
     """A server whose connection breaks in the middle of the first answer to "lost"."""
 
-    def __init__(self, **options):
+    def __init__(self, agent=None, **options):
         self.asked, self.lost, self.refused = [], 1, []
-        self.agent = Agent(name="helper", model=Scripted(*[self.answer] * 99))
+        self.agent = agent or Agent(name="helper", model=Scripted(*[self.answer] * 99))
         self.api = API(self.agent, **options)
         with socket.socket() as s:
             s.bind(("127.0.0.1", 0))
@@ -112,13 +112,12 @@ def test_in_async_code():
         assert asyncio.run(go()) == ([f"1: {n}" for n in range(5)], "waiting")
 
 
-def test_what_is_not_sent_again(monkeypatch):
+def test_what_is_sent_again_and_what_is_not(monkeypatch):
     monkeypatch.setattr(surefoot.client, "_SHORTEST", 0.01)
     with Server(public=True) as server:
         client = Client(server.url)
-        with pytest.raises(SurefootError, match="nobody knows what was done"):
-            client.run("helper", "lost")
-        assert server.asked == ["lost"]
+        assert client.run("helper", "lost")["text"] == "1: lost"
+        assert server.asked == ["lost"]  # without a chat, too
         server.lost = 99  # something that breaks each time is not tried for ever
         with pytest.raises(SurefootError, match="gives no answer"):
             client.run("helper", "lost", chat="c" * 24)
@@ -126,10 +125,10 @@ def test_what_is_not_sent_again(monkeypatch):
         server.refused = [502, 503, 504]  # a proxy, while the server is away
         assert client.run("helper", "a", chat="d" * 24)["text"] == "1: a"
         server.refused = [502]
-        with pytest.raises(SurefootError, match="nobody knows"):
-            client.run("helper", "a")
-        with pytest.raises(SurefootError, match="goes with chat="):
-            client.run("helper", "a", key="1")
+        assert client.run("helper", "a")["text"] == "1: a"
+        server.refused = [502]
+        with pytest.raises(SurefootError, match="nobody knows what was done"):  # a decision is not sent again
+            client.decide("x", True)
     with pytest.raises(SurefootError, match="gives no answer"):
         Client(server.url, patience=0.2).job("x")
 

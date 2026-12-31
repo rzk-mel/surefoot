@@ -3,6 +3,9 @@
 python scripts/check_docker.py https://github.com/rzk-mel/surefoot/archive/<commit>.zip
 """
 
+import json
+import socket
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -80,6 +83,29 @@ TRIES = {
     "leave something behind": "import os\nprint('OUT' if os.path.exists('/tmp/me') else 'no')\nopen('/tmp/me', 'w')",
     "start without an end": "import os\nwhile True: os.fork()",
 }
+DOMAIN = "agents.example.com"
+# The test server of Let's Encrypt. It really comes to look whether the domain is ours, and its certificates end soon.
+PEBBLE = {
+    "pebble": {
+        "listenAddress": "0.0.0.0:14000", "managementListenAddress": "0.0.0.0:15000",
+        "certificate": "/test/certs/localhost/cert.pem", "privateKey": "/test/certs/localhost/key.pem",
+        "httpPort": 80, "tlsPort": 443, "ocspResponderURL": "", "externalAccountBindingRequired": False,
+        "profiles": {"default": {"description": "For a moment", "validityPeriod": 90}},
+    }
+}  # fmt: skip
+OVERRIDE = """
+services:
+  https:
+    ports: !override ["18080:80", "18443:443"]  # GitHub sometimes has port 443 for itself
+    volumes: ["./pebble.pem:/pebble.pem:ro"]
+    networks: { default: { aliases: [agents.example.com] } }
+  pebble:
+    image: ghcr.io/letsencrypt/pebble:latest
+    command: -config /pebble.json
+    environment: { PEBBLE_VA_NOSLEEP: "1" }
+    volumes: ["./pebble.json:/pebble.json:ro"]
+    ports: ["127.0.0.1:15000:15000"]
+"""
 KILL = """
 import os, signal
 for p in filter(str.isdigit, os.listdir("/proc")):
@@ -90,6 +116,45 @@ for p in filter(str.isdigit, os.listdir("/proc")):
     if "surefoot" in line and int(p) not in (1, os.getpid()):
         os.kill(int(p), signal.SIGKILL)
 """
+
+
+def engine(*command: str) -> str:
+    return subprocess.run(["docker", *command], capture_output=True, text=True, check=True).stdout
+
+
+def check_https(key: str) -> None:
+    """A certificate for the domain, which is asked for by itself, and renewed before it ends."""
+    root = httpx.get("https://127.0.0.1:15000/roots/0", verify=False, trust_env=False).text
+    trust = ssl.create_default_context(cadata=root)
+
+    def certificate() -> bytes:
+        plain = socket.create_connection(("127.0.0.1", 18443), 10)
+        with plain, trust.wrap_socket(plain, server_hostname=DOMAIN) as secure:  # it checks the name and the time
+            return secure.getpeercert(binary_form=True) or b""
+
+    def soon(test, seconds: float):
+        end = time.monotonic() + seconds
+        while True:
+            try:
+                if found := test():
+                    return found
+            except OSError as error:
+                print("not yet:", error, flush=True)
+            assert time.monotonic() < end, "Waited too long for a certificate"
+            time.sleep(2)
+
+    first = soon(certificate, 60)
+    print("ok: there is a certificate for the domain", flush=True)
+    with httpx.Client(verify=trust, timeout=60, trust_env=False) as http:
+        told = http.post("https://127.0.0.1:18443/agents/shop/runs", json={"input": "Hi", "stream": True},
+                         headers={"Authorization": f"Bearer {key}", "Host": DOMAIN},
+                         extensions={"sni_hostname": DOMAIN})  # fmt: skip
+        assert "event: done" in told.text, told.text
+        moved = http.get("http://127.0.0.1:18080/health", headers={"Host": DOMAIN})
+        assert (moved.status_code, moved.headers["location"]) == (308, f"https://{DOMAIN}/health")
+    print("ok: HTTPS works, and HTTP leads to it", flush=True)
+    soon(lambda: certificate() != first, 150)
+    print("ok: the certificate was renewed before it ended", flush=True)
 
 
 def main(package: str) -> None:
@@ -119,13 +184,16 @@ def main(package: str) -> None:
 
         Path(folder, "app.py").write_text(APP, "utf-8")
         subprocess.run(
-            [sys.executable, "-m", "surefoot", "docker", "app.py", "--domain", "localhost"], cwd=folder, check=True
+            [sys.executable, "-m", "surefoot", "docker", "app.py", "--domain", DOMAIN], cwd=folder, check=True
         )
-        # Something on the computers of GitHub sometimes has port 443 for itself.
-        compose = Path(folder, "compose.yaml")
-        text = compose.read_text("utf-8")
-        assert '["80:80", "443:443"]' in text
-        compose.write_text(text.replace('["80:80", "443:443"]', '["18080:80", "18443:443"]'), "utf-8")
+        Path(folder, "compose.override.yaml").write_text(OVERRIDE, "utf-8")
+        Path(folder, "pebble.json").write_text(json.dumps(PEBBLE), "utf-8")
+        engine("create", "--name", "pebble-files", "ghcr.io/letsencrypt/pebble:latest")
+        engine("cp", "pebble-files:/test/certs/pebble.minica.pem", str(Path(folder, "pebble.pem")))
+        engine("rm", "pebble-files")
+        caddy = Path(folder, "Caddyfile")
+        more = "\tacme_ca https://pebble:14000/dir\n\tacme_ca_root /pebble.pem\n\trenew_interval 3s\n"
+        caddy.write_text(caddy.read_text("utf-8").replace("\tadmin off\n", f"\tadmin off\n{more}"), "utf-8")
         needs = Path(folder, "requirements.txt")
         text = needs.read_text("utf-8")
         needs.write_text(f"{text.partition(' @ ')[0]} @ {package}\n", "utf-8")
@@ -187,12 +255,7 @@ def main(package: str) -> None:
                 assert [t.strip() for t in pool.map(code, [f"print({n})" for n in range(12)])] == [*map(str, range(12))]
                 print(f"ok: 12 at the same moment in {time.monotonic() - begun:.0f} s", flush=True)
 
-            secure = httpx.Client(verify=False, headers=dict(http.headers), timeout=60, trust_env=False)
-            told = secure.post("https://localhost:18443/agents/shop/runs", json={"input": "Hi", "stream": True})
-            assert "event: done" in told.text
-            moved = httpx.get("http://localhost:18080/health", trust_env=False)
-            assert (moved.status_code, moved.headers["location"]) == (308, "https://localhost/health")
-            print("ok: HTTPS works, and HTTP leads to it", flush=True)
+            check_https(key)
 
             # Everything is new, apart from the volumes.
             docker("down")
