@@ -15,6 +15,7 @@ import os
 import random
 import re
 import sqlite3
+import threading
 import time
 import warnings
 from collections import defaultdict, deque
@@ -165,6 +166,7 @@ class Post:
         self.going: dict[str, asyncio.Task[None]] = {}  # conversations that are answered, or sent to, now
         self.asking: dict[str, asyncio.Task[None]] = {}
         self.stopping = False
+        self.lock, self.left = threading.Lock(), False
         self.fresh = False  # there is something new, so nobody should sleep
 
     async def round(self) -> bool:
@@ -257,7 +259,9 @@ class Post:
 
     def _hold(self, name: str) -> int | None:
         """Where to go on asking, or None if another worker asks."""
-        with guarded(_file(), TABLES, write=True, locks=[("bots", name)]) as db:
+        with self.lock, guarded(_file(), TABLES, write=True, locks=[("bots", name)]) as db:
+            if self.left:  # this thread was late, and must not keep others waiting
+                return None
             row = db.execute("select owner, seen, next from bots where name = ?", (name,)).fetchone()
             now = time.time()
             if row and row[0] not in ("", self.owner) and now - row[1] < _LEASE:
@@ -267,7 +271,8 @@ class Post:
             return int(next_)
 
     def _leave(self) -> None:
-        with guarded(_file(), TABLES, write=True) as db:
+        self.left = True
+        with self.lock, guarded(_file(), TABLES, write=True) as db:
             db.execute("update bots set owner = '' where owner = ?", (self.owner,))
 
     def _keep(self, one: Bot, updates: list[dict[str, Any]]) -> None:
@@ -275,7 +280,11 @@ class Post:
         from .waiting import _closed, _new_lock
 
         lock = _new_lock(one.agent)
-        with guarded(_file(), TABLES, write=True, sure=True) as db:
+        with guarded(_file(), TABLES, write=True, sure=True, locks=[("bots", one.name)]) as db:
+            row = db.execute("select owner, next from bots where name = ?", (one.name,)).fetchone()
+            if not row or row[0] != self.owner:  # this took too long. Another worker gets them, too, and not both
+                return
+            updates = [u for u in updates if u["update_id"] >= row[1]]
             for update in updates:
                 message = update.get("message") or {}
                 chat, sender = message.get("chat") or {}, message.get("from") or {}
@@ -284,8 +293,9 @@ class Post:
                 values = (f"{one.name}:{update['update_id']}", one.name, person_of(sender["id"]), str(chat["id"]),
                           update["update_id"], _closed(lock, json.dumps(message)), lock, time.time(), 0)  # fmt: skip
                 db.execute("insert into inbox values (?,?,?,?,?,?,?,?,?) on conflict (id) do nothing", values)
-            last = max(u["update_id"] for u in updates)
-            db.execute("update bots set next = ? where name = ? and owner = ?", (last + 1, one.name, self.owner))
+            if updates:
+                last = max(u["update_id"] for u in updates)
+                db.execute("update bots set next = ? where name = ?", (last + 1, one.name))
 
     def _take(self, table: str) -> list[dict[str, Any]]:
         """The oldest of each conversation, because one comes after the other."""

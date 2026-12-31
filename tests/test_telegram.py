@@ -173,13 +173,31 @@ def test_a_person_takes_over(there):
 
 
 def test_only_one_worker_asks(there, monkeypatch):
-    first, second = (telegram.Post([bot(there)], o) for o in ("a", "b"))
+    first, second, third = (telegram.Post([bot(there)], o) for o in ("a", "b", "c"))
     assert (first._hold("helper"), second._hold("helper")) == (0, None)
     first._leave()
     assert second._hold("helper") == 0
     now = time.time
     monkeypatch.setattr(telegram.time, "time", lambda: now() + 40)
-    assert first._hold("helper") == 0  # the other one is gone
+    assert third._hold("helper") == 0  # the other one is gone
+
+
+def test_what_comes_too_late_changes_nothing(there):
+    agent = bot(there)
+    first, second = (telegram.Post([agent], o) for o in ("a", "b"))
+    there.write("one")
+    assert first._hold("helper") == 0
+    first._leave()
+    assert first._hold("helper") is None  # a thread that was still at it
+    assert second._hold("helper") == 0
+    first._keep(agent.bots[0], there.updates)
+    assert second._take("inbox") == []
+    for _ in range(2):
+        second._keep(agent.bots[0], there.updates)
+    (row,) = second._take("inbox")
+    second._done("inbox", row)
+    second._keep(agent.bots[0], there.updates)  # Telegram gives it again
+    assert second._take("inbox") == []
 
 
 def test_wrong_settings(there, monkeypatch):
