@@ -96,7 +96,7 @@ class API:
         self.apps: dict[str, Runnable] = {}
         self.running, self.stopping, self.problem = 0, False, ""
         self._tasks: list[asyncio.Task[Any]] = []
-        self._again = set[asyncio.Task[Any]]()
+        self._again = dict[asyncio.Task[Any], str]()  # with the run that each one goes on with
         self._ended = False
         if apps:
             self.add(*apps)
@@ -180,21 +180,27 @@ class API:
         told = set[str]()
         while True:
             for app in self.apps.values():
+                before = set(self._again.values())  # what is found about these can be old already
                 try:
                     found = await app.ainterrupted() if self.keeps(app) else []
                 except Exception:
                     log.exception("Unfinished runs cannot be looked at")
                     continue
                 for run in found:
+                    if run.id in before or run.id in self._again.values():
+                        continue
                     ended = run.status == "paused" or (run.status == "running" and time.time() - run.seen > _LEASE)
                     if ended or (run.status == "doubt" and self.doubt is not None):
-                        task = asyncio.create_task(self._one_again(app, run.id))
-                        self._again.add(task)
-                        task.add_done_callback(self._again.discard)
+                        self.go_on(app, run.id)
                     elif run.status == "doubt" and run.id not in told:
                         told.add(run.id)
                         log.error("The run %s needs somebody: surefoot resume FILE", run.id)
             await asyncio.sleep(_AGAIN)
+
+    def go_on(self, app: Runnable, run: str, doubt: Any = None) -> None:
+        task = asyncio.create_task(self._one_again(app, run, doubt))
+        self._again[task] = run
+        task.add_done_callback(lambda t: self._again.pop(t, None))
 
     async def _one_again(self, app: Runnable, run: str, doubt: Any = None) -> None:
         try:
@@ -768,9 +774,7 @@ class _Request:
             said = "done" if isinstance(answer, Done) else answer
             await asyncio.to_thread(audit.write, "run decided", str(self.person), run=id, said=said)
             app = self.api.apps[found["agent"]]
-            task = asyncio.create_task(self.api._one_again(app, id, only(found["key"], answer)))
-            self.api._again.add(task)
-            task.add_done_callback(self.api._again.discard)
+            self.api.go_on(app, id, only(found["key"], answer))
         await self._json(202, found | {"answer": body["answer"]})
 
 
