@@ -37,6 +37,7 @@ class Tool:
     undo_within: float | None = None
     quiet = False  # True for changes that nobody has to hear about, such as notes in the memory
     repeat = False  # True if it does no harm to run twice, after a crash in the middle of it
+    once_for = 0.0  # if repeat only holds for some seconds, because the service forgets its keys after that
     was_done: Callable[..., Any] | None = None  # looks whether a call that was interrupted was done
     max_cost = 0.0  # dollars that one call can cost at most
     outside = False  # True if others can write what it returns, such as web pages or e-mails

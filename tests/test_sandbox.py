@@ -28,7 +28,8 @@ if args[0] == "run":
         print("no such runtime", file=sys.stderr)
         sys.exit(125)
     os.chdir(tempfile.mkdtemp())
-    os.execv(sys.executable, [sys.executable, "-c", args[-1]])
+    code = args[-1].replace("/tmp/said", tempfile.mkdtemp() + "/said")  # other tests have the same /tmp
+    os.execv(sys.executable, [sys.executable, "-c", code])
 if args[:2] == ["image", "inspect"]:
     sys.exit(args[-1] != "python:3.13-slim")
 if args[0] == "pull":

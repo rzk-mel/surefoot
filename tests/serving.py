@@ -31,7 +31,7 @@ def answer(request):
     return call("pay", to=asked[-1]["text"]) if "pay" in asked[-1]["text"] else f"answer {len(asked)}"
 
 
-payer = Agent(name="payer", tools=[pay], model=Scripted(*[answer] * 50), durable=True)
+payer = Agent(name="payer", tools=[pay], model=Scripted(*[answer] * 50))  # the API itself keeps it
 api = API(payer, public=True, work=True)
 
 if __name__ == "__main__":

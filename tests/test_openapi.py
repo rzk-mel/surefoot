@@ -2,10 +2,11 @@ import asyncio
 import json
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qsl
 
 import pytest
 
-from surefoot import Agent, SurefootError, from_langchain, from_openapi
+from surefoot import Agent, Look, SurefootError, from_langchain, from_openapi, journal
 from surefoot.testing import Scripted, call
 
 SPEC = {
@@ -255,7 +256,7 @@ def test_a_request_is_repeated_with_the_same_key(api, listed):
         agent().resume(run)
         sent = [key_of(s) for s in seen]
         assert len(set(sent)) == 1
-        assert len(sent[0]) == 48
+        assert len(sent[0]) == 36
         twice += len(sent) == 2
         keys |= set(sent)
     assert twice
@@ -271,3 +272,197 @@ def test_a_request_is_repeated_with_the_same_key(api, listed):
     assert key_of(seen[0])
     with pytest.raises(SurefootError, match="name of a header"):
         from_openapi(spec, once="a: b")
+
+
+SHOP = {
+    "openapi": "3.1.0",
+    "paths": {
+        "/pay": {
+            "post": {
+                "operationId": "pay",
+                "requestBody": {
+                    "required": True,
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "type": "object",
+                                "required": ["to", "reference"],
+                                "properties": {"to": {"type": "string"}, "reference": {"type": "string"}},
+                            }
+                        }
+                    },
+                },
+            },
+            "get": {"operationId": "find", "parameters": [{"name": "ref", "in": "query"}]},
+        }
+    },
+}
+
+
+def payer(source, **options):
+    model = Scripted(*[lambda r: r.messages[-1]["text"] if r.messages[-1]["role"] == "tool"
+                       else call("pay", body={"to": "ani"})] * 20)  # fmt: skip
+    return Agent(name="payer", model=model, tools=[source], approve="auto", durable=True, **options)
+
+
+@pytest.fixture
+def shop():
+    """A service without keys. It keeps payments with their reference, and can lose the answer of the first one."""
+    paid, how = [], {"find": "normal"}
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_POST(self):
+            paid.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+            self.answer({"id": len(paid), **paid[-1]})
+
+        def do_GET(self):
+            wanted = self.path.partition("ref=")[2]
+            found = [p for p in paid if p["reference"] == wanted]
+            if how["find"] == "broken":
+                return self.answer({}, 500)
+            if how["find"] == "echo":
+                return self.answer({"asked_for": wanted, "data": []})
+            return self.answer({"data": found}, 404 if how["find"] == "404" and not found else 200)
+
+        def answer(self, data, status=200):
+            text = json.dumps(data).encode()
+            self.send_response(status)
+            self.send_header("Content-Length", str(len(text)))
+            self.end_headers()
+            self.wfile.write(text)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{server.server_port}", paid, how
+    server.shutdown()
+    server.server_close()
+
+
+def test_it_looks_whether_it_was_done(shop, monkeypatch):
+    from test_journal import die
+
+    monkeypatch.setattr(journal, "_QUIET", 0.1)
+    url, paid, how = shop
+
+    def agent(**options):
+        look = {"pay": Look("find", by="ref", put="body.reference")}
+        return payer(from_openapi(SHOP, base_url=url, only=["pay"], look=look), **options)
+
+    seen = set()
+    for how["find"] in ("normal", "404"):
+        for moment in range(1, 5):
+            paid.clear()
+            try:
+                run = die(agent(), moment=moment)
+            except BaseException:
+                continue
+            seen.add(len(paid))
+            assert "ani" in agent().resume(run).text
+            assert len(paid) == 1
+            assert len(paid[0]["reference"]) == 32
+    assert seen == {0, 1}  # it has died before the payment, and after it
+
+    # An answer from which nobody can tell is no answer.
+    for how["find"], why in (("broken", "answered 500"), ("echo", "only what was asked for")):
+        run = next(_died(agent, paid, die))
+        with pytest.raises(SurefootError, match=why):
+            agent().resume(run)
+        assert len(paid) == 1
+
+    made = agent()
+    asyncio.run(made.load())
+    assert list(made.tools["pay"].schema["properties"]["body"]["properties"]) == ["to"]
+    assert made.tools["pay"].after_crash == "looks"
+    for wrong, why in (
+        (Look("no", "ref", "body.reference"), "no operation"),
+        (Look("find", "x", "body.a"), "parameter"),
+        (Look("find", "ref", "body.a"), "no place"),
+    ):
+        with pytest.raises(SurefootError, match=why):
+            asyncio.run(payer(from_openapi(SHOP, base_url=url, look={"pay": wrong})).load())
+
+
+def _died(agent, paid, die):
+    """Runs that have died after the payment."""
+    for moment in range(1, 5):
+        paid.clear()
+        [journal.delete(run.id) for run in journal.unfinished()]
+        try:
+            run = die(agent(), moment=moment)
+        except BaseException:
+            continue
+        if paid:
+            yield run
+
+
+def test_a_service_forgets_its_keys(api, monkeypatch):
+    """After that, the same request would be a new payment."""
+    from test_journal import die
+
+    monkeypatch.setattr(journal, "_QUIET", 0.1)
+    url, seen = api
+    spec = {"openapi": "3.1.0", "paths": {"/pay": {"post": SHOP["paths"]["/pay"]["post"]}}}
+
+    def agent(once_for):
+        return payer(from_openapi(spec, base_url=url, once="Idempotency-Key", once_for=once_for))
+
+    run = next(_died(lambda: agent("1h"), seen, die))
+    agent("1h").resume(run)
+    assert len(seen) == 2
+    assert key_of(seen[0]) == key_of(seen[1])
+    run = next(_died(lambda: agent(0.001), seen, die))
+    with pytest.raises(SurefootError, match="Look whether it was done"):
+        agent(0.001).resume(run)
+    assert len(seen) == 1
+
+
+@pytest.mark.parametrize(
+    ("url", "method", "header", "seconds"),
+    [
+        ("https://api.stripe.com/v1/payment_intents", "POST", "Idempotency-Key", 86_400),
+        ("https://api.stripe.com/v1/customers/x", "DELETE", "", 0),
+        ("https://api.stripe.com.evil.example/v1/x", "POST", "", 0),
+        ("https://api.resend.com/emails", "POST", "Idempotency-Key", 86_400),
+        ("https://api.resend.com/domains", "POST", "", 0),
+        ("https://checkout-test.adyen.com/v72/payments", "POST", "idempotency-key", 604_800),
+        ("https://api.sandbox.midtrans.com/v2/charge", "POST", "Idempotency-Key", 300),
+        ("https://api.midtrans.com/v2/token", "POST", "", 0),
+        ("https://api.mollie.com/v2/payments", "POST", "Idempotency-Key", 3600),
+    ],
+)
+def test_services_that_are_known(url, method, header, seconds):
+    from urllib.parse import urlsplit
+
+    parts = urlsplit(url)
+    spec = {"openapi": "3.1.0", "paths": {parts.path: {method.lower(): {"operationId": "do"}}}}
+    [offer] = asyncio.run(from_openapi(spec, base_url=f"https://{parts.netloc}").offers())
+    assert offer.call.args[4] == header
+    assert offer.once_for == seconds
+
+
+def test_forms(api):
+    url, seen = api
+    schema = {
+        "type": "object",
+        "required": ["amount"],
+        "properties": {"amount": {"type": "integer"}, "metadata": {"type": "object"}, "items": {"type": "array"},
+                       "tags": {"type": "array"}, "plain": {"type": "object"}},
+    }  # fmt: skip
+    deep = {"style": "deepObject", "explode": True}
+    form = {"application/x-www-form-urlencoded": {"schema": schema, "encoding": {"metadata": deep, "items": deep}}}
+    spec = {
+        "openapi": "3.0.0",
+        "paths": {"/v1/pay": {"post": {"operationId": "pay", "requestBody": {"content": form}}}},
+    }
+    body = {"amount": 5, "metadata": {"order": "a b"}, "items": [{"price": "x"}, {"price": "y"}], "tags": ["1", "2"],
+            "plain": {"a": True}, "gone": None}  # fmt: skip
+    use(from_openapi(spec, base_url=url), call("pay", body=body))
+    assert parse_qsl(seen[0][3]) == [
+        ("amount", "5"), ("metadata[order]", "a b"), ("items[0][price]", "x"), ("items[1][price]", "y"),
+        ("tags", "1"), ("tags", "2"), ("plain", '{"a": true}'),
+    ]  # fmt: skip
+    assert seen[0][2]["Content-Type"] == "application/x-www-form-urlencoded"

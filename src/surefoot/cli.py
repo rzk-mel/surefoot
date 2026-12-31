@@ -342,11 +342,11 @@ def _work(args: argparse.Namespace) -> int:
     return int(args.once and failed > 0)
 
 
-def _tell_waiting(apps: list[Any], jobs: bool = True) -> None:
+def _tell_waiting(apps: list[Any]) -> None:
     """Better to hear it now than after a crash."""
     from .waiting import inside
 
-    names = {t.name: 0 for app in apps if jobs or app.durable for a in inside(app) for t in a.tools.values()
+    names = {t.name: 0 for app in apps for a in inside(app) for t in a.tools.values()
              if t.after_crash == "waits"}  # fmt: skip
     if names:
         print(f"If the program dies in the middle of {', '.join(names)}, nobody knows whether it was done, and the run "
@@ -399,9 +399,9 @@ def _database(args: argparse.Namespace) -> None:
 def _resume(args: argparse.Namespace) -> int:
     from .load import load
 
-    found = [a for a in load(Path(args.file)).values() if a.durable]
+    found = [a for a in load(Path(args.file)).values() if a.durable or (a.name and a.interrupted())]
     if not found:
-        raise SurefootError(f"Nothing in {args.file} has durable=True.")
+        raise SurefootError(f"Nothing in {args.file} has durable=True, or waits for somebody.")
     waiting = [(a, run) for a in found for run in a.interrupted() if run.id.startswith(args.id)]
     if args.list:
         for _, run in waiting:
@@ -763,7 +763,7 @@ def _serve(args: argparse.Namespace) -> None:
         print("Everybody who can reach this server can use it, and spend your money.", file=sys.stderr)
     elif api.identity:
         print("Who wants to use it needs a key: surefoot key add NAME", file=sys.stderr)
-    _tell_waiting(list(api.apps.values()), api.work)
+    _tell_waiting([a for a in api.apps.values() if api.work or api.keeps(a)])
     serve(api, args.host, args.port or int(os.environ.get("PORT") or 8000))
 
 

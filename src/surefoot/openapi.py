@@ -3,24 +3,64 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import json
 import re
 import secrets
+import uuid
 import warnings
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
 from typing import Any
-from urllib.parse import quote, urljoin, urlsplit
+from urllib.parse import quote, urlencode, urljoin, urlsplit
 
 from .errors import BadValue, SurefootError
 from .journal import call_id
 from .models.base import _client
 from .outside import Offer, Source, headers_with, plain_name
+from .tools import seconds_of
 
 _METHODS = ("get", "put", "post", "delete", "patch")
+_KEYS = ("idempotency-key", "x-idempotency-key", "paypal-request-id", "cko-idempotency-key", "x-payout-idempotency")
+_USUAL = "1h"  # how long a service that we do not know surely remembers its keys
+
+# Services that take a key with every request of a kind, but do not say so in their description. From their own
+# documentation: the address, the operations, the header, and for how long a key counts.
+_SERVICES = [
+    (r"api\.stripe\.com", r"POST /v\d/.*", "Idempotency-Key", "24h"),
+    (r"api\.mollie\.com", r"POST .*", "Idempotency-Key", "1h"),
+    (r"api\.resend\.com", r"POST /emails(/batch)?", "Idempotency-Key", "24h"),
+    (r"([\w-]+\.)+adyen(payments)?\.com", r"POST .*", "idempotency-key", "7d"),
+    (r"api(\.sandbox)?\.midtrans\.com", r"POST (?!.*/(token|account)\b).*", "Idempotency-Key", "5m"),
+]
 _CUT = 1500  # characters of an error that the model gets to read
+
+
+@dataclass(frozen=True)
+class Look:
+    """How surefoot sees by itself whether an operation was done: ``look={"createPayment": Look("findPayments", ...)}``.
+
+    Args:
+        find: The operation that finds what was made, such as a search or a list.
+        by: The parameter of it that gets the reference.
+        put: Where the reference goes when it is made: ``"body.reference"``, or the name of a parameter. surefoot fills
+            it in, and the model does not see it.
+        length: The most letters that the service takes there.
+    """
+
+    find: str
+    by: str
+    put: str
+    length: int = 32
+
+
+class _Answered(BadValue):
+    def __init__(self, status: int, text: str) -> None:
+        super().__init__(f"the API answered {status}: {text}")
+        self.status = status
 
 
 def from_openapi(
@@ -37,6 +77,8 @@ def from_openapi(
     trusted: bool = False,
     as_user: Callable[[Any], Any] | None = None,
     once: str = "",
+    once_for: float | str = "",
+    look: Mapping[str, Look] | None = None,
 ) -> Source:
     """The operations of a web API, for ``Agent(tools=[from_openapi(...)])``.
 
@@ -56,7 +98,9 @@ def from_openapi(
             what this person may do: ``as_user=Wallet().of("crm")``, or a function of your own.
         once: The name of the header in which the service takes a key for each request, so that it does nothing twice,
             such as ``"Idempotency-Key"``. surefoot sends the same key again after a crash. If the description
-            lists this header, it happens by itself.
+            lists this header, it happens by itself, and for services such as Stripe, Adyen, Mollie and Resend, too.
+        once_for: For how long the service remembers its keys. After that, a person has to say whether it was done.
+        look: How to see whether an operation was done, for services without such keys. See ``Look``.
         trusted: Nobody outside can write what it returns. See ``Agent(outside=...)``.
     """
     made = OpenAPI(spec, name, base_url, key, headers, only, read, timeout, repeat)
@@ -64,12 +108,15 @@ def from_openapi(
         raise SurefootError("as_user= goes without key= and Authorization.")
     if once and not re.fullmatch(r"[\w-]+", once):
         raise SurefootError(f"once= is the name of a header, not {once!r}.")
-    made.trusted, made.as_user, made.once = trusted, as_user, once
+    made.trusted, made.as_user, made.once, made.look = trusted, as_user, once, dict(look or {})
+    made.once_for = seconds_of(once_for, "once_for") if once_for else 0
     return made
 
 
 class OpenAPI(Source):
     once = ""
+    once_for: float = 0
+    look: Mapping[str, Look] = {}
 
     def __init__(
         self,
@@ -112,11 +159,49 @@ class OpenAPI(Source):
                     warnings.warn(f"{self.label}: {called!r} is left out: {error}", stacklevel=2)
                     continue
                 about = work.get("description") or work.get("summary") or f"{method.upper()} {path}"
-                once = _take_out(schema, places) or (self.once if method != "get" else "")
+                once, seconds = self._key_for(method.upper(), base + path, schema, places)
                 call = partial(self._call, method.upper(), base, path, places, once)
                 tags = (method.upper(), *work.get("tags", ()))
-                made[called] = Offer(called, about.strip(), schema, call, tags, once=bool(once))
+                made[called] = Offer(called, about.strip(), schema, call, tags, once_for=seconds if once else 0)
+        for name, look in self.look.items():
+            self._add_look(made, name, look)
         return list(made.values())
+
+    def _key_for(self, method: str, url: str, schema: dict[str, Any], places: dict[str, str]) -> tuple[str, float]:
+        """The header for a key that keeps the service from doing it twice, and how long that holds."""
+        parts = urlsplit(url)
+        listed = _take_out(schema, places)
+        for host, what, header, seconds in _SERVICES:
+            if re.fullmatch(host, parts.hostname or "") and re.fullmatch(what, f"{method} {parts.path}"):
+                return listed or self.once or header, self.once_for or seconds_of(seconds, "once_for")
+        return listed or (self.once if method != "GET" else ""), self.once_for or seconds_of(_USUAL, "once_for")
+
+    def _add_look(self, made: dict[str, Offer], name: str, look: Look) -> None:
+        for wanted in (name, look.find):
+            if wanted not in made:
+                raise SurefootError(f"look=: {self.label} has no operation {wanted!r}.")
+        offer, find = made[name], made[look.find].call
+        if look.by not in made[look.find].schema["properties"]:
+            raise SurefootError(f"look=: {look.find!r} has no parameter {look.by!r}.")
+        way = look.put.split(".")
+        if not _hide(offer.schema, way):
+            raise SurefootError(f"look=: {name!r} has no place {look.put!r}.")
+        make = offer.call
+
+        async def call(arguments: dict[str, Any]) -> Any:
+            return await make(_put(arguments, way, _reference(_call_or_none(), look.length)))
+
+        async def was_done(key: str) -> Any:
+            reference = _reference(key, look.length)
+            try:
+                text = await find({look.by: reference})
+            except _Answered as error:
+                if error.status == 404:
+                    return None
+                raise
+            return _with(text, way[-1], reference)
+
+        offer.call, offer.was_done = call, was_done
 
     async def _load(self) -> dict[str, Any]:
         if isinstance(self.spec, dict):
@@ -156,7 +241,12 @@ class OpenAPI(Source):
             all_headers["Authorization"] = f"Bearer {token}"
         try:
             return await _client().request(
-                method, url, params=query or None, headers=all_headers, json=body, timeout=self.timeout
+                method,
+                url,
+                params=query or None,
+                headers=all_headers,
+                timeout=self.timeout,
+                **({"content": body.text} if isinstance(body, _Form) else {"json": body}),
             )
         except httpx.TimeoutException:
             raise SurefootError(f"{self.label} did not answer within {self.timeout:g} seconds.") from None
@@ -168,9 +258,9 @@ class OpenAPI(Source):
         if unknown := [a for a in arguments if a not in places]:
             raise BadValue(f"unknown field {unknown[0]}; allowed: {', '.join(places) or 'none'}")
         query: list[tuple[str, str]] = []
-        headers: dict[str, str] = {once: _once()} if once else {}
+        headers: dict[str, str] = {once: _reference(_call_or_none())} if once else {}
         for name, value in arguments.items():
-            if value is None or places[name] == "body":
+            if value is None or places[name].startswith("body"):
                 continue
             if places[name] == "path":
                 text = _plain(value)
@@ -184,30 +274,98 @@ class OpenAPI(Source):
         if missing := re.search(r"\{([^}]+)\}", path):
             raise BadValue(f"missing field {missing[1]}")
         token = await self.token_of(self.user()) if self.as_user else ""
-        response = await self._send(method, base + path, query, headers, arguments.get("body"), token)
+        body = arguments.get("body")
+        if places.get("body", "").startswith("body form"):
+            headers["Content-Type"] = "application/x-www-form-urlencoded"
+            body = _Form(body or {}, places["body"].split()[2:])
+        response = await self._send(method, base + path, query, headers, body, token)
         if response.status_code == 401 and token:  # nothing has happened there, so once more with a new one is safe
             new = await self.token_of(self.user(), refused=token)
             if new != token:
-                response = await self._send(method, base + path, query, headers, arguments.get("body"), new)
+                response = await self._send(method, base + path, query, headers, body, new)
         text = response.text
         if response.status_code >= 300:
             where = response.headers.get("location")
-            raise BadValue(f"the API answered {response.status_code}: {text[:_CUT] or where or 'no details'}")
+            raise _Answered(response.status_code, text[:_CUT] or where or "no details")
         return text or f"done ({response.status_code})"
 
 
-def _once() -> str:
-    """The same for the same call, also after a crash, and different for every other one."""
+class _Form:
+    """A body as forms of websites have it. Some services want what is inside of something as ``a[b]=c``."""
+
+    def __init__(self, body: dict[str, Any], deep: list[str]) -> None:
+        pairs: list[tuple[str, str]] = []
+
+        def add(name: str, value: Any) -> None:
+            if isinstance(value, dict):
+                for key, inside in value.items():
+                    add(f"{name}[{key}]", inside)
+            elif isinstance(value, list):
+                for number, inside in enumerate(value):
+                    add(f"{name}[{number}]", inside)
+            elif value is not None:
+                pairs.append((name, _plain(value)))
+
+        for name, value in body.items():
+            if name in deep:
+                add(name, value)
+            elif value is not None:
+                every = value if isinstance(value, list) else [value]
+                pairs += [(name, json.dumps(v) if isinstance(v, dict) else _plain(v)) for v in every]
+        self.text = urlencode(pairs)
+
+
+def _call_or_none() -> str:
     try:
-        return hashlib.sha256(call_id().encode()).hexdigest()[:48]
+        return call_id()
     except SurefootError:  # the tool was called from normal code
-        return secrets.token_hex(24)
+        return ""
+
+
+def _reference(call: str, length: int = 36) -> str:
+    """The same for the same call, also after a crash, and different for every other one. As a UUID if there is room."""
+    made = uuid.UUID(bytes=hashlib.sha256(call.encode()).digest()[:16] if call else secrets.token_bytes(16), version=4)
+    return str(made) if length >= 36 else made.hex[:length]
+
+
+def _put(arguments: dict[str, Any], way: list[str], value: str) -> dict[str, Any]:
+    first, *rest = way
+    inside = _put(arguments.get(first) or {}, rest, value) if rest else value
+    return {**arguments, first: inside}
+
+
+def _hide(schema: dict[str, Any], way: list[str]) -> bool:
+    """Take a place out of what the model sees."""
+    first, *rest = way
+    if first not in schema.get("properties", {}):
+        return False
+    if rest:
+        return _hide(schema["properties"][first], rest)
+    del schema["properties"][first]
+    schema["required"] = [r for r in schema.get("required", []) if r != first]
+    return True
+
+
+def _with(text: str, name: str, reference: str) -> str | None:
+    """The answer if it is about this reference, and None if there is nothing of it."""
+    if reference not in text:
+        return None
+
+    def has(value: Any) -> bool:
+        if isinstance(value, dict):
+            return value.get(name) == reference or any(map(has, value.values()))
+        return isinstance(value, list) and any(map(has, value))
+
+    with contextlib.suppress(ValueError):
+        if has(json.loads(text)):
+            return text
+    raise SurefootError(f"the answer has the reference, but not as {name!r}, so it can also be only what was asked for")
 
 
 def _take_out(schema: dict[str, Any], places: dict[str, str]) -> str:
     """The header for such a key, if the operation has one. The model has nothing to do with it."""
     for name, place in places.items():
-        if place == "header" and name.lower() in ("idempotency-key", "x-idempotency-key"):
+        if place == "header" and name.lower() in _KEYS:
             del places[name]
             del schema["properties"][name]
             schema["required"] = [r for r in schema["required"] if r != name]
@@ -311,7 +469,13 @@ def _arguments(spec: dict[str, Any], listed: list[Any], work: dict[str, Any]) ->
             places["body"] = "body"
             if body.get("required"):
                 required.append("body")
+        elif (form := "application/x-www-form-urlencoded") in kinds and "body" not in properties:
+            properties["body"] = _whole(spec, kinds[form].get("schema") or {})
+            deep = [n for n, e in (kinds[form].get("encoding") or {}).items() if e.get("style") == "deepObject"]
+            places["body"] = " ".join(["body form", *deep])
+            if properties["body"].get("required"):
+                required.append("body")
         elif body.get("required"):
-            raise BadValue("it needs a body that is not JSON")
+            raise BadValue("it needs a body that is not JSON or a form")
     schema = {"type": "object", "properties": properties, "required": required, "additionalProperties": False}
     return schema, places
