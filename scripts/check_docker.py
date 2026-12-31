@@ -121,6 +121,11 @@ def main(package: str) -> None:
         subprocess.run(
             [sys.executable, "-m", "surefoot", "docker", "app.py", "--domain", "localhost"], cwd=folder, check=True
         )
+        # Something on the computers of GitHub sometimes has port 443 for itself.
+        compose = Path(folder, "compose.yaml")
+        text = compose.read_text("utf-8")
+        assert '["80:80", "443:443"]' in text
+        compose.write_text(text.replace('["80:80", "443:443"]', '["18080:80", "18443:443"]'), "utf-8")
         needs = Path(folder, "requirements.txt")
         text = needs.read_text("utf-8")
         needs.write_text(f"{text.partition(' @ ')[0]} @ {package}\n", "utf-8")
@@ -181,9 +186,9 @@ def main(package: str) -> None:
                 print(f"ok: 12 at the same moment in {time.monotonic() - begun:.0f} s", flush=True)
 
             secure = httpx.Client(verify=False, headers=dict(http.headers), timeout=60, trust_env=False)
-            told = secure.post("https://localhost/agents/shop/runs", json={"input": "Hi", "stream": True})
+            told = secure.post("https://localhost:18443/agents/shop/runs", json={"input": "Hi", "stream": True})
             assert "event: done" in told.text
-            moved = httpx.get("http://localhost/health", trust_env=False)
+            moved = httpx.get("http://localhost:18080/health", trust_env=False)
             assert (moved.status_code, moved.headers["location"]) == (308, "https://localhost/health")
             print("ok: HTTPS works, and HTTP leads to it", flush=True)
 
