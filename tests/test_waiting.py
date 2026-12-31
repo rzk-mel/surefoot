@@ -316,7 +316,13 @@ helper = Agent(name="helper", model=Plan(), tools=[note])
 
 
 def test_many_workers_do_every_job_once(project):
-    Path("app.py").write_text(APP)
+    # A file for each call: on Windows, two programs that append at the same moment overwrite each other's lines.
+    Path("log").mkdir()
+    old = """    with open("log.txt", "a") as file:
+        file.write(what + "\\n")
+"""
+    assert old in APP
+    Path("app.py").write_text(APP.replace(old, "    __import__('tempfile').mkstemp(prefix=f'{what}_', dir='log')\n"))
     from surefoot.load import load
 
     agent = load(Path("app.py"))["helper"]
@@ -326,7 +332,7 @@ def test_many_workers_do_every_job_once(project):
     said = [p.communicate(timeout=60)[0].splitlines()[-1] for p in running]
     assert sum(int(s.split()[0]) for s in said) == 40, said
     assert [j.refresh().output for j in jobs] == [f"done {n}" for n in range(40)]
-    lines = Path("log.txt").read_text().split()
+    lines = [f.name.partition("_")[0] for f in Path("log").iterdir()]
     assert len(lines) == len(set(lines)) == 160
 
 
