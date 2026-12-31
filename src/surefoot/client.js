@@ -176,7 +176,7 @@ export class Surefoot {
 
   #tries(safe, signal) {
     const { patience } = this;
-    let [first, last, pause, falls] = [-Infinity, -Infinity, 300, 0];
+    let [first, last, pause, falls] = [0, 0, 300, 0];
     return {
       async wait(error, seen = false) {
         if (!(error instanceof Lost) || signal?.aborted) throw error;
@@ -184,7 +184,7 @@ export class Surefoot {
           throw new Error(`The answer got lost (${error.message}), and nobody knows what was done. With a chat, it is sent again safely.`);
         }
         const now = Date.now();
-        if (now - last > patience) [first, pause] = [now, 300]; // all was well for a long time
+        if (!first || (seen && now - last > patience)) [first, pause] = [now, 300]; // all was well for a long time
         last = now;
         falls += seen;
         // While the server is still at work on it, there is more reason to wait. But what ends it each time ends it again.

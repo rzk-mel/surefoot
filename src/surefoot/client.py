@@ -291,7 +291,7 @@ class _Tries:
 
     def __init__(self, patience: float, safe: bool) -> None:
         self.patience, self.safe = patience, safe
-        self.first = self.last = float("-inf")
+        self.first = self.last = 0.0
         self.pause, self.falls = _SHORTEST, 0
 
     async def wait(self, error: _Lost, seen: bool = False) -> None:
@@ -301,7 +301,7 @@ class _Tries:
                 f"The answer got lost ({error}), and nobody knows what was done. With chat=, it is sent again safely."
             ) from None
         now = time.monotonic()
-        if now - self.last > self.patience:  # all was well for a long time
+        if not self.first or (seen and now - self.last > self.patience):  # all was well for a long time
             self.first, self.pause = now, _SHORTEST
         self.last = now
         self.falls += seen

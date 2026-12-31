@@ -25,7 +25,7 @@ said.job = [job.status, (await server.job(job.id)).status, (await server.cancel(
 said.waiting = await server.waiting();
 said.forgotten = await server.forget("helper", "1");
 try {
-  await new Surefoot("http://127.0.0.1:9", key, { patience: 500 }).job("x");
+  await new Surefoot("http://127.0.0.1:9", key, { patience: 1 }).job("x");
 } catch (error) {
   said.away = error.message;
 }

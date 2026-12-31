@@ -132,6 +132,17 @@ def test_what_is_not_sent_again(monkeypatch):
             client.run("helper", "a", key="1")
     with pytest.raises(SurefootError, match="gives no answer"):
         Client(server.url, patience=0.2).job("x")
+
+
+def test_each_try_can_take_longer_than_the_patience():
+    async def go():
+        tries = surefoot.client._Tries(0.1, True)
+        for _ in range(3):
+            await asyncio.sleep(0.2)  # as Windows needs two seconds to see that nobody is there
+            await tries.wait(surefoot.client._Lost("away"))
+
+    with pytest.raises(SurefootError, match="gives no answer"):
+        asyncio.run(go())
     with pytest.raises(SurefootError, match="begins with https"):
         Client("agents.example.com")
 
