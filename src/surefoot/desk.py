@@ -7,9 +7,11 @@ time, at ``/desk`` of `surefoot serve`. Meanwhile the agent is silent. Afterward
 from __future__ import annotations
 
 import asyncio
+import base64
 import hashlib
 import inspect
 import json
+import re
 import sqlite3
 import time
 import warnings
@@ -33,6 +35,7 @@ HELD: dict[str, Any] = {  # the answer to a message that waits for a person
     "id": "", "text": "", "output": None, "stopped": False, "blocked": False, "files": [], "sources": [],
     "person": True,
 }  # fmt: skip
+PICTURES = ("image/png", "image/jpeg", "image/webp", "image/gif")
 _TOLD = 2000  # letters of a reason
 _ORDER = (
     "Hand this conversation over to a colleague, who is a person. Use it if the user asks for a person, is upset, or "
@@ -282,16 +285,41 @@ def read(id: str) -> list[dict[str, Any]]:
         row = db.execute("select lock, messages from chats where id = ?", (id,)).fetchone()
     if not row:
         raise SurefootError("There is no such conversation any more.")
-    return said_in(_messages(*row))
+    return said_in(_messages(*row), pictures=True)
 
 
-def said_in(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """What was said, without what happened in between."""
+_INSIDE = re.compile(r'<file name="([^"\n]*)">\n.*?\n</file>(?:\n\n|\Z)', re.S)  # what compose() has made of a document
+
+
+def said_in(messages: list[dict[str, Any]], pictures: bool = False) -> list[dict[str, Any]]:
+    """What was said, without what happened in between. With ``pictures``, also where to find them."""
     found = []
-    for m in messages:
-        names = [f.get("name", "") for f in m.get("files") or () if not f.get("part")]
+    for at, m in enumerate(messages):
+        files = [(n, f) for n, f in enumerate(m.get("files") or ()) if not f.get("part")]
+        names = [f.get("name", "") for _, f in files]
+        if m["role"] == "user" and str(m.get("text", "")).startswith('<file name="'):
+            m, text = dict(m), m["text"]
+            while inside := _INSIDE.match(text):
+                names.append(inside[1])
+                text = text[inside.end() :]
+            m["text"] = text
         if m["role"] not in ("user", "assistant") or not (m.get("text") or names):
             continue
         one = {"role": m["role"], "text": m.get("text", "")}
         found.append(one | ({"name": m["person"]} if m.get("person") else {}) | ({"files": names} if names else {}))
+        if pictures and (there := [f"{at}/{n}" for n, f in files if f.get("type") in PICTURES]):
+            found[-1]["pictures"] = there
     return found
+
+
+def picture(id: str, at: int, n: int) -> tuple[str, bytes] | None:
+    """A picture in a conversation, for the people."""
+    with guarded(chats._file(), chats.TABLES, ("chats", id)) as db:
+        row = db.execute("select lock, messages from chats where id = ?", (id,)).fetchone()
+    try:
+        file = _messages(*row)[at]["files"][n]
+        if file["type"] in PICTURES:
+            return file["type"], base64.b64decode(file["data"])
+    except (LookupError, TypeError, ValueError):
+        pass
+    return None

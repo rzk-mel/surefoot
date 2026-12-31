@@ -75,16 +75,19 @@ class Telegram:
                 self.sent.append(data)
             if random.random() < self.lose:
                 return None
+        if method == "getMe":
+            return 200, {"ok": True, "result": {"id": 99, "username": "Shop_bot"}}
         if method == "getFile":
             return 200, {"ok": True, "result": {"file_path": f"docs/{data['file_id']}"}}
         return 200, {"ok": True, "result": True}
 
-    def write(self, text="", person=7, chat=None, **more):
+    def write(self, text="", person=7, about=None, **more):
         """Somebody writes to the bot."""
         with self.lock:
             self.count = getattr(self, "count", 0) + 1
-            message = {"message_id": self.count, "chat": {"id": chat or person, "type": "private"},
-                       "from": {"id": person, "is_bot": False, "username": f"User{person}"}} | more  # fmt: skip
+            message = {"message_id": self.count, "chat": {"id": person, "type": "private"},
+                       "from": {"id": person, "is_bot": False, "username": f"User{person}"}}  # fmt: skip
+            message |= (about or {}) | more
             self.updates.append({"update_id": self.count, "message": message | ({"text": text} if text else {})})
 
     def texts(self, chat=7):

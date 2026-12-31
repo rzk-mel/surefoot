@@ -15,6 +15,8 @@
       close: "Close the chat", new: "Start again", person: "Talk to a person", waiting: "A person will answer here soon.",
       taken: "{} is here now.", failed: "That did not work.", limit: "That was a lot at once. Please wait a minute.",
       note: "Answers are written by an AI and can be wrong.", again: "Try again",
+      attach: "Add a photo or file", large: "Up to 3 files with 5 MB each are possible.", kind: "This kind of file is not possible.",
+      remove: "Remove {}",
     },
     id: {
       title: "Obrolan", hello: "Halo! Ada yang bisa dibantu?", placeholder: "Tulis pesan", send: "Kirim",
@@ -22,6 +24,8 @@
       waiting: "Petugas kami akan segera membalas di sini.", taken: "{} sudah di sini.", failed: "Belum berhasil.",
       limit: "Pesannya terlalu banyak sekaligus. Tunggu satu menit, ya.",
       note: "Jawaban ditulis oleh AI dan bisa saja salah.", again: "Coba lagi",
+      attach: "Tambah foto atau file", large: "Paling banyak 3 file, masing-masing 5 MB.", kind: "Jenis file ini tidak bisa dikirim.",
+      remove: "Hapus {}",
     },
   };
   const language = script.dataset.lang || document.documentElement.lang || navigator.language || "en";
@@ -68,13 +72,21 @@
     textarea { flex: 1; min-height: 40px; max-height: 120px; padding: 9px 12px; resize: none; font-size: 16px; line-height: 1.3;
       color: var(--text); background: var(--back); border: 1px solid var(--line); border-radius: 10px; }
     form button { height: 40px; padding: 0 14px; border-radius: 10px; background: var(--mine); color: var(--on);
-      font-weight: 600; font-size: 15px; } form button:disabled { opacity: .5; cursor: default; }
+      font-weight: 600; font-size: 15px; } button:disabled { opacity: .5; cursor: default; }
+    .clip { background: none !important; color: var(--quiet) !important; padding: 0 !important; width: 36px; }
+    .clip svg { width: 20px; height: 20px; vertical-align: middle; }
+    .files { display: flex; flex-wrap: wrap; gap: 6px; padding: 10px 12px 0; }
+    .files button { max-width: 100%; padding: 4px 10px; font-size: 13px; background: var(--soft); border-radius: 8px;
+      overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .one img { display: block; max-width: 100%; max-height: 260px; margin: 4px 0; border-radius: 8px; }
+    .one .file { display: block; font-size: 13px; opacity: .85; }
     footer { display: flex; justify-content: space-between; gap: 12px; padding: 0 16px 10px; font-size: 12px;
       color: var(--quiet); } footer button { text-decoration: underline; white-space: nowrap; }
     @media (max-width: 480px) { .panel { inset: 0; width: auto; height: auto; border: 0; border-radius: 0;
       padding-bottom: env(safe-area-inset-bottom); } .panel:not([hidden]) ~ .open { display: none; } }`;
   const ICONS = {
-    chat: "M4 5h16v11H9l-5 4z", close: "M6 6l12 12M18 6L6 18", again: "M4 12a8 8 0 1 0 3-6.2M4 4v5h5",
+    chat: "M4 5h16v11H9l-5 4z", close: "M6 6l12 12M18 6L6 18", clip: "M20 11l-8.5 8.5a5 5 0 0 1-7-7L13 4a3.3 3.3 0 0 1 4.7 4.7L9.2 17a1.6 1.6 0 0 1-2.3-2.3L14.5 7",
+    again: "M4 12a8 8 0 1 0 3-6.2M4 4v5h5",
   };
 
   // -- small helpers ---------------------------------------------------------
@@ -148,12 +160,15 @@
   const title = make("b", { id: "title" });
   const input = make("textarea", { rows: 1 });
   const send = make("button", { type: "submit" });
-  const form = make("form", {}, input, send);
+  const picker = make("input", { type: "file", multiple: true, hidden: true });
+  const clip = make("button", { type: "button", className: "clip", hidden: true }, icon("clip"));
+  const chosen = make("div", { className: "files", hidden: true });
+  const form = make("form", {}, clip, picker, input, send);
   const again = make("button", { type: "button" }, icon("again"));
   const close = make("button", { type: "button" }, icon("close"));
   const person = make("button", { type: "button", hidden: true });
   const note = make("span");
-  const panel = make("section", { className: "panel", hidden: true }, make("header", {}, title, again, close), said, form,
+  const panel = make("section", { className: "panel", hidden: true }, make("header", {}, title, again, close), said, chosen, form,
     make("footer", {}, note, person));
   const open = make("button", { className: "open", type: "button" }, icon("chat"));
   panel.setAttribute("role", "dialog");
@@ -170,17 +185,68 @@
     send.textContent = texts.send;
     person.textContent = texts.person;
     note.textContent = texts.note;
-    for (const [one, text] of [[input, texts.placeholder], [again, texts.new], [close, texts.close], [open, texts.open]]) {
+    for (const [one, text] of [[input, texts.placeholder], [again, texts.new], [close, texts.close], [open, texts.open],
+      [clip, texts.attach]]) {
       one.setAttribute("aria-label", text);
       if (one !== input) one.title = text;
     }
   }
 
-  let settings = { people: false };
+  let settings = { people: false, files: [] };
   let loaded = null;
   let busy = false;
   let status = "agent"; // who answers
   let last = 0; // the newest message of a person that is shown
+
+  // -- files -----------------------------------------------------------------
+
+  let files = []; // that go with the next message: { name, data, blob }
+
+  /** Photos of phones are much larger than a model needs. */
+  async function smaller(file) {
+    if (!/^image\/(jpeg|png|webp)$/.test(file.type) || file.size < 1000000) return file;
+    try {
+      const picture = await createImageBitmap(file, { imageOrientation: "from-image" });
+      const scale = Math.min(1, 2000 / Math.max(picture.width, picture.height));
+      const canvas = make("canvas", { width: Math.round(picture.width * scale), height: Math.round(picture.height * scale) });
+      canvas.getContext("2d").drawImage(picture, 0, 0, canvas.width, canvas.height);
+      const made = await new Promise((done) => canvas.toBlob(done, "image/jpeg", 0.85));
+      return made && made.size < file.size ? new File([made], file.name.replace(/\.\w+$/, "") + ".jpg", { type: made.type }) : file;
+    } catch { return file; }
+  }
+  const encoded = (blob) => new Promise((done, fail) => {
+    const reader = new FileReader();
+    reader.onload = () => done(reader.result.slice(reader.result.indexOf(",") + 1));
+    reader.onerror = () => fail(reader.error);
+    reader.readAsDataURL(blob);
+  });
+  async function add(given) {
+    for (const one of given) {
+      if (!settings.files.some((kind) => one.name.toLowerCase().endsWith(kind))) { tell(texts.kind, true); continue; }
+      const blob = await smaller(one);
+      if (files.length >= 3 || blob.size > 5000000) { tell(texts.large, true); break; }
+      files.push({ name: blob.name, blob, data: await encoded(blob) });
+    }
+    listFiles();
+  }
+  function listFiles() {
+    chosen.hidden = !files.length;
+    chosen.replaceChildren(...files.map((f) => {
+      const one = make("button", { type: "button", textContent: `${f.name} \u00d7` });
+      one.setAttribute("aria-label", texts.remove.replace("{}", f.name));
+      one.onclick = () => { files = files.filter((other) => other !== f); listFiles(); input.focus(); };
+      return one;
+    }));
+  }
+  function showFiles(into, given) {
+    for (const f of given) {
+      if (f.blob && /^image\/(png|jpeg|webp|gif)$/.test(f.blob.type)) {
+        into.append(make("img", { src: URL.createObjectURL(f.blob), alt: f.name, onload: down }));
+      } else if (f.blob && f.answer) {
+        into.append(make("a", { className: "file", href: URL.createObjectURL(f.blob), download: f.name, textContent: f.name }));
+      } else into.append(make("span", { className: "file", textContent: f.name || f }));
+    }
+  }
 
   const down = () => { said.scrollTop = said.scrollHeight; };
   function show(message) {
@@ -188,7 +254,8 @@
     const text = make("span");
     if (message.name) one.append(make("span", { className: "name", textContent: message.name }));
     write(text, message.text);
-    one.append(text);
+    if (message.text || !message.files) one.append(text);
+    showFiles(one, message.files || []);
     said.append(one);
     down();
     return text;
@@ -217,6 +284,8 @@
     input.maxLength = settings.longest;
     name();
     person.hidden = !settings.people;
+    clip.hidden = !settings.files.length;
+    picker.accept = settings.files.join(",");
     said.replaceChildren();
     show({ role: "assistant", text: texts.hello });
     if (!token) return remember(random());
@@ -264,7 +333,7 @@
     }
   }
 
-  async function ask(text, key) {
+  async function ask(text, key, sent) {
     const bubble = make("div", { className: "one busy" }, make("span"), make("span"), make("span"));
     bubble.setAttribute("aria-hidden", "true");
     said.append(bubble);
@@ -274,7 +343,7 @@
       for (let tries = 0; ; tries++) { // the same key: it is not done twice
         try {
           const answer = await fetch(`${base}/messages`, { method: "POST", headers: await headers(true), credentials: "omit",
-            body: JSON.stringify({ text, key }) });
+            body: JSON.stringify({ text, key, files: sent.map(({ name, data }) => ({ name, data })) }) });
           if (!answer.ok) {
             const wrong = Object.assign(new Error(), { status: answer.status });
             wrong.final = ![408, 409, 502, 503, 504].includes(answer.status);
@@ -291,7 +360,12 @@
               if (below) down();
             }
             if (event.type === "error") throw Object.assign(new Error(), { final: !["busy", "restart"].includes(event.kind) });
-            if (event.type === "done") return;
+            if (event.type === "done") {
+              const made = (event.files || []).map((f) => ({ name: f.name, answer: true,
+                blob: new Blob([Uint8Array.from(atob(f.data), (c) => c.charCodeAt(0))], { type: f.type }) }));
+              if (made.length) show({ role: "assistant", text: "", files: made });
+              return;
+            }
           }
           throw new Error("it has ended too early");
         } catch (error) {
@@ -305,19 +379,19 @@
       const retry = make("button", { type: "button", textContent: texts.again });
       const line = tell(error.status === 429 ? texts.limit : texts.failed, true, " ", retry);
       // After an error that is an answer, only a new key begins a new try.
-      retry.onclick = () => { line.remove(); start(text, error.final && error.status !== 429 ? random() : key, true); };
+      retry.onclick = () => { line.remove(); start(text, error.final && error.status !== 429 ? random() : key, true, sent); };
     } finally {
       bubble.remove();
     }
   }
-  async function start(text, key, shown) {
+  async function start(text, key, shown, sent = []) {
     if (busy) return;
-    busy = send.disabled = true;
+    busy = send.disabled = again.disabled = true;
     try {
-      if (!shown) show({ role: "user", text });
-      await ask(text, key);
+      if (!shown) show({ role: "user", text, ...(sent.length && { files: sent }) });
+      await ask(text, key, sent);
     } finally {
-      busy = send.disabled = false;
+      busy = send.disabled = again.disabled = false;
     }
     await look().catch(() => {});
   }
@@ -325,12 +399,24 @@
   form.onsubmit = async (event) => {
     event.preventDefault();
     const text = input.value.trim();
-    if (!text || busy) return;
+    if (!(text || files.length) || busy) return;
     try { await ready(); } catch { return void tell(texts.failed, true); }
     input.value = "";
     input.style.height = "";
-    await start(text, random());
+    const sent = files;
+    files = [];
+    listFiles();
+    await start(text, random(), false, sent);
   };
+  clip.onclick = () => picker.click();
+  picker.onchange = async () => { await add([...picker.files]); picker.value = ""; input.focus(); };
+  input.onpaste = (event) => {
+    if (!settings.files.length || !event.clipboardData.files.length) return;
+    event.preventDefault();
+    add([...event.clipboardData.files]);
+  };
+  panel.ondragover = (event) => { if (settings.files.length) event.preventDefault(); };
+  panel.ondrop = (event) => { if (settings.files.length) { event.preventDefault(); add([...event.dataTransfer.files]); } };
   input.onkeydown = (event) => {
     if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
       event.preventDefault();

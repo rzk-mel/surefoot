@@ -871,6 +871,8 @@ shop.handover(["budi", "sari"])
 - Everybody who opens the page can use it, without a key. **Give the agent `limits=Limits(total_per_day=5)`**, in dollars, and only tools
   that are meant for strangers. `per_minute=10` messages from one address and `longest=4000` letters are the most.
 - Each browser has a conversation of its own, and nobody else can read it. It goes on when the visitor comes back.
+- `files=True` lets visitors send photos and documents, up to 3 at a time with 5 MB each. Large photos are made smaller in the browser.
+  Pictures that the agent makes are shown, too, until the page is loaded again.
 - `origins`, the first argument, are the websites that may show it. The page of the server itself always may.
 - It speaks English and Indonesian, as the page or the browser does: `data-lang="id"`. `texts={...}` changes single words, and
   `color="#0a7d5a"` the color. Text of the model can never become a part of your page.
@@ -884,9 +886,13 @@ shop.handover(["budi", "sari"])
 Write `/newbot` to @BotFather in Telegram, and set the token that you get: `export TELEGRAM_TOKEN=...`. Then `surefoot work app.py` runs the
 bot, also on your laptop, because it needs no address. `surefoot serve app.py --work` does it, too.
 
-- It answers in private conversations, not in groups. It reads texts, photos and files of up to 20 MB, and sends pictures and files.
+- It reads texts, photos and files of up to 20 MB, and sends pictures and files.
 - `/start` says `hello`, and `/new` begins again. `only=[123456, "ani"]` lets only these people in. Others are told their number, so that you
   can add it. `per_minute=20` messages of one person are the most.
+- `groups=True` also answers in groups, but only if somebody talks to it: an answer to one of its messages, a command such as
+  `/ask@your_bot Where is ...`, or `@your_bot` in the text. A group is one conversation and one user, `telegram-group-123`, so it never
+  tells there what it knows about one of the members. Who has written is in the text. Each topic is a conversation of its own.
+  Telegram itself decides what a bot gets to see. If `@your_bot` alone does not reach it, make the bot an admin of the group.
 - The user is `telegram-123456`, for limits, memory and `surefoot forget`.
 - No message is lost if a worker dies, and no tool runs twice. If the connection breaks at the wrong moment, the same answer can come twice,
   because Telegram has no way to prevent that.
@@ -897,7 +903,7 @@ bot, also on your laptop, because it needs no address. `surefoot serve app.py --
 With `handover([...])`, the agent gets the tool `ask_a_person`. It hands over if somebody wants a person, is upset, or needs something
 that it cannot do. The widget also has a button for it.
 
-- **The desk** is at `/desk` of `surefoot serve`: who waits, the whole conversation, and an answer. Log in with a key, `surefoot key add budi`, and only
+- **The desk** is at `/desk` of `surefoot serve`: who waits, the whole conversation with its pictures, and an answer. Log in with a key, `surefoot key add budi`, and only
   the people in the list can. They can also take a conversation that nobody has handed over.
 - While a person has it, the agent is silent. "Give back" lets it answer again, and it knows what was said meanwhile. If no person writes
   anything for `back="12h"`, it answers again by itself.

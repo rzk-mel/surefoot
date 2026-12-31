@@ -80,3 +80,5 @@ First version.
 - `agent.telegram("TELEGRAM_TOKEN")` makes the agent a bot in Telegram, with photos and files. It needs no address of its own.
 - `agent.handover(["budi"])`: people take over conversations at `/desk`, in the widget, in Telegram and over HTTP. The agent hands over by itself, and goes on afterwards.
 - Google refuses batches for keys without billing, and the error says so now.
+- `agent.widget(files=True)`: visitors can send photos and documents, and people see the pictures at the desk.
+- `agent.telegram(..., groups=True)`: the bot answers in groups if somebody talks to it.

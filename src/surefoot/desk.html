@@ -32,6 +32,7 @@
   .one { max-width: min(640px, 85%); padding: 8px 12px; border-radius: 10px; background: var(--soft); white-space: pre-wrap;
     overflow-wrap: anywhere; } .one.assistant { align-self: flex-end; border: 1px solid var(--line); background: var(--back); }
   .one b { display: block; font-size: 12px; font-weight: 600; color: var(--quiet); }
+  .one img { display: block; max-width: 100%; max-height: 360px; margin-top: 6px; border-radius: 6px; }
   form#say { display: flex; gap: 8px; padding: 12px 16px; border-top: 1px solid var(--line); }
   #say textarea { flex: 1; resize: vertical; min-height: 44px; } #none { margin: auto; color: var(--quiet); }
   #wrong { color: var(--hot); padding: 0 16px; } #wrong:not(:empty) { padding: 8px 16px; }
@@ -138,8 +139,20 @@
     const below = $("said").scrollHeight - $("said").scrollTop - $("said").clientHeight < 80;
     $("said").replaceChildren(...chat.messages.map((m) => make("div", { className: `one ${m.role}` },
       make("b", { textContent: m.role === "user" ? named(chat) : m.name || "Agent" }), m.text,
-      ...(m.files || []).map((f) => make("div", { className: "quiet", textContent: `File: ${f}` })))));
+      ...(m.files || []).map((f) => make("div", { className: "quiet", textContent: `File: ${f}` })),
+      ...(m.pictures || []).map((p) => picture(chat.id, p)))));
     if (below) $("said").scrollTop = $("said").scrollHeight;
+  }
+  const pictures = new Map(); // they need the key, so an address alone is not enough
+  function picture(id, at) {
+    const made = make("img", { alt: "A picture in the conversation" });
+    const name = `${id}/pictures/${at}`;
+    if (!pictures.has(name)) {
+      pictures.set(name, fetch(`desk/chats/${name}`, { headers: { Authorization: `Bearer ${key}` } })
+        .then((answer) => answer.ok ? answer.blob() : Promise.reject(new Error())).then((b) => URL.createObjectURL(b)));
+    }
+    pictures.get(name).then((address) => { made.src = address; }, () => { pictures.delete(name); made.remove(); });
+    return made;
   }
   async function choose(id) {
     if (id !== chosen) $("text").value = "";

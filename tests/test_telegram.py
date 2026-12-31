@@ -105,6 +105,49 @@ def test_who_may_use_it_and_how_much(there):
     assert there.texts(9) == ["1: a"]
 
 
+def test_in_groups_it_answers_whoever_talks_to_it(there):
+    group = {"chat": {"id": -5, "type": "supergroup"}}
+    ani, bot_ = {"id": 7, "first_name": "Ani\nx", "is_bot": False}, {"id": 99, "is_bot": True}
+    mine, seen, before = group | {"from": ani}, [], {"from": ani, "text": "a photo"}
+
+    def look(request):
+        seen.append(request.messages[-1]["text"])
+        return f"answer {len(seen)}"
+
+    agent = bot(there, *[look] * 9, groups=True)
+    there.write("Hello everybody", about=group)
+    there.write("@shop_botanist hi", about=group)
+    there.write("/new@other_bot", about=group)
+    there.write("@Shop_bot  what is this?", about=mine, reply_to_message=before)
+    there.write("and why?", about=mine, reply_to_message={"from": bot_, "text": "answer 1"})
+    there.write("@shop_bot in a topic", about=mine, is_topic_message=True, message_thread_id=3)
+    there.write("alone", person=7)
+    there.write("@shop_bot", about=group)
+    until(agent, lambda: len(there.sent) == 5)
+    assert sorted(seen) == [
+        "Ani x: and why?", "Ani x: in a topic",
+        "[In answer to Ani x: a photo]\nAni x: what is this?", "alone"]  # fmt: skip
+    said = [s for s in there.sent if s["chat_id"] == "-5"]
+    assert {s["reply_parameters"]["message_id"] for s in said} == {4, 5, 6, 8}
+    assert [s.get("message_thread_id") for s in said].count(3) == 1
+    assert "reply_parameters" not in next(s for s in there.sent if s["chat_id"] == "7")
+    assert agent.bots[0].me["id"] == 99
+    # A group is one user, and does not see what the agent knows about its members.
+    assert desk.listed({"helper": agent}) == []
+    agent.handover(["budi"])
+    people = [c["person"] for c in desk.listed({"helper": agent})]
+    assert sorted(people) == ["telegram-7", "telegram-group-5", "telegram-group-5"]
+
+
+def test_only_some_groups(there):
+    agent = bot(there, groups=True, only=[-5])
+    for chat in (-5, -6):
+        there.write("@shop_bot hi", about={"chat": {"id": chat, "type": "group"}})
+    there.write("x", person=8)
+    until(agent, lambda: len(there.sent) == 2)
+    assert sorted(s["chat_id"] for s in there.sent) == ["-5", "8"]
+
+
 def test_groups_and_bots_are_left_alone(there):
     agent = bot(there)
     there.write("a", **{"from": {"id": 7, "is_bot": True}})
