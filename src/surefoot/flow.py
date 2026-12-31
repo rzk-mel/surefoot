@@ -215,10 +215,14 @@ class Flow(Runnable):
 
     def _start(self, given: Any, emit: Emit | None, **extra: Any) -> tuple[Run, Awaitable[FlowResult]]:
         user, chat, durable = extra.pop("user", None), extra.pop("_chat", None), extra.pop("_durable", False)
+        outside = extra.pop("outside", False)
         if extra:
             raise TypeError(f"unknown argument {next(iter(extra))!r}")
         run = Run("flow", self.name, "", given, emit, user)
         run.durable = durable
+        if outside:
+            run.origins.add("the request", to_text(given))
+            run.outside = "ask" if outside == "ask" else run.outside
         if chat:
             chat.join(run)
         return run, self._begin(given, run)
@@ -301,6 +305,9 @@ class Flow(Runnable):
                 arrived = {n: set(v) for n, v in kept["arrived"].items()}
                 count, visits, last = kept["count"], kept["visits"], kept["last"]
                 given = state["input"] = run.kept.input["given"]
+                if rule := run.kept.input.get("outside"):
+                    run.outside = rule
+                    run.origins.add("the request", to_text(given))
                 for where, call in run.kept.calls.items():  # in the order in which they have ended
                     if call["status"] == "done":
                         state[_step_of(where)] = revive(call["value"], self._kind(_step_of(where)))
@@ -315,7 +322,7 @@ class Flow(Runnable):
             else:
                 if run.kept:
                     keepable(given, Any, "The input of the flow is")
-                    run.kept.input = {"given": given}
+                    run.kept.input = {"given": given} | ({"outside": run.outside} if run.origins.texts else {})
                 for name in self._first():
                     plan(name)
                 await write_down([(where, "started", {}) for where in begin])

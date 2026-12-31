@@ -576,7 +576,25 @@ chat.run("Hi")
 chat.run("And now?")  # remembers
 agent.bulk(["a", "b"], parallel=20)  # many at once: .outputs, .failed, .cost
 agent.bulk("in.csv", prompt="Classify: {review}", save="out.jsonl", max_cost=5)  # repeat the call to continue
+agent.bulk("in.csv", prompt="Classify: {review}", save="out.jsonl", batch=True)  # half the price, within a day
 ```
+
+### Batches of the provider
+
+`batch=True` sends the questions to the provider together. They cost half, and the answers come within a day, mostly
+in less than an hour.
+
+- It works for everything that `bulk` can run: tools, structured answers, guards and flows. An agent with tools asks more than
+  once, and each round is a batch of its own, so it takes longer.
+- **The program may end meanwhile.** Repeat the same call, and it gets the answers. Nothing is sent or paid for twice, also if the
+  program died at the very moment of sending. If a tool must not run again, the agent needs `durable=True`, as always.
+- Claude, GPT, Gemini, `groq/...` and `mistral/...` have batches, and `OpenAICompatible(..., batches=True)` is for servers that work like
+  OpenAI. Other models are refused at once. A second model or a helper without batches is asked directly.
+- `save=` is needed. All inputs run at the same time, so `parallel` has no meaning. With `max_cost`, it begins with 50 inputs to see
+  what one costs, and then sends as many as the money is enough for.
+- What the provider could not do in time is sent again. What it refuses is in `.failed`, as always.
+- Providers keep questions and answers of batches for about a month. When all is in the file, surefoot deletes them there.
+- The cache of Claude is off in batches, because writing into it costs more than it saves there. `options={"cache_control": ...}` turns it on.
 
 ### In async code
 
@@ -763,6 +781,7 @@ curl localhost:8000/agents/shop/runs -H "Authorization: Bearer $KEY" -H "Content
   the same again: it is not done twice, and you get the answer that there is, or 409 while it is still being made. Errors are
   answers, too, so a new try needs a new key. Without a chat, answers are kept for a day. With `API(durable=False)`,
   nobody knows what was done if the server died in the middle, and you get 409 `unsure`, unless the tools only look things up.
+- `POST /webhooks/NAME` is for other services: see "When other services report something".
 - Doubts can be decided by the people in `API(deciders=["budi"])`, and by nobody else. Each answer is for one call. They are
   written into the log of `surefoot audit`.
 - Every request needs a key, and the agent works for the person of that key, as with `user=`. Limits, memory, approvals and
@@ -900,6 +919,58 @@ surefoot schedule app.py   # when it begins the next time
 - `find_job(id)` finds a job again. Jobs that are over can be looked at for 7 days: `work(..., keep="30d")`.
 - `surefoot stop` holds all jobs until `surefoot start`. With `SUREFOOT_SECRET`, nobody can put work into the queue from outside,
   or change for whom it is. With `mask=`, inputs and results are encrypted. `surefoot forget` deletes the jobs of a user.
+
+## When other services report something
+
+```python
+shop = Agent("You write to customers.", name="shop", tools=[send_mail], approve="auto")
+
+shop.on(
+    "stripe",
+    "Thank {data[object][customer_email]} for the payment.",
+    secret="STRIPE_WEBHOOK_SECRET",
+    events=["invoice.paid"],
+    trust=True,
+)
+```
+
+`surefoot serve app.py --work` now listens at `/webhooks/stripe`. Enter `https://your-domain/webhooks/stripe` at the service, and set
+the secret that it shows as `STRIPE_WEBHOOK_SECRET`. `secret=` is the name of the variable, and never the secret itself.
+
+- **Names it knows**: `stripe`, `github`, `shopify`, `midtrans` (the server key) and `xendit` (the verification token). Every other name
+  is checked as Standard Webhooks, as OpenAI, Resend, Clerk and many others do it. `kind="token"` is for services that can only
+  send `Authorization: Bearer ...`. For the rest, `check=` takes a function.
+- An event with a wrong signature, or one that is older than five minutes where the service signs the time, gets 401 and does nothing.
+- **Every event becomes a job.** The service gets its answer at once, nothing is lost if the server dies, and the same event twice
+  makes one job. `surefoot jobs` shows them, and a worker does them: `--work`, or `surefoot work app.py`.
+- The input is a text with fields of the event, or a function that gets it and returns the input, or `None` for nothing to do:
+  `lambda event: f"Sort this: {event['issue']['title']}"`. It has `type`, `data`, `id` and `headers`. Without an input, the agent gets
+  the whole event, and a flow gets it as a dict.
+- `events=["invoice.*"]` are the types that matter. For GitHub they are like `"issues.opened"`, for Midtrans like `"settlement"`.
+  `user=lambda event: ...` says for whom it is.
+- **Events can contain orders of strangers**, such as the text of an issue. If tools change something without asking, you have to say what you
+  want: `trust=True` lets them, `trust=False` lets them ask, so the agent needs `Approval(...)`.
+- Several agents can listen to the same name. `secret=["NEW", "OLD"]` takes both while you change it.
+
+**The other way round**, `tell()` lets your own app know how jobs end, so that it does not have to ask again and again:
+
+```python
+shop.tell("https://shop.example/told", secret="SHOP_SECRET")  # `surefoot secret --webhook` makes one
+```
+
+```python
+from surefoot import read_webhook
+
+event = read_webhook(body, request.headers, secret)  # raises Forged. body: the bytes as they came
+event.type  # "job.done", "job.failed", "job.approval", "job.doubt"
+event["data"]["id"], event["data"]["text"]
+```
+
+- It is also Standard Webhooks, so there are libraries for every language.
+- It is sent again until the other side answers with 2xx, for about three days, also by another worker. The same message can come twice, and
+  then has the same `event.id`. They can come in another order.
+- `when=["done"]` chooses what to tell, also `"cancelled"`. `result=False` leaves the answer out, and only tells the id of the job.
+- It is for jobs, so for `later()`, `every()`, `on()` and `POST /agents/NAME/jobs`. A worker sends it.
 
 ## In the cloud, or on several servers
 

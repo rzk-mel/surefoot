@@ -97,6 +97,7 @@ class Batches:
         self.tasks = set[asyncio.Task[Any]]()
         self.open = 0  # batches at the providers
         self.over = False
+        self.show: Callable[[], None] = lambda: None
         self.loop = asyncio.get_running_loop()
 
     async def __aenter__(self) -> Batches:
@@ -271,6 +272,7 @@ class Batches:
 
     async def _follow(self, place: Place, label: str, remote: str) -> dict[str, Line]:
         self.open += 1
+        self.show()
         try:
             state = await self._until_over(place, remote)
             if state.full:

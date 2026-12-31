@@ -69,6 +69,9 @@ if TYPE_CHECKING:
     from .wallet import OAuth as OAuth
     from .wallet import Wallet as Wallet
     from .wallet import current_user as current_user
+    from .webhooks import Forged as Forged
+    from .webhooks import Incoming as Incoming
+    from .webhooks import read_webhook as read_webhook
 
 # Loaded on first use, so that `import surefoot` stays fast.
 _HOME = {
@@ -133,6 +136,9 @@ _HOME = {
     "image_tool": "images",
     "tool": "tools",
     "used": "units",
+    "read_webhook": "webhooks",
+    "Incoming": "webhooks",
+    "Forged": "webhooks",
 }
 __all__ = [*_HOME, "__version__"]
 

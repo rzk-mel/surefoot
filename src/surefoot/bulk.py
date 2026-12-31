@@ -199,6 +199,11 @@ async def _all(
     # Appending keeps earlier results if this process dies.
     out = save.open("a", encoding="utf-8") if save else None
 
+    def show() -> None:
+        if progress:
+            more = f"  {batches.open} batches at the provider  " if batches else ""
+            print(f"\r{done}/{len(rows)}  ${spent:.4f}{more}", end="", file=sys.stderr, flush=True)
+
     async def one(index: int, row: Any) -> None:
         nonlocal spent, done
         item, key = result.items[index], _key(index, row)
@@ -234,8 +239,7 @@ async def _all(
         done += 1
         if batches:
             batches.runs -= 1
-        if progress:
-            print(f"\r{done}/{len(rows)}  ${spent:.4f}", end="", file=sys.stderr, flush=True)
+        show()
 
     async def worker() -> None:
         for index, row in waiting:
@@ -244,6 +248,7 @@ async def _all(
     async def together() -> None:
         """For batches: all at once, or with max_cost first some, to see what one costs."""
         assert batches  # noqa: S101
+        batches.show = show
         left, size = list(enumerate(rows)), _FIRST if max_cost is not None else _MOST
         while left:
             now, left, before = left[:size], left[size:], spent

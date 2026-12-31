@@ -34,7 +34,7 @@ from .limits import Limits
 from .loop import check_outside, submit
 from .mask import RULE, Masking, Restorer
 from .models import Message, Model, Reply, Request, Usage, bill
-from .origins import Origins, Outside
+from .origins import ORDER, Origins, Outside
 from .record import Recorder, new_id, recorder, run_row
 from .schema import convert, schema_of, to_text
 from .settings import settings
@@ -634,7 +634,7 @@ class _Loop:
         self.question = given["text"]
         if run.kept:
             run.kept.input = {"question": self.question, "instructions": self.instructions, "mark": run.origins.mark,
-                              "own": self.own_instructions}  # fmt: skip
+                              "own": self.own_instructions, "outside": run.outside}  # fmt: skip
         return await self._go_on(messages)
 
     async def _keep(self, messages: list[Message]) -> None:
@@ -664,6 +664,7 @@ class _Loop:
             run.masking.recall(s["values"], s["learned"])
         messages = run.messages = list(kept.messages)
         run.origins.mark = kept.input["mark"]
+        run.outside = max(run.outside, kept.input.get("outside", "trust"), key=ORDER.index)
         run.origins.start(messages)
         run.origins.private = s["private"]
         if self.agent.require_sources:

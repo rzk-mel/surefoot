@@ -146,6 +146,9 @@ class API:
         """At the start of the server. If you mount the API, call it in the lifespan of your own app."""
         if not self.apps:
             raise SurefootError("The API has no agents. Give it some: API(assistant).")
+        for app in self.apps.values():
+            for hook in app.webhooks:
+                hook.known()  # better to hear now that a secret is missing
         token = engine.alone.set(True)  # for the tasks that begin here
         if self.work:
             from .waiting import awork
@@ -295,12 +298,9 @@ class _Request:
         text = f"event: {kind}\ndata: {json.dumps(data, ensure_ascii=False, default=plain)}\n\n"
         await self.send({"type": "http.response.body", "body": text.encode(), "more_body": True})
 
-    async def _body(self) -> dict[str, Any]:
-        """The JSON of the request. Other websites cannot send this kind without asking first."""
-        if self.headers.get("content-type", "").split(";")[0].strip().lower() != "application/json":
-            raise Wrong(415, "wrong", "Send JSON, with the header Content-Type: application/json.")
-        too_large = Wrong(413, "too_large", f"A request can have up to {self.api.max_body:,} bytes.")
-        if (given := self.headers.get("content-length", "")).isdigit() and int(given) > self.api.max_body:
+    async def _raw(self, most: int) -> bytes:
+        too_large = Wrong(413, "too_large", f"A request can have up to {most:,} bytes.")
+        if (given := self.headers.get("content-length", "")).isdigit() and int(given) > most:
             raise too_large
         parts, size = [], 0
         try:
@@ -311,13 +311,19 @@ class _Request:
                         raise Wrong(400, "wrong", "The request has ended too early.")
                     parts.append(message.get("body", b""))
                     size += len(parts[-1])
-                    if size > self.api.max_body:
+                    if size > most:
                         raise too_large
                     if not message.get("more_body"):
                         break
         except TimeoutError:
             raise Wrong(408, "slow", "The request took too long to arrive.") from None
-        raw = b"".join(parts)
+        return b"".join(parts)
+
+    async def _body(self) -> dict[str, Any]:
+        """The JSON of the request. Other websites cannot send this kind without asking first."""
+        if self.headers.get("content-type", "").split(";")[0].strip().lower() != "application/json":
+            raise Wrong(415, "wrong", "Send JSON, with the header Content-Type: application/json.")
+        raw = await self._raw(self.api.max_body)
         try:
             found = json.loads(raw or b"{}")
             if b"\\u0000" in raw or b"\\ud" in raw.lower():  # letters that no database takes
@@ -372,6 +378,9 @@ class _Request:
         if parts == ["ready"]:
             await self._ready()
             return
+        if self.method == "POST" and len(parts) == 2 and parts[0] == "webhooks":  # they prove themselves in another way
+            await self._webhook(parts[1])
+            return
         if not self._right_host():
             raise Wrong(421, "wrong", "This server does not have that name.")
         if self.method == "OPTIONS" and self.origin and "access-control-request-method" in self.headers:
@@ -411,6 +420,25 @@ class _Request:
                 await self._answer_doubt(id)
             case _:
                 raise Wrong(404, "unknown", "There is nothing at this address.")
+
+    async def _webhook(self, name: str) -> None:
+        """An event of another service. It becomes a job, and the service gets its answer at once."""
+        from .webhooks import BODY, Incoming, opened
+
+        hooks = [h for app in self.api.apps.values() for h in app.webhooks if h.name == name]
+        if not hooks:
+            raise Wrong(404, "unknown", "There is nothing at this address.")
+        no = Wrong(401, "not_allowed", "The signature is wrong, or it is too old.")
+        if all(h.header and h.header not in self.headers for h in hooks):
+            raise no
+        raw = await self._raw(min(BODY, self.api.max_body))
+        proven = [(h, id) for h in hooks if (id := h.proves(self.headers, raw))]
+        if not proven:
+            log.warning("The webhook %s got an event with a wrong signature", name)
+            raise no
+        for hook, id in proven:
+            await hook.take(Incoming(*opened(hook.kind, self.headers, raw), id, self.headers))
+        await self._json(200, {"ok": True})
 
     async def _ready(self) -> None:
         """For a load balancer: may requests come here?"""
