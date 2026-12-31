@@ -144,13 +144,15 @@ def main(package: str) -> None:
             job = http.post("/agents/shop/jobs", json={"input": "pay a", "key": "a"}).json()["id"]
             until(lambda: notes("wait") == 1, "a worker is in the middle of a job")
             for n in ("1", "2"):
-                docker("exec", "-T", "--index", n, "worker", "python", "-c", KILL)
+                docker("exec", "-T", "--index", n, "worker", "python", "-c", KILL, check=False)  # it dies with them
             done = until(
                 lambda: (j := http.get(f"/jobs/{job}").json())["status"] == "done" and j, "done after both died"
             )
             assert done["text"] == "answer 1", done
             assert notes("pay pay a ") == 1
             until(lambda: docker("ps", "--status", "running", "-q", "worker").count("\n") == 2, "both workers are back")
+            count = ["docker", "inspect", "--format", "{{.RestartCount}}", *docker("ps", "-q", "worker").split()]
+            assert "0" not in subprocess.run(count, capture_output=True, text=True, check=True).stdout.split()
 
             # A new version while somebody waits for an answer.
             before = notes("wait")
