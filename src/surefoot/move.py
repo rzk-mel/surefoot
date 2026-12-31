@@ -14,6 +14,7 @@ from . import (
     actions,
     approvals,
     audit,
+    chats,
     earned,
     guard,
     identity,
@@ -43,6 +44,7 @@ STORES: dict[str, tuple[str, dict[str, dict[str, str]]]] = {
     "stop": (switch.TABLES + _HEADS, {}),
     "journal": (journal.TABLES + _HEADS, {}),
     "wallet": (wallet.TABLES, {}),
+    "chats": (chats.TABLES + _HEADS, {}),
     "queue": (waiting.TABLES + _HEADS, {}),
 }
 

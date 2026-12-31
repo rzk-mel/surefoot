@@ -176,12 +176,17 @@ def main(argv: Sequence[str] | None = None) -> int:
         ("lock", "remember what outside tools look like now, and refuse them when they change"),
     ):
         sub.add_parser(name, help=about).add_argument("file", nargs="?", default="app.py")
-    serve = sub.add_parser("serve", help="let other programs use the agents in a file")
+    serve = sub.add_parser("serve", help="put the agents in a file behind an address, for your app or website")
     serve.add_argument("file", nargs="?", default="app.py")
-    serve.add_argument("--mcp", action="store_true", required=True, help="as an MCP server")
-    serve.add_argument("--port", type=int, help="at an address on this computer; without it, over standard streams")
+    serve.add_argument("--mcp", action="store_true", help="as an MCP server instead")
+    serve.add_argument("--port", type=int, help="without it, PORT or 8000; with --mcp, standard streams without it")
+    serve.add_argument("--host", default="127.0.0.1", help="0.0.0.0 in a container, or to be reached from outside")
+    serve.add_argument("--public", action="store_true", help="let everybody use it without a key")
+    serve.add_argument("--work", action="store_true", help="also do the jobs of later() and every()")
     serve.add_argument("--key", default="", metavar="VARIABLE", help="environment variable with a key to ask for")
     serve.add_argument("--tools", action="store_true", help="also offer the @tool functions of the file")
+    docker = sub.add_parser("docker", help="write a Dockerfile and a compose.yaml with a server, workers and Postgres")
+    docker.add_argument("file", nargs="?", default="app.py")
     clear = sub.add_parser("clear", help="delete recorded runs")
     clear.add_argument("--older-than", type=float, default=0, metavar="DAYS")
     prices = sub.add_parser("prices", help="list the known prices")
@@ -702,7 +707,40 @@ def _lock(args: argparse.Namespace) -> None:
     print(f"Wrote {LOCK_FILE}. Look at the difference, then keep the file with your code.")
 
 
+def _docker(args: argparse.Namespace) -> None:
+    from .docker import write
+
+    print("\n".join(write(Path(args.file))))
+    print("\nNext: docker compose up -d --build")
+
+
 def _serve(args: argparse.Namespace) -> None:
+    if args.mcp:
+        _serve_mcp(args)
+        return
+    from .api import API, serve
+    from .load import load
+
+    if args.key or args.tools:
+        raise SurefootError("--key and --tools are for --mcp. Keys for people: surefoot key add NAME.")
+    apps = load(Path(args.file))
+    own = [v for v in vars(sys.modules["surefoot_app"]).values() if isinstance(v, API)]
+    if len(own) > 1:
+        raise SurefootError(f"There are {len(own)} APIs in {args.file}. Keep one.")
+    if own and args.public:
+        raise SurefootError(f"{args.file} has an API(...) of its own. Write public=True there.")
+    api = own[0] if own else API(public=args.public)
+    api.work = api.work or args.work
+    if not api.apps:
+        api.add(*apps.values())
+    if api.identity is None and args.host not in ("127.0.0.1", "localhost", "::1"):
+        print("Everybody who can reach this server can use it, and spend your money.", file=sys.stderr)
+    elif api.identity:
+        print("Who wants to use it needs a key: surefoot key add NAME", file=sys.stderr)
+    serve(api, args.host, args.port or int(os.environ.get("PORT") or 8000))
+
+
+def _serve_mcp(args: argparse.Namespace) -> None:
     from .load import load, load_tools
     from .outside import secret
     from .serve import Server, serve_http, serve_stdio

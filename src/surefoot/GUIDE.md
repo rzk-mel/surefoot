@@ -303,7 +303,7 @@ MCP("https://crm.example.com/mcp", as_user=wallet.of("crm", renew=renew))
 - What others have said about the user stays, and the command says how much that is. `--mentions "Ani Wijaya" ani@example.com`
   takes these texts out of it. Actions that can still be undone are left as they are.
 - With `--in-files`, this computer also reads the pictures, PDFs and other files in the runs of others
-  (`pip install "surefoot[mask]"`, about a second for each picture). It shows which ones have the texts in them, and deletes
+  (`pip install "surefoot[mask] @ git+https://github.com/rzk-mel/surefoot"`, about a second for each picture). It shows which ones have the texts in them, and deletes
   those copies as a whole. It names files that it cannot read, such as sound or a PDF with a password: look at them yourself.
   A picture reader misses handwriting, blurred and very small print. From your code: `find_in_files("ani", texts)`, and
   `forget("ani", mentions=texts, in_files=True)`.
@@ -704,6 +704,86 @@ For structured answers, script a dict: `Scripted({"ok": True, "reason": "x"})`.
 `--tools` also offers the `@tool` functions. Give each agent a `description`, because the other side chooses by it.
 Nobody can be asked there, so tools that ask are refused. Use `approve=` with a function, or `ask=False`.
 
+## Behind an address, for your app or website
+
+```bash
+pip install "surefoot[server] @ git+https://github.com/rzk-mel/surefoot"
+surefoot key add ani        # a key for a person or a program, shown once
+surefoot serve app.py       # all agents and flows of the file, at http://localhost:8000
+```
+
+```bash
+curl localhost:8000/agents/shop/runs -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
+  -d '{"input": "Where is order 7?", "chat": "my-first-chat", "stream": true}'
+```
+
+| Address | What it does |
+| --- | --- |
+| `POST /agents/NAME/runs` | Runs it. `input`, and if you like `chat`, `stream`, `files` as `[{"name": "a.pdf", "data": "<base64>"}]` |
+| `POST /agents/NAME/jobs` | Does it later and answers at once. `input`, `files`, `delay` or `at`, and `key`, so that a repeated request makes one job |
+| `GET` or `DELETE /jobs/ID` | How it stands, with the result. Or do not do it |
+| `GET` or `DELETE /agents/NAME/chats/ID` | What was said in a chat. Or forget it |
+| `GET /approvals`, `POST /approvals/ID` | What waits for the person with this key. `{"yes": true}`, or `{"yes": false, "reason": "..."}` |
+| `GET /agents`, `GET /openapi.json` | What there is, also in the form from which tools make a client for your language |
+| `GET /health`, `GET /ready` | For load balancers, without a key |
+
+- With `"stream": true` the answer is `text/event-stream` with the events `start`, `text`, `tool`, `step`, `approval`, and at the
+  end `done` with everything, or `error`. If the other side leaves, the run stops at its next step.
+- Every request needs a key, and the agent works for the person of that key, as with `user=`. Limits, memory, approvals and
+  `forget` count for them. Chats and jobs of others look as if they did not exist. For people who log in to your app:
+  `API(identity=CompanyLogin(...))` takes their token instead.
+- The server of your own app can ask for its users: `API(services=["shop"])` lets the key `shop` send `"user": "ani"`. Such a key can
+  do that for everybody, so never put it into a page or an app. It cannot decide approvals.
+- Settings go into the file, next to the agents. `surefoot serve` finds them:
+
+```python
+from surefoot import API, CompanyLogin
+
+api = API(
+    shop,
+    identity=CompanyLogin("https://accounts.google.com", "id-of-your-app"),
+    origins=["https://shop.example"],
+    parallel=50,
+)
+```
+
+- `origins=` are the websites whose pages may ask directly. `parallel=100` runs at the same time are the most, others get 503 with
+  `Retry-After`. `max_body=25_000_000` bytes. `public=True`, or `--public`, lets everybody in without a key, and they spend your money.
+- Errors say `{"error": {"type": ..., "message": ...}}`: 400 `wrong` or `file`, 401 and 403 `not_allowed`, 404 `unknown`, 409 `busy`
+  if the message before has no answer yet, 429 `limit`, 502 `model`, 503 `busy`, `stopped` or `restart`. What went wrong inside is in
+  the log of the server, and costs and the arguments of tools are not told. `details=True` tells them, for programs of your own.
+- Nobody sits in front of a server. Tools that ask need `approve="auto"`, a function, or `Approval(...)`. A request for something that waits
+  for people keeps the connection open, so a job is better there.
+- **After a crash**, a server goes on with interrupted runs of `durable=True`, also those of other servers, and the answer gets into its chat.
+  `doubt=` is as for `resume()`. When a server is ended, it puts them down first, and whoever waits gets `restart`: the
+  work goes on, so it must not be sent again.
+- `--work` also does the jobs of `later()` and `every()` in the same program. More safety: `surefoot work app.py` beside it.
+- It listens only on this computer. `--host 0.0.0.0` opens it, and then it needs something with HTTPS in front, as every cloud
+  has it, or keys can be read on the way. `PORT` is respected.
+- `API(...)` is a normal ASGI app. In FastAPI: `app.mount("/ai", api)`, with `await api.start()` and `await api.stop()` in its lifespan.
+
+In your own code, `agent.chat(user="ani", id="1")` is the same chat, and goes on in any program. Chats are deleted 90 days after
+the last message, by servers with `keep_chats="90d"`, and with `surefoot forget`. With `mask=` they are encrypted.
+
+## In containers
+
+```bash
+surefoot docker app.py          # writes Dockerfile, compose.yaml, .env and requirements.txt, and changes none that is there
+docker compose up -d --build    # after you have put the key of your model into .env
+docker compose exec server surefoot key add ani
+```
+
+- That is one server, two workers and a Postgres. All start again by themselves after a crash, and when the computer
+  starts. If a worker dies, the other one goes on with its work.
+- The secrets in `.env` are made for you. Keep a copy: without them, the data cannot be opened. The file gets neither into git
+  nor into the image.
+- Port 8000 is only open on that computer. Put Caddy, nginx or the tunnel of your cloud in front of it for HTTPS.
+- `docker compose up -d --build` again brings a new version. Tools at work may finish, the rest goes on in the new containers.
+- In a cloud, use its Postgres, and delete the service `database`. The same image is the server and, with the command
+  `surefoot work app.py`, the worker. Have two workers or more. Where only requests start a container, let the clock of the
+  cloud start `surefoot work app.py --once` every minute instead.
+- `Sandbox()` needs a container engine, and there is none inside of a container. Give the agent another way to run code there.
+
 ## Later, and again and again
 
 ```python
@@ -759,16 +839,16 @@ Without anything else, surefoot keeps its data in SQLite files in `.surefoot`. T
 Containers lose their disk, and several servers cannot share it. Then set one variable, and everything is in Postgres:
 
 ```bash
-pip install "surefoot[postgres]"
+pip install "surefoot[postgres] @ git+https://github.com/rzk-mel/surefoot"
 export SUREFOOT_DATABASE="postgresql://user:password@host:5432/name"
 surefoot database          # makes the tables, and shows how long one question takes
 surefoot database --copy   # once, if you want to bring what is in .surefoot
 ```
 
 Nothing in your code changes. All servers with the same address share runs, approvals, memory, limits, logins, stops,
-unfinished runs of `durable=True`, and the queue. Any Postgres from version 14 works, such as RDS, Cloud SQL, Azure, Supabase or Neon.
+chats, unfinished runs of `durable=True`, and the queue. Any Postgres from version 14 works, such as RDS, Cloud SQL, Azure, Supabase or Neon.
 
-A web server that goes on with the work of others that have died:
+`surefoot serve` goes on with the work of servers that have died. A web server of your own does it like this:
 
 ```python
 import asyncio

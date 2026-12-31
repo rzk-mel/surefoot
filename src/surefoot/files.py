@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypeVar
 
 from .drawings import MOST, Figure
-from .errors import SurefootError
+from .errors import BadFile, SurefootError
 
 if TYPE_CHECKING:
     from .documents import Reader
@@ -147,14 +147,14 @@ def _part(file: File, own: Mapping[str, Reader], raw: bool) -> Part:
         elif file.type or ending in PICTURES:
             ready = file if raw else usable(file)
             if isinstance(ready, str):
-                raise SurefootError(f"{file.name}: {ready}.")
+                raise BadFile(f"{file.name}: {ready}.")
             return Part(file.name, ready)
         elif ending in READERS:
             sections = on_disk(file, lambda path: read(path, READERS))
         else:
-            raise SurefootError(f"{file.name}: this kind of file is not supported. readers= can teach it.")
+            raise BadFile(f"{file.name}: this kind of file is not supported. readers= can teach it.")
     except Unreadable as error:
-        raise SurefootError(f"{file.name}: {error}") from None
+        raise BadFile(f"{file.name}: {error}") from None
     inside = "\n\n".join("\n".join(p for p in (s.place, s.head, s.text) if p) for s in sections)
     figures = {f.name: f for s in sections for f in s.pictures}
     return Part(file.name, None, inside, {n: from_document(f, file.name) for n, f in figures.items()})
@@ -312,7 +312,7 @@ def smaller(file: File) -> File:
                 return file
             return _jpeg(picture, Path(file.name).stem + ".jpg")
     except (OSError, ValueError, Image.DecompressionBombError) as error:
-        raise SurefootError(f"{file.name} is not a picture that can be read: {error}") from None
+        raise BadFile(f"{file.name} is not a picture that can be read: {error}") from None
 
 
 def pdf_pages(data: bytes, numbers: Iterable[int] | None = None) -> list[File]:
@@ -325,7 +325,7 @@ def pdf_pages(data: bytes, numbers: Iterable[int] | None = None) -> list[File]:
     try:
         document = pypdfium2.PdfDocument(data)
     except pypdfium2.PdfiumError as error:
-        raise SurefootError(f"the PDF is damaged or protected ({error})") from None
+        raise BadFile(f"the PDF is damaged or protected ({error})") from None
     try:
         made = []
         for number in numbers or range(1, len(document) + 1):
@@ -350,7 +350,7 @@ def pictured_pages(data: bytes, large: bool = False) -> list[int]:
     try:
         document = pypdfium2.PdfDocument(data)
     except pypdfium2.PdfiumError as error:
-        raise SurefootError(f"the PDF is damaged or protected ({error})") from None
+        raise BadFile(f"the PDF is damaged or protected ({error})") from None
     try:
         made = []
         for number in range(1, len(document) + 1):
@@ -412,7 +412,7 @@ def pdf_parts(data: str, name: str) -> tuple[str, tuple[dict[str, Any], ...]]:
     except ImportError:
         texts = []  # then all pages are shown as pictures
     except Exception as error:  # pypdf has many ways to fail
-        raise SurefootError(f"{name}: the PDF is damaged or protected ({error})") from None
+        raise BadFile(f"{name}: the PDF is damaged or protected ({error})") from None
     empty = [i for i, t in enumerate(texts, 1) if not t]
     left = ""
     try:

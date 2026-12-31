@@ -10,8 +10,10 @@ __version__ = "0.1.0"
 if TYPE_CHECKING:
     from .agent import Agent as Agent
     from .agent import Chat as Chat
+    from .api import API as API
     from .approvals import Approval as Approval
     from .auto import Auto as Auto
+    from .chats import ChatBusy as ChatBusy
     from .earned import Earned as Earned
     from .engine import Ask as Ask
     from .engine import Event as Event
@@ -80,6 +82,8 @@ _HOME = {
     "END": "flow",
     "File": "files",
     "Flow": "flow",
+    "API": "api",
+    "ChatBusy": "chats",
     "Job": "waiting",
     "awork": "waiting",
     "work": "waiting",

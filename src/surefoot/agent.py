@@ -102,9 +102,14 @@ class Runnable:
             made.input = made.kept.input.get("question", made.kept.input.get("given"))
             token = deciding.set(doubt)
             try:
-                return await self._revive(made)
+                result = await self._revive(made)
             finally:
                 deciding.reset(token)
+            if hasattr(result, "messages"):
+                from .chats import finish
+
+                await asyncio.to_thread(finish, made.id, result.messages)
+            return result
         except BaseException as error:
             # What was wrong before it could begin must not leave the run without anybody who may go on with it.
             await asyncio.to_thread(journal.release, f"{type(error).__name__}: {error}")
@@ -395,9 +400,12 @@ class Agent(Runnable):
         self._ready(run)
         return run_agent(self, {"role": "user", "text": ""}, [], run)
 
-    def chat(self, messages: list[Message] | None = None, *, user: Any = None) -> Chat:
-        """A conversation that remembers what was said."""
-        return Chat(self, messages, user)
+    def chat(self, messages: list[Message] | None = None, *, user: Any = None, id: str = "") -> Chat:
+        """A conversation that remembers what was said.
+
+        With an ``id`` it is kept in .surefoot or Postgres, and goes on in another program with the same user and id.
+        """
+        return Chat(self, messages, user, id)
 
     def copy(self, **changes: Any) -> Agent:
         """The same agent with some settings changed."""
@@ -430,28 +438,76 @@ class Agent(Runnable):
 class Chat:
     """A conversation with an agent. ``messages`` can be saved as JSON and passed back later."""
 
-    def __init__(self, agent: Agent, messages: list[Message] | None = None, user: Any = None) -> None:
-        self.agent, self.messages, self.user = agent, list(messages or ()), user
+    def __init__(self, agent: Agent, messages: list[Message] | None = None, user: Any = None, id: str = "") -> None:
+        self.agent, self.messages, self.user, self.kept = agent, list(messages or ()), user, None
+        if id:
+            from .chats import Kept as KeptChat
+
+            if messages:
+                raise SurefootError("A chat with an id has its own messages.")
+            self.kept = KeptChat(agent, user, id)
+            self.messages = self.kept.read()
 
     def run(self, text: str, files: Any = None) -> Result:
-        return self._keep(self.agent.run(text, history=self.messages, user=self.user, files=files))
+        result: Result = self.stream(text, files).result()
+        return result
 
     async def arun(self, text: str, files: Any = None) -> Result:
-        return self._keep(await self.agent.arun(text, history=self.messages, user=self.user, files=files))
+        await asyncio.to_thread(self._begin)
+        try:
+            run, work = self.agent._start(text, None, history=self.messages, user=self.user, files=files)
+            if self.kept:
+                await asyncio.to_thread(self.kept.mark, run.id)
+            return await asyncio.to_thread(self._keep, await work)
+        finally:
+            await asyncio.shield(asyncio.to_thread(self._end))
 
     def stream(self, text: str, files: Any = None) -> Stream:
-        made = self.agent.stream(text, history=self.messages, user=self.user, files=files)
+        self._begin()
+        try:
+            made = self.agent.stream(text, history=self.messages, user=self.user, files=files)
+        except BaseException:
+            self._end()
+            raise
+        self._mark(made.active)
         made.then = self._keep
+        made._future.add_done_callback(self._failed)
         return made
 
     def astream(self, text: str, files: Any = None) -> AsyncStream:
-        made = self.agent.astream(text, history=self.messages, user=self.user, files=files)
+        self._begin()
+        try:
+            made = self.agent.astream(text, history=self.messages, user=self.user, files=files)
+        except BaseException:
+            self._end()
+            raise
+        self._mark(made.active)
         made.then = self._keep
+        made._task.add_done_callback(self._failed)
         return made
+
+    def _begin(self) -> None:
+        """Another program may have gone on with this chat, and only one message can be answered at a time."""
+        if self.kept:
+            self.messages = self.kept.take()
+
+    def _mark(self, run: Run) -> None:
+        if self.kept:
+            self.kept.mark(run.id)
 
     def _keep(self, result: Result) -> Result:
         self.messages = result.messages
+        if self.kept and self.kept.owner:
+            self.kept.put(self.messages)
         return result
+
+    def _end(self) -> None:
+        if self.kept:
+            self.kept.let()
+
+    def _failed(self, done: Any) -> None:
+        if done.cancelled() or done.exception():
+            self._end()
 
 
 class _Live:

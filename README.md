@@ -59,6 +59,9 @@ surefoot dev
 | To go on after a crash, without doing anything twice | `Agent(name="payer", durable=True)` and `agent.resume_all()` |
 | Work for later, tried again if it fails | `agent.later("Write the report", delay="2h")` and `surefoot work app.py` |
 | Every morning at 8 | `agent.every("mon-fri 08:00", "Report", zone="Asia/Jakarta")` |
+| Agents behind an address, for an app or website | `surefoot serve app.py` |
+| Containers with a server, workers and Postgres | `surefoot docker app.py` |
+| A chat that goes on in another program | `agent.chat(user="ani", id="1")` |
 | To run on several servers or in the cloud | `SUREFOOT_DATABASE=postgresql://...` |
 | Async code, such as FastAPI | `await agent.arun(...)`, `agent.astream(...)`, `await agent.abulk(...)` |
 | Costs of images, sound or searches in the total | `used("flux-2-pro", 1, "megapixel")` inside a tool |
@@ -209,13 +212,27 @@ On your laptop, the data is in files in `.surefoot`, and there is nothing to set
 files, and there are often several servers. Then one variable moves everything to Postgres, and your code stays the same:
 
 ```bash
-pip install "surefoot[postgres]"
+pip install "surefoot[postgres] @ git+https://github.com/rzk-mel/surefoot"
 export SUREFOOT_DATABASE="postgresql://user:password@host:5432/name"
 surefoot database
 ```
 
+`surefoot serve app.py` puts your agents behind an address, with keys, chats, jobs, approvals and streams, and
+`surefoot docker app.py` writes the files that run it in containers:
+
+```bash
+surefoot docker app.py                                   # a server, two workers and Postgres
+docker compose up -d --build                             # after you have put the key of your model into .env
+docker compose exec server surefoot key add ani          # shows a key
+curl localhost:8000/agents/assistant/runs -H "Authorization: Bearer $KEY" \
+  -H "Content-Type: application/json" -d '{"input": "Hello", "chat": "1"}'
+```
+
+On GitHub, a test starts these containers for every change, kills both workers in the middle of a job, and replaces the server
+while somebody waits for an answer. The payment in it is made once.
+
 All servers share limits, approvals, memory, the emergency stop and unfinished runs, and go on with the work of one that has
-died. The [guide](src/surefoot/GUIDE.md#in-the-cloud-or-on-several-servers) has an example for a web server, and what to set.
+died. The [guide](src/surefoot/GUIDE.md#in-the-cloud-or-on-several-servers) says what to set, and how to use it inside of FastAPI.
 
 ## Do I need LangChain, or OpenAI?
 
@@ -285,7 +302,7 @@ LangGraph has a large community, many integrations and JavaScript support. suref
 - MCP: tools only, no resources or prompts.
 - Local models often have a small context. Set `context_limit` to match yours.
 
-Planned next: a server, evaluation, and generated documentation.
+Planned next: webhooks, chat apps, evaluation, and generated documentation.
 
 ## Contributing
 

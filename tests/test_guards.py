@@ -86,8 +86,16 @@ def test_structured_answers_are_checked():
 
 
 def test_a_stopped_answer_is_not_shown_unchecked():
-    agent = Agent(model=Scripted(lambda r: stream.stop() or "stupid text", delay=0.2), guards=[polite])
+    there = threading.Event()
+
+    def answer(request):
+        assert there.wait(30)
+        stream.stop()
+        return "stupid text"
+
+    agent = Agent(model=Scripted(answer, delay=0.2), guards=[polite])
     stream = agent.stream("hi")
+    there.set()
     result = stream.result()
     assert result.stopped
     assert result.text == ""
