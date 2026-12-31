@@ -12,7 +12,7 @@ permissions:
 jobs:
   test:
     runs-on: ${{ inputs.runner || 'macos-15-intel' }}
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7

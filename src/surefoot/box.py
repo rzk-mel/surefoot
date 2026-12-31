@@ -53,7 +53,7 @@ _LONG = 10.5
 
 def serve(folder: str, home: str = "/work", inside: str = INSIDE) -> None:
     """Wait for one request, answer it, and end."""
-    began, name = time.monotonic(), f"{socket.gethostname()}-{os.getpid()}-{time.time_ns()}"
+    began, name = time.monotonic(), os.urandom(6).hex()  # short, because the path of a socket has to be
     hidden, path = os.path.join(folder, f".{name}"), os.path.join(folder, f"{name}.sock")
     door = socket.socket(socket.AF_UNIX)
     door.bind(hidden)
