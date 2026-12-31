@@ -31,6 +31,7 @@ from weakref import WeakKeyDictionary
 from . import __version__, engine, questions
 from .errors import BadValue, SurefootError
 from .files import File, Handed
+from .lines import lines_of
 from .login import challenge, needs_more, token_for
 from .models.base import _client
 from .outside import Offer, Source, headers_with, secret
@@ -735,7 +736,7 @@ class _Http(_Link):
                 if "id" not in message or "method" not in message:
                     return {}
                 if response.headers.get("content-type", "").startswith("text/event-stream"):
-                    async for event in _events(response.aiter_lines()):
+                    async for event in _events(lines_of(response)):
                         if "method" in event and "id" in event:
                             self.replies.add(task := self.asked(event))
                             task.add_done_callback(self.replies.discard)

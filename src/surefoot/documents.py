@@ -156,7 +156,7 @@ def _json(path: Path) -> Iterator[Section]:
 
 def _jsonl(path: Path) -> Iterator[Section]:
     try:
-        rows = [json.loads(line) for line in _text(path).splitlines() if line.strip()]
+        rows = [json.loads(line) for line in _text(path).split("\n") if line.strip()]
     except ValueError as error:
         raise Unreadable(f"a line is not valid JSON ({error})") from None
     yield from _records([r if isinstance(r, dict) else {"value": r} for r in rows])

@@ -11,12 +11,14 @@ from typing import TYPE_CHECKING, Any
 from weakref import WeakKeyDictionary
 
 from ..errors import ModelError, SurefootError
+from ..lines import lines_of
 from ..schema import strict
 
 if TYPE_CHECKING:
     import httpx
 
     from ..tools import Tool
+    from .places import Place
 
 # Messages are plain dicts:
 #   {"role": "user", "text": ...}
@@ -66,6 +68,7 @@ class Reply:
     usage: Usage = field(default_factory=Usage)
     raw: Any = None  # the provider's own form, sent back unchanged on the next turn
     cut: bool = False  # the answer hit the output limit
+    batch: bool = False  # it came out of a batch, for half the price
 
 
 class Model:
@@ -85,6 +88,10 @@ class Model:
 
     def check(self) -> None:
         """Raise early if the model cannot be used, for example without a key."""
+
+    def batches(self) -> Place | None:
+        """Where this model answers many questions together, later and cheaper. None if nowhere."""
+        return None
 
 
 _clients: WeakKeyDictionary[asyncio.AbstractEventLoop, httpx.AsyncClient] = WeakKeyDictionary()
@@ -147,7 +154,7 @@ class HttpModel(Model):
                 if response.status_code != 200:
                     await response.aread()
                     raise self._refused(response)
-                async for line in response.aiter_lines():
+                async for line in lines_of(response):
                     if line.startswith("data:"):
                         data = line[5:].strip()
                         if data == "[DONE]":
@@ -181,6 +188,21 @@ class HttpModel(Model):
         except httpx.TransportError as error:
             raise self._unreachable(error) from error
         if response.status_code != 200:
+            raise self._refused(response)
+        return response
+
+    async def send(
+        self, method: str, address: str, headers: dict[str, str] | None = None, **more: Any
+    ) -> httpx.Response:
+        """Any other request to a full address, such as the upload of a file. Empty headers are left out."""
+        import httpx
+
+        own = {k: v for k, v in (self.headers() | (headers or {})).items() if v}
+        try:
+            response = await _client().request(method, address, headers=own, **more)
+        except httpx.TransportError as error:
+            raise self._unreachable(error) from error
+        if response.status_code >= 300:
             raise self._refused(response)
         return response
 

@@ -236,16 +236,18 @@ def test_a_started_tool_is_never_cut():
 
 
 def test_say_reaches_the_model_on_its_next_turn():
-    stream = None
+    there = threading.Event()  # the tool can be faster than the line that begins the run
 
     @tool(effect="read")
     def think() -> str:
         """Think."""
+        assert there.wait(20)
         stream.say("in French please")
         return "done"
 
     a, model = agent(call("think"), "oui", tools=[think])
     stream = a.stream("?")
+    there.set()
     assert stream.result().text == "oui"
     assert model.requests[1].messages[-1] == {"role": "user", "text": "in French please"}
 
@@ -367,7 +369,7 @@ def test_a_budget_needs_and_uses_prices(project):
     a, _ = agent(call("stock", product="tea"), call("stock", product="tea"), "x", tools=[stock], max_cost=0.5)
     engine_bill = engine.bill
     try:
-        engine.bill = lambda *_: (0.4, 0)
+        engine.bill = lambda *_, **__: (0.4, 0)
         with pytest.raises(LimitReached, match="max_cost"):
             a.run("?")
     finally:

@@ -56,9 +56,12 @@ surefoot dev
 | Pictures and flowcharts in documents | `agent.run("Explain the process", files=["leave.docx"])` |
 | Your own code for pictures and files | `Agent(read_images=my_function, readers={".vsdx": read_visio})` |
 | Thousands of inputs | `agent.bulk("in.csv", prompt="Classify: {text}", save="out.jsonl")` |
+| The same for half the price, if it can wait | `agent.bulk(..., save="out.jsonl", batch=True)` |
 | To go on after a crash, without doing anything twice | `Agent(name="payer", durable=True)` and `agent.resume_all()` |
 | Work for later, tried again if it fails | `agent.later("Write the report", delay="2h")` and `surefoot work app.py` |
 | Every morning at 8 | `agent.every("mon-fri 08:00", "Report", zone="Asia/Jakarta")` |
+| To react when Stripe, GitHub, Midtrans or others report something | `agent.on("stripe", "Thank {data[object][customer_email]}", secret="STRIPE_SECRET", trust=True)` |
+| To tell your own app how jobs end | `agent.tell("https://shop.example/told", secret="SHOP_SECRET")` |
 | Agents behind an address, for an app or website | `surefoot serve app.py` |
 | To use them from Python, a website or Node | `Client("https://...", key)`, and `surefoot client` for JavaScript |
 | Containers with a server, workers and Postgres | `surefoot docker app.py`, with HTTPS: `--domain agents.example.com` |

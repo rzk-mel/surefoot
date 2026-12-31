@@ -38,7 +38,9 @@ from .vault import _packages
 
 if TYPE_CHECKING:
     from .bulk import BulkResult
+    from .letters import Target
     from .waiting import Job, Schedule
+    from .webhooks import Webhook
 
 Approve = Literal["ask", "auto"] | Earned | Callable[[Ask], Answer | Awaitable[Answer]]
 Emit = Callable[[Event], None]
@@ -199,6 +201,67 @@ class Runnable:
 
         made = schedule(self, when, given, zone=zone, user=user, name=name, late=late, overlap=overlap, tries=tries)
         self.schedules.append(made)
+        return made
+
+    # -- other services ----------------------------------------------------
+
+    @property
+    def webhooks(self) -> list[Webhook]:
+        """What ``on()`` has added."""
+        found: list[Webhook] = self.__dict__.setdefault("_webhooks", [])
+        return found
+
+    @property
+    def targets(self) -> list[Target]:
+        """What ``tell()`` has added."""
+        found: list[Target] = self.__dict__.setdefault("_targets", [])
+        return found
+
+    def on(self, name: str, given: Any = None, *, secret: str | Iterable[str], events: Iterable[str] = (),
+           user: Any = None, kind: str = "", check: Any = None, trust: bool | None = None,
+           tries: int = 3) -> Webhook:  # fmt: skip
+        """Do something when another service says that something has happened. ``surefoot serve`` listens for it at
+        ``/webhooks/NAME``, and a worker does it.
+
+        Args:
+            name: "stripe", "github", "shopify", "midtrans", "xendit", or any other name.
+            given: The input: a text with fields of the event, such as ``"Thank {data[object][customer_email]}"``, or a
+                function that gets the event and returns the input, or None for nothing to do. By default all of it.
+            secret: The name of the environment variable with the secret that the service shows. A list while you
+                change it.
+            events: Only these types, such as ``["invoice.paid", "customer.*"]``.
+            user: Who it is for, or a function that gets the event and returns it.
+            kind: How the service proves who it is, if the name does not say it: "standard" for Standard Webhooks, as
+                OpenAI, Resend, Clerk and many others do it, "token" for ``Authorization: Bearer``, or one of the names.
+            check: A function for any other service. It gets the headers, the body as bytes and the secret, and
+                returns an id of the event that is part of what was signed, True, or None if it is forged.
+            trust: True if tools may change something without asking because of these events. They can contain orders of
+                a stranger, such as the text of an issue or the name of a customer. With False, such tools ask first, as
+                with ``Agent(outside="ask")``.
+            tries: As with ``later()``.
+        """
+        from .webhooks import webhook
+
+        made = webhook(self, name, given, secret=secret, kind=kind, check=check, events=events, user=user, trust=trust,
+                       tries=tries)  # fmt: skip
+        self.webhooks.append(made)
+        return made
+
+    def tell(self, address: str, *, secret: str, when: Iterable[str] = ("done", "failed", "approval", "doubt"),
+             result: bool = True) -> Target:  # fmt: skip
+        """Tell another program how the jobs of this agent end, with signed webhooks. A worker does it.
+
+        Args:
+            address: Where to, with https.
+            secret: The name of an environment variable. `surefoot secret --webhook` makes a secret, and the other side
+                needs it, too: ``read_webhook()``, or any library for Standard Webhooks.
+            when: Some of "done", "failed", "cancelled", "approval" and "doubt".
+            result: Also what came out of it. Otherwise only the id of the job.
+        """
+        from .letters import target
+
+        made = target(address, secret, when, result)
+        self.targets.append(made)
         return made
 
     def bulk(self, inputs: Any, **options: Any) -> Any:
@@ -367,6 +430,8 @@ class Agent(Runnable):
         message: Message = {"role": "user", "text": given}
         if from_outside:
             message["origin"] = "the request"
+        if from_outside == "ask":  # a webhook: the rule counts also if the agent itself trusts everything
+            run.outside = "ask"
         run.durable = durable
         self._ready(run)
         if chat:

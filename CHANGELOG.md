@@ -72,3 +72,7 @@ First version.
 - Agents and flows behind `surefoot serve` that may change something go on after a crash by themselves. `API(durable=False)` turns it off.
 - `from_openapi` knows that Stripe, Adyen, Mollie, Midtrans and Resend take a key for each request, and for how long. `look=` lets surefoot see by itself whether something was done at a service without such keys.
 - `from_openapi` can send forms, as Stripe wants them.
+- `bulk(..., batch=True)` sends the questions to Claude, OpenAI, Gemini, Groq or Mistral together, for half the price, also for agents with tools. The program may end meanwhile, and nothing is paid for twice.
+- `agent.on("stripe", ...)` does something when another service reports something: Stripe, GitHub, Shopify, Midtrans, Xendit, and all with Standard Webhooks. Each event is checked and makes one job.
+- `agent.tell("https://...")` lets another program know how jobs end, with signed webhooks that are sent again until they arrive. `read_webhook()` checks them.
+- Fixed: a text with the letter U+2028 or U+0085 broke off a streamed answer, and made `bulk` lose a line of its `save` file.

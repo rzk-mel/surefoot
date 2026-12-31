@@ -23,8 +23,8 @@ from dataclasses import dataclass, field
 from functools import partial
 from typing import TYPE_CHECKING, Any
 
-from . import audit, journal
-from .errors import SurefootError
+from . import audit, journal, letters
+from .errors import NeedsApproval, SurefootError
 from .guard import forget_old_marks, guarded
 from .journal import (
     Done,
@@ -54,7 +54,8 @@ if TYPE_CHECKING:
 
     from .agent import Agent, Runnable
 
-TABLES = """
+TABLES = (
+    """
 create table if not exists jobs (
   id text primary key, kind text, name text, user text, given text, once text, first integer, due real, made real,
   status text, tries integer, most integer, owner text, seen real, begun real, ended real, result text, error text,
@@ -63,6 +64,8 @@ create index if not exists jobs_next on jobs (status, due);
 create index if not exists jobs_once on jobs (name, once);
 create table if not exists schedules (id text primary key, last real);
 """
+    + letters.TABLES
+)
 _NAMES = ("id", "kind", "name", "user", "given", "once", "first", "due", "made", "status", "tries", "most", "owner",
           "seen", "begun", "ended", "result", "error", "wish", "lock")  # fmt: skip
 _EVERY = f"select {', '.join(_NAMES)} from jobs"  # noqa: S608  only the names above
@@ -236,9 +239,11 @@ def _update(id: str, change: Callable[[dict[str, Any]], bool]) -> bool:
         row = _row(db, id)
         if row is None:
             raise SurefootError(f"There is no job {id!r} any more.")
+        before = row["status"]
         if not change(row):
             return False
         _put(db, row)
+        letters.write(db, row, before)
         return True
 
 
@@ -328,7 +333,7 @@ def listed(status: str = "", name: str = "", limit: int = 100) -> list[Job]:
 
 def add(what: Runnable, given: Any, *, user: Any = None, delay: float | str | None = None,
         at: dt.datetime | str | None = None, key: str = "", first: int = 0, tries: int = 3, files: Any = None,
-        history: Any = None) -> Job:  # fmt: skip
+        history: Any = None, outside: str = "") -> Job:  # fmt: skip
     """See Runnable.later()."""
     from .agent import Agent
 
@@ -339,7 +344,7 @@ def add(what: Runnable, given: Any, *, user: Any = None, delay: float | str | No
         raise SurefootError("tries must be 1 or more.")
     now = time.time()
     due = now + seconds_of(delay, "delay") if delay else moment_of(at) if at is not None else now
-    more: dict[str, Any] = {}
+    more: dict[str, Any] = {"outside": outside} if outside else {}
     if isinstance(what, Agent):
         if not isinstance(given, str):
             raise SurefootError(f"An agent takes text, not {type(given).__name__}.")
@@ -494,6 +499,7 @@ class Worker:
         self.at_work: dict[str, asyncio.Task[None]] = {}
         self.others: dict[str, tuple[Any, float]] = {}  # the last sign of life of other workers, and when it was seen
         self.resumed: dict[str, asyncio.Task[None]] = {}  # durable runs that are no jobs
+        self.post = letters.Post(self.apps)
         self.stopping = False
         self.done = self.failed = 0
         self.cleaned = self.searched = float("-inf")
@@ -624,7 +630,7 @@ class Worker:
             raise
         except Exception as error:
             text = f"{type(error).__name__}: {error}"[:2000]
-            if row["tries"] < row["most"]:
+            if row["tries"] < row["most"] and not isinstance(error, NeedsApproval):  # nobody will be there later either
                 wait = _AGAIN[min(row["tries"], len(_AGAIN)) - 1]
                 end = {"status": "waiting", "due": time.time() + wait, "error": text}
             else:
@@ -715,12 +721,17 @@ class Worker:
             while not self.stopping:
                 _wake.clear()
                 found = await self._round()
-                if self.once and not found and not self.at_work and not self.resumed:
+                try:
+                    found |= await self.post.round()
+                except (OSError, sqlite3.Error) as error:
+                    warnings.warn(f"The queue cannot be read now: {error}", stacklevel=2)
+                if self.once and not found and not self.at_work and not self.resumed and not self.post.going:
                     break
                 await self._pause()
         finally:
             self.stopping = True
             await asyncio.shield(self._put_down())
+            await asyncio.shield(self.post.close())
             self.over.set()
         return self.done, self.failed
 
@@ -801,7 +812,12 @@ def _fresh() -> Any:
     """Every job begins without anything around it, also if the worker was started inside of a run."""
     import contextvars
 
-    return contextvars.Context()
+    from .engine import alone, in_job
+
+    made = contextvars.Context()
+    made.run(in_job.set, True)
+    made.run(alone.set, True)  # also nobody who answers questions of an MCP server
+    return made
 
 
 def _runs_of(labels: Iterable[str], ids: Iterable[str] = ()) -> list[Any]:
@@ -837,6 +853,7 @@ def delete(id: str, name: str, kind: str) -> None:
     _drop_run(id, name, kind)
     with guarded(_file(), TABLES, ("jobs", id), write=True, wipe=True) as db:
         db.execute("delete from jobs where id = ?", (id,))
+        db.execute("delete from letters where job = ?", (id,))
 
 
 async def awork(*apps: Runnable, parallel: int = 20, look: float = 1.0, once: bool = False, doubt: Any = None,

@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 from collections.abc import AsyncIterator, Iterable, Iterator
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from ..errors import ModelError
 from .base import HttpModel, Message, Reply, Request, Usage, answer_schema, arguments, within
+
+if TYPE_CHECKING:
+    from .places import Place
 
 
 class Anthropic(HttpModel):
@@ -19,6 +22,11 @@ class Anthropic(HttpModel):
 
     def headers(self) -> dict[str, str]:
         return {"x-api-key": self.key(), "anthropic-version": "2023-06-01"}
+
+    def batches(self) -> Place:
+        from .places import AnthropicPlace
+
+        return AnthropicPlace(self)
 
     def body(self, request: Request) -> dict[str, Any]:
         body: dict[str, Any] = {
@@ -109,7 +117,17 @@ class Anthropic(HttpModel):
                 args = arguments("".join(partial.get(index, [])))
                 block["input"] = {} if "__broken__" in args else args
                 calls.append({"id": block["id"], "name": block["name"], "args": args})
-        text = "".join(b["text"] for b in blocks.values() if b["type"] == "text")
+        yield self._reply(list(blocks.values()), calls, reason, counts)
+
+    def read(self, message: dict[str, Any]) -> Reply:
+        """An answer that came in one piece."""
+        blocks = message["content"]
+        calls = [{"id": b["id"], "name": b["name"], "args": b["input"]} for b in blocks if b["type"] == "tool_use"]
+        return self._reply(blocks, calls, message.get("stop_reason") or "", _counts(message.get("usage")))
+
+    @staticmethod
+    def _reply(blocks: list[dict[str, Any]], calls: list[Any], reason: str, counts: dict[str, int]) -> Reply:
+        text = "".join(b["text"] for b in blocks if b["type"] == "text")
         if reason == "refusal" and not text:
             raise ModelError("The model declined this request.")
         read, write = counts.get("cache_read_input_tokens", 0), counts.get("cache_creation_input_tokens", 0)
@@ -117,8 +135,8 @@ class Anthropic(HttpModel):
         total = counts.get("input_tokens", 0) + read + write
         usage = Usage(total, counts.get("output_tokens", 0), read, write - long, long)
         # The API refuses empty text blocks when they are sent back.
-        raw = [b for b in blocks.values() if b["type"] != "text" or b["text"].strip()]
-        yield Reply(text, calls, usage, raw, reason == "max_tokens")
+        raw = [b for b in blocks if b["type"] != "text" or b["text"].strip()]
+        return Reply(text, calls, usage, raw, reason == "max_tokens")
 
 
 def _files(files: Iterable[dict[str, Any]]) -> Iterator[dict[str, Any]]:

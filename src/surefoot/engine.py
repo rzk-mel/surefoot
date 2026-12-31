@@ -34,7 +34,7 @@ from .limits import Limits
 from .loop import check_outside, submit
 from .mask import RULE, Masking, Restorer
 from .models import Message, Model, Reply, Request, Usage, bill
-from .origins import Origins, Outside
+from .origins import ORDER, Origins, Outside
 from .record import Recorder, new_id, recorder, run_row
 from .schema import convert, schema_of, to_text
 from .settings import settings
@@ -54,6 +54,7 @@ BACKOFF = 0.5  # seconds before the first retry, doubled every time
 RESULT_LIMIT = 60_000  # characters of one tool result
 # Set around runs behind an address, where nobody sits at a terminal, whatever the rest of the program does.
 alone: contextvars.ContextVar[bool] = contextvars.ContextVar("surefoot_alone", default=False)
+in_job: contextvars.ContextVar[bool] = contextvars.ContextVar("surefoot_in_job", default=False)
 _NOBODY = "Nobody can be asked here. The owner has to allow this tool with approve= or ask=False."
 current: contextvars.ContextVar[Run | None] = contextvars.ContextVar("surefoot_run", default=None)
 
@@ -399,7 +400,7 @@ class Run:
 
     def account(self, kind: str, model: Model, reply: Reply, seconds: float) -> None:
         """Count an answer that is not part of the conversation, such as a summary."""
-        price, saved = bill(model.name, reply.usage)
+        price, saved = bill(model.name, reply.usage, batch=reply.batch)
         with self.lock:
             self.usage.add(reply.usage)
         self.charge(price, saved)
@@ -634,7 +635,7 @@ class _Loop:
         self.question = given["text"]
         if run.kept:
             run.kept.input = {"question": self.question, "instructions": self.instructions, "mark": run.origins.mark,
-                              "own": self.own_instructions}  # fmt: skip
+                              "own": self.own_instructions, "outside": run.outside}  # fmt: skip
         return await self._go_on(messages)
 
     async def _keep(self, messages: list[Message]) -> None:
@@ -664,6 +665,7 @@ class _Loop:
             run.masking.recall(s["values"], s["learned"])
         messages = run.messages = list(kept.messages)
         run.origins.mark = kept.input["mark"]
+        run.outside = max(run.outside, kept.input.get("outside", "trust"), key=ORDER.index)
         run.origins.start(messages)
         run.origins.private = s["private"]
         if self.agent.require_sources:
@@ -942,7 +944,7 @@ class _Loop:
         raise ModelError(f"{model.name} gave no complete answer.", retry=True)
 
     def _account(self, model: Model, messages: list[Message], reply: Reply, seconds: float, first: list[float]) -> None:
-        price, saved = bill(model.name, reply.usage)
+        price, saved = bill(model.name, reply.usage, batch=reply.batch)
         self.run.usage.add(reply.usage)
         self.run.charge(price, saved)
         self.gauge.learn(size(messages) + self.fixed, reply.usage.input)
@@ -1243,6 +1245,8 @@ class _Loop:
             answer = await answer if inspect.isawaitable(answer) else answer
         else:
             run.tell("ask", name=tool.name, data=ask)
+            if in_job.get():  # its owner looks at jobs that have failed, and not at what the model says about it
+                raise _nobody_here(ask)
             answer = _NOBODY if alone.get() else await asker(ask)
         if isinstance(answer, dict):
             run.note("answer", tool.name, {"answer": "changed", "before": args, "arguments": answer})
@@ -1287,18 +1291,22 @@ def _short(args: dict[str, Any]) -> str:
 _terminal = asyncio.Lock()
 
 
+def _nobody_here(ask: Ask) -> NeedsApproval:
+    if ask.outside:
+        return NeedsApproval(
+            f"{ask.tool} wants to change something after data from outside was read ({', '.join(ask.outside)}), and "
+            'there is nobody to ask here. Pass a function or Approval(...) as approve=, or outside="block".'
+        )
+    fix = f'If it only looks things up, write @tool(effect="read") above {ask.tool}. Otherwise pass approve='
+    return NeedsApproval(
+        f"{ask.tool} may change something and needs a yes, but there is nobody to ask here. {fix}"
+        '"auto" or your own function to the agent.'
+    )
+
+
 async def _ask_in_terminal(ask: Ask) -> Answer:
     if not (sys.stdin and sys.stdin.isatty()):
-        if ask.outside:
-            raise NeedsApproval(
-                f"{ask.tool} wants to change something after data from outside was read ({', '.join(ask.outside)}), "
-                'there is nobody to ask here. Pass a function or Approval(...) as approve=, or outside="block".'
-            )
-        fix = f'If it only looks things up, write @tool(effect="read") above {ask.tool}. Otherwise pass approve='
-        raise NeedsApproval(
-            f"{ask.tool} may change something and needs a yes, but there is nobody to ask here. {fix}"
-            '"auto" or your own function to the agent.'
-        )
+        raise _nobody_here(ask)
     hint = "" if ask.declared else '\n  (To stop this question for a tool that only reads: @tool(effect="read"))'
     what = f"{ask.agent or 'The agent'} wants to run {ask.tool}({_short(ask.arguments)})"
     more = "".join(f"\n  {line}" for line in ask.preview.splitlines())

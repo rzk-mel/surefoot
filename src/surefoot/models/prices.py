@@ -5,7 +5,7 @@ https://platform.claude.com/docs/en/about-claude/pricing
 https://developers.openai.com/api/docs/pricing
 https://aistudio.google.com/docs/pricing
 
-Standard prices for text. Batch, priority and regional prices are not included.
+Standard prices for text. Batches cost half of them. Priority and regional prices are not included.
 """
 
 from __future__ import annotations
@@ -103,8 +103,10 @@ def find_price(model: str, today: dt.date | None = None) -> Price | None:
     return PRICES.get(name)
 
 
-def bill(model: str, usage: Usage, today: dt.date | None = None) -> tuple[float | None, float | None]:
-    """The cost of one request, and what the cache saved.
+def bill(
+    model: str, usage: Usage, today: dt.date | None = None, batch: bool = False
+) -> tuple[float | None, float | None]:
+    """The cost of one request, and what the cache saved. In a batch, everything costs half.
 
     Both are None if the price is not known. Unknown is never shown as free.
     The saving is negative if more was spent on writing the cache than reading it brought back.
@@ -114,6 +116,11 @@ def bill(model: str, usage: Usage, today: dt.date | None = None) -> tuple[float 
         return None, None
     if price.above and usage.input > price.limit:
         price = price.above
+    if batch:
+        # For some models of Google, reading from the cache costs the same as always. Better too much than too little.
+        cached = price.cached if "gemini" in model else price.cached / 2
+        halves = (price.input / 2, price.output / 2, cached, price.write / 2, price.write_long / 2)
+        price = Price(*halves)
     fresh = usage.input - usage.cached - usage.cache_write - usage.cache_write_long
     paid = (
         fresh * price.input

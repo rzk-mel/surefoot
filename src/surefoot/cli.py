@@ -140,6 +140,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     secret = sub.add_parser(
         "secret", help="make a secret for SUREFOOT_SECRET, so that nobody can forge the stored data"
     )
+    secret.add_argument("--webhook", action="store_true", help="make a secret for agent.tell() and agent.on()")
     secret.add_argument(
         "--seal", nargs="*", metavar="FILE", help="trust what is in .surefoot now, with the secret that is set"
     )
@@ -517,6 +518,11 @@ def _secret(args: argparse.Namespace) -> None:
         if gone := forget_again(args.seal):  # a backup may have brought somebody back
             print(f"People who were forgotten before were in there. Deleted again: {gone}.")
         return
+    if args.webhook:
+        import base64
+
+        print(f"whsec_{base64.b64encode(secrets.token_bytes(32)).decode()}")
+        return
     print(secrets.token_urlsafe(32))
     print(f"Keep it outside of .surefoot, and set it as {SECRET} for every program that uses the folder. If there are "
           "keys and approvals already, run `surefoot secret --seal` once after that.", file=sys.stderr)  # fmt: skip
@@ -763,6 +769,10 @@ def _serve(args: argparse.Namespace) -> None:
         print("Everybody who can reach this server can use it, and spend your money.", file=sys.stderr)
     elif api.identity:
         print("Who wants to use it needs a key: surefoot key add NAME", file=sys.stderr)
+    if names := sorted({w.name for a in api.apps.values() for w in a.webhooks}):
+        print(f"Webhooks: {', '.join(f'/webhooks/{n}' for n in names)}. What they bring is done by "
+              f"{'this program' if api.work else f'a worker: surefoot work {args.file}, or serve with --work'}.",
+              file=sys.stderr)  # fmt: skip
     _tell_waiting([a for a in api.apps.values() if api.work or api.keeps(a)])
     serve(api, args.host, args.port or int(os.environ.get("PORT") or 8000))
 
