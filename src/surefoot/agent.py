@@ -429,7 +429,7 @@ class Agent(Runnable):
         return self.people
 
     def widget(self, origins: Iterable[str] = (), *, color: str = "#1f6feb", texts: dict[str, str] | None = None,
-               per_minute: int = 10, longest: int = 4000) -> Widget:  # fmt: skip
+               per_minute: int = 10, longest: int = 4000, files: bool = False) -> Widget:  # fmt: skip
         """A chat for a website. ``surefoot serve`` has it, and shows it at ``/widget/NAME/try``.
 
         Everybody who opens the page can use it, without a key. So the agent should have
@@ -442,26 +442,28 @@ class Agent(Runnable):
                 English and Indonesian by itself.
             per_minute: Messages from one address.
             longest: Letters of one message.
+            files: Visitors can send photos and documents, up to 3 at a time with 5 MB each.
         """
         from .widget import widget
 
-        self.site = widget(self, origins, color, dict(texts or {}), per_minute, longest)
+        self.site = widget(self, origins, color, dict(texts or {}), per_minute, longest, files)
         return self.site
 
     def telegram(self, token: str, *, hello: str = "", only: Iterable[int | str] = (), per_minute: int = 20,
-                 api: str = "https://api.telegram.org") -> Bot:  # fmt: skip
+                 groups: bool = False, api: str = "https://api.telegram.org") -> Bot:  # fmt: skip
         """Be a bot in Telegram. ``surefoot work app.py`` runs it, and it needs no address of its own.
 
         Args:
             token: The name of the environment variable with the token of @BotFather, and not the token itself.
             hello: The answer to /start.
             only: Numbers or names of the people who may use it. Everybody by default.
-            per_minute: Messages of one person.
+            per_minute: Messages of one person, or of one group.
+            groups: Also answer in groups, if somebody talks to it there. A group is one conversation and one user.
             api: The address of a Bot API server of your own.
         """
         from .telegram import bot
 
-        made = bot(self, token, hello, only, per_minute, api)
+        made = bot(self, token, hello, only, per_minute, api, groups)
         self.bots[:] = [made]
         return made
 

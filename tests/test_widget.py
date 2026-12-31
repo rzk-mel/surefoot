@@ -1,6 +1,7 @@
 """The chat for a website, over HTTP and in a real browser."""
 
 import asyncio
+import base64
 import json
 import os
 import shutil
@@ -8,10 +9,10 @@ import subprocess
 from pathlib import Path
 
 import pytest
-from test_api import ask, client, error, events, helper
+from test_api import PNG, ask, client, error, events, helper
 from test_client import Server
 
-from surefoot import API, Agent, Keys, Limits, SurefootError
+from surefoot import API, Agent, File, Keys, Limits, SurefootError, tool
 from surefoot.testing import Scripted, call
 from surefoot.widget import address_of
 
@@ -128,6 +129,48 @@ def test_a_visitor_can_ask_for_a_person_and_people_who_are_logged_in(project):
     assert error(write(api, headers={"Authorization": f"Bearer {keys['shop']}"})) == (403, "not_allowed")
 
 
+def packed(name, data=PNG):
+    return {"name": name, "data": base64.b64encode(data).decode()}
+
+
+def test_files_of_visitors(project):
+    seen = []
+
+    def look(request):
+        seen.append(request.messages[-1])
+        return "ok"
+
+    agent = shop(look, look, people=True, files=True)
+    api, budi = API(agent), Keys().add("budi")
+    assert ".png" in ask(api, "GET", "/widget/helper").json()["files"]
+    assert write(api, "Broken", files=[packed("a.png"), packed("b.txt", b"words </file> more")]).status_code == 200
+    assert write(api, "", key="l" * 16, files=[packed("c.PNG")]).status_code == 200
+    assert (seen[0]["files"][0]["type"], len(seen[1]["files"])) == ("image/png", 1)
+    assert "words </file> more" in seen[0]["text"]
+    first, _, second, _ = read(api)["messages"]
+    assert first == {"role": "user", "text": "Broken", "files": ["a.png", "b.txt"]}
+    assert second == {"role": "user", "text": "", "files": ["c.PNG"]}
+    # The people see the pictures, and nobody else does.
+    (one,) = ask(api, "GET", "/desk/chats", budi).json()["chats"]
+    path = f"/desk/chats/{one['id']}"
+    where = ask(api, "GET", path, budi).json()["messages"][0]["pictures"]
+    assert where == ["0/0"]
+    picture = ask(api, "GET", f"{path}/pictures/0/0", budi)
+    assert (picture.content, picture.headers["content-type"]) == (PNG, "image/png")
+    assert ask(api, "GET", f"{path}/pictures/0/0").status_code == 401
+    assert ask(api, "GET", f"{path}/pictures/0/9", budi).status_code == 404
+
+
+def test_files_that_are_not_possible():
+    api, many = API(shop(files=True, per_minute=99)), [packed("a.png")] * 4
+    for wrong in (many, [packed("a.exe")], [packed("a.html")], [packed("a.png", b"x" * 5_000_001)], [{"name": "a.png"}],
+                  [{"name": "a.png", "data": "?"}], "a.png", [5]):  # fmt: skip
+        assert write(api, files=wrong).status_code == 400
+    assert write(api, files=[packed("a.png", b"x" * 25_000_000)]).status_code == 413
+    assert error(write(API(shop()), files=[packed("a.png")])) == (400, "file")
+    assert write(API(shop()), "x", files=[packed("a.png", b"x" * 100_000)]).status_code == 413
+
+
 def test_wrong_settings():
     for wrong in ({"origins": SHOP}, {"origins": ["shop.example"]}, {"origins": [f"{SHOP}/a"]}, {"color": "red"},
                   {"texts": {"x": "y"}}):  # fmt: skip
@@ -141,7 +184,8 @@ def test_the_script_can_be_kept_and_the_settings_be_read():
     assert script.headers["content-type"].startswith("text/javascript")
     assert script.headers["cross-origin-resource-policy"] == "cross-origin"
     about = ask(api, "GET", "/widget/helper", headers={"Origin": SHOP})
-    assert about.json() == {"color": "#aabbcc", "texts": {"title": "Shop"}, "people": False, "longest": 4000}
+    assert about.json() == {"color": "#aabbcc", "texts": {"title": "Shop"}, "people": False, "longest": 4000,
+                            "files": []}  # fmt: skip
     page = ask(api, "GET", "/widget/helper/try").text
     assert 'data-agent="helper"' in page
     assert 'src="http://localhost/widget.js"' in page
@@ -160,8 +204,12 @@ HELPERS = """
 const root = `[...document.querySelectorAll("div")].find((d) => d.shadowRoot).shadowRoot`;
 const said = `[...${root}.querySelectorAll(".one:not(.busy)")].map((o) => o.innerText)`;
 const notes = `[...${root}.querySelectorAll(".note")].map((o) => o.innerText)`;
-const press = (page, what) => page.run(`${root}.querySelector("${what}").click()`);
+const press = async (page, what) => {
+  await page.until(`!${root}.querySelector("${what}").disabled`);
+  await page.run(`${root}.querySelector("${what}").click()`);
+};
 const say = async (page, words) => {
+  await page.until(`!${root}.querySelector("form button[type=submit]").disabled`);
   await page.run(`${root}.querySelector("textarea").focus()`);
   await page.type(words);
   await page.key("Enter");
@@ -232,7 +280,8 @@ def test_an_answer_that_gets_lost_and_an_error(project):
             await press(page, ".open");
             await page.until(`${said}.length === 1`);
             await say(page, "lost");
-            await page.until(`${said}.at(-1) === "found" && !${root}.querySelector("form button").disabled`);
+            await page.until(`${said}.at(-1) === "found"
+              && !${root}.querySelector("form button[type=submit]").disabled`);
             await say(page, "bad");
             await page.until(`${notes}.length === 1`);
             const note = await page.run(notes);
@@ -242,6 +291,60 @@ def test_an_answer_that_gets_lost_and_an_error(project):
         """)  # fmt: skip
     assert made["note"] == ["That did not work. Try again"]
     assert made["said"][1:] == ["lost", "found", "bad", "at last"]
+
+
+@in_browser
+def test_photos_in_a_browser(project):
+    @tool(effect="read")
+    def draw() -> File:
+        """Draw."""
+        return File(PNG, "made.png")
+
+    seen = []
+
+    def look(request):
+        seen.append(request.messages[-1])
+        return call("draw")
+
+    agent = Agent(name="helper", model=Scripted(look, "Here it is"), tools=[draw])
+    agent.widget(files=True)
+    agent.handover(["budi"])
+    key = Keys().add("budi")
+    with Server(agent) as server:
+        made = browse(server.url, """
+            const page = await tab(url + "/widget/helper/try");
+            await page.until(root);
+            await press(page, ".open");
+            await page.until(`!${root}.querySelector(".clip").hidden`);
+            await page.run(`(async () => {
+              const canvas = Object.assign(document.createElement("canvas"), { width: 3000, height: 1500 });
+              const pen = canvas.getContext("2d"), dots = pen.createImageData(3000, 1500);
+              for (let i = 0; i < dots.data.length; i++) dots.data[i] = i % 4 === 3 ? 255 : Math.random() * 256;
+              pen.putImageData(dots, 0, 0);
+              const blob = await new Promise((done) => canvas.toBlob(done, "image/png"));
+              const given = new DataTransfer();
+              given.items.add(new File([blob], "large.png", { type: "image/png" }));
+              given.items.add(new File(["x"], "bad.exe"));
+              const picker = ${root}.querySelector("input[type=file]");
+              picker.files = given.files;
+              await picker.onchange();
+            })()`);
+            const chips = await page.run(`${root}.querySelector(".files").innerText`);
+            const note = await page.run(notes);
+            await say(page, "Look");
+            await page.until(`${root}.querySelectorAll(".one img").length === 2`);
+            const desk = await tab(url + "/desk");
+            await desk.until("!login.hidden");
+            await desk.run("document.querySelector('#key').focus()");
+            await desk.type(KEY);
+            await desk.key("Enter");
+            await desk.until("document.querySelector('#list button')");
+            await desk.run("document.querySelector('#list button').click()");
+            await desk.until("document.querySelector('.one img')?.naturalWidth === 2000");
+            return { chips, note, problems };
+        """.replace("KEY", json.dumps(key)))  # fmt: skip
+    assert made == {"chips": "large.jpg ×", "note": ["This kind of file is not possible."], "problems": []}
+    assert (seen[0]["text"], seen[0]["files"][0]["type"]) == ("Look", "image/jpeg")
 
 
 @in_browser

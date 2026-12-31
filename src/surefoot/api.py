@@ -334,11 +334,11 @@ class _Request:
             raise Wrong(408, "slow", "The request took too long to arrive.") from None
         return b"".join(parts)
 
-    async def _body(self) -> dict[str, Any]:
+    async def _body(self, most: int = 0) -> dict[str, Any]:
         """The JSON of the request. Other websites cannot send this kind without asking first."""
         if self.headers.get("content-type", "").split(";")[0].strip().lower() != "application/json":
             raise Wrong(415, "wrong", "Send JSON, with the header Content-Type: application/json.")
-        raw = await self._raw(self.api.max_body)
+        raw = await self._raw(most or self.api.max_body)
         try:
             found = json.loads(raw or b"{}")
             if b"\\u0000" in raw or b"\\ud" in raw.lower():  # letters that no database takes
@@ -441,6 +441,14 @@ class _Request:
                 )
             case ("GET", "desk", "chats", id):
                 await self._json(200, await self._at_desk(id))
+            case ("GET", "desk", "chats", id, "pictures", at, n) if at.isdecimal() and n.isdecimal():
+                await self._at_desk(id)
+                found = await asyncio.to_thread(desk.picture, id, int(at), int(n))
+                if not found:
+                    raise Wrong(404, "unknown", "There is no such picture.")
+                kind, raw = found
+                await self._head(200, kind, {"Content-Length": str(len(raw)), "Content-Security-Policy": "sandbox"})
+                await self.send({"type": "http.response.body", "body": raw})
             case ("POST", "desk", "chats", id):
                 await self._from_desk(id)
             case ("GET", "doubts"):
@@ -495,18 +503,13 @@ class _Request:
             )
         if "input" not in body:
             raise Wrong(400, "wrong", '"input" is missing.')
-        given, files = body["input"], []
+        given = body["input"]
         if isinstance(app, Agent) and (not isinstance(given, str) or not given.strip()):
             raise Wrong(400, "wrong", 'The "input" of an agent has to be a text.')
         listed = body.get("files") or []
         if not isinstance(listed, list) or (listed and not isinstance(app, Agent)):
             raise Wrong(400, "wrong", '"files" has to be a list, and is only for agents.')
-        for f in listed:
-            try:
-                files.append(File(base64.b64decode(f["data"], validate=True), str(f.get("name", ""))[:200]))
-            except (KeyError, TypeError, ValueError, AttributeError):
-                raise Wrong(400, "wrong", 'A file is {"name": "a.pdf", "data": "<base64>"}.') from None
-        return given, files
+        return given, _files(listed)
 
     def _key(self, body: dict[str, Any]) -> str:
         key = body.get("key") or self.headers.get("idempotency-key") or ""
@@ -719,14 +722,14 @@ class _Request:
         text = await asyncio.to_thread(_static, name)
         nonce = secrets.token_urlsafe(16)
         rules = (f"default-src 'none'; script-src 'nonce-{nonce}'; style-src 'nonce-{nonce}'; connect-src 'self'; "
-                 "img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")  # fmt: skip
+                 "img-src data: blob:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")  # fmt: skip
         raw = text.replace("NONCE", nonce).encode()
         more = {"Referrer-Policy": "no-referrer", "Content-Security-Policy": rules}
         await self._head(200, "text/html; charset=utf-8", {"Content-Length": str(len(raw)), **more})
         await self.send({"type": "http.response.body", "body": raw})
 
     async def _widget(self, parts: list[str]) -> None:
-        from .widget import TRY
+        from .widget import LARGEST, MOST, TRY
 
         if parts == ["widget.js"] and self.method == "GET":
             raw = (await asyncio.to_thread(_static, "widget.js")).encode()
@@ -770,12 +773,19 @@ class _Request:
                 await self._json(200, {"ok": True})
             case ("POST", "messages"):
                 self._not_too_many(site)
-                body = await self._body()
+                room = MOST * LARGEST * 4 // 3 if site.files else 0
+                body = await self._body(min(self.api.max_body, 100_000 + room))
                 text, key = body.get("text"), self._key(body)
-                if not isinstance(text, str) or not text.strip() or len(text) > site.longest or len(key) < 16:
+                files = self._files_from(site, body.get("files") or [])
+                if (
+                    not isinstance(text, str)
+                    or not (text.strip() or files)
+                    or len(text) > site.longest
+                    or len(key) < 16
+                ):
                     raise Wrong(400, "wrong", f'Send "text" with up to {site.longest} letters, and a "key".')
-                key = hashlib.sha256(json.dumps([key, text]).encode()).hexdigest()
-                await self._talk(app, text.strip(), [], user, kept, key, True)
+                key = hashlib.sha256(json.dumps([key, text, [f.key for f in files]]).encode()).hexdigest()
+                await self._talk(app, text.strip(), files, user, kept, key, True)
             case ("POST", "person"):
                 self._not_too_many(site)
                 await self._body()
@@ -785,6 +795,21 @@ class _Request:
                 await self._json(200, {"status": now.status})
             case _:
                 raise Wrong(404, "unknown", "There is nothing at this address.")
+
+    @staticmethod
+    def _files_from(site: Widget, given: Any) -> list[File]:
+        """The files of a stranger: few, small, and only of the kinds that the page offers."""
+        from .widget import LARGEST, MOST
+
+        if not given:
+            return []
+        if not site.files or not isinstance(given, list) or len(given) > MOST:
+            raise Wrong(400, "file", f"Up to {MOST if site.files else 0} files are possible.")
+        found = _files(given)
+        for f in found:
+            if len(f.data) > LARGEST or Path(f.name).suffix.lower() not in site.shown()["files"]:
+                raise Wrong(400, "file", "This file is too large, or of a kind that is not possible.")
+        return found
 
     def _not_too_many(self, site: Widget) -> None:
         from .widget import address_of
@@ -949,6 +974,13 @@ class _Request:
             app = self.api.apps[found["agent"]]
             self.api.go_on(app, id, only(found["key"], answer))
         await self._json(202, found | {"answer": body["answer"]})
+
+
+def _files(given: list[Any]) -> list[File]:
+    try:
+        return [File(base64.b64decode(f["data"], validate=True), str(f.get("name", ""))[:200]) for f in given]
+    except (KeyError, TypeError, ValueError, AttributeError):
+        raise Wrong(400, "wrong", 'A file is {"name": "a.pdf", "data": "<base64>"}.') from None
 
 
 def _static(name: str) -> str:

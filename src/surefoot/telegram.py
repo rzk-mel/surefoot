@@ -82,6 +82,8 @@ class Bot:
     only: set[str]
     per_minute: int
     api: str
+    groups: bool
+    me: dict[str, Any] = field(default_factory=dict, repr=False)  # what Telegram says about the bot
     said: dict[str, deque[float]] = field(default_factory=lambda: defaultdict(deque), repr=False)
 
     @property
@@ -98,7 +100,8 @@ class Bot:
         return value
 
 
-def bot(agent: Agent, token: str, hello: str, only: Iterable[int | str], per_minute: int, api: str) -> Bot:
+def bot(agent: Agent, token: str, hello: str, only: Iterable[int | str], per_minute: int, api: str,
+        groups: bool) -> Bot:  # fmt: skip
     """See Agent.telegram()."""
     if not agent.name:
         raise SurefootError("An agent needs a name for this: Agent(..., name=...).")
@@ -109,7 +112,7 @@ def bot(agent: Agent, token: str, hello: str, only: Iterable[int | str], per_min
     if isinstance(only, str):
         raise SurefootError("only= takes a list.")
     names = {str(o).lstrip("@").casefold() for o in only}
-    return Bot(agent, token, hello, names, per_minute, api.rstrip("/"))
+    return Bot(agent, token, hello, names, per_minute, api.rstrip("/"), groups)
 
 
 def chat_name(chat: Any) -> str:
@@ -203,7 +206,7 @@ class Post:
 
     # -- Telegram ----------------------------------------------------------
 
-    async def _call(self, one: Bot, method: str, time_: float = 30, files: Any = None, **data: Any) -> Any:
+    async def _call(self, one: Bot, method: str, time_: float = 30, files: Any = None, /, **data: Any) -> Any:
         import httpx
 
         from .models.base import _client
@@ -229,6 +232,8 @@ class Post:
                 await asyncio.sleep(_LEASE / 6)
                 continue
             try:
+                if one.groups and not one.me:
+                    one.me = await self._call(one, "getMe")
                 found = await self._call(one, "getUpdates", _POLL + 15, offset=offset, timeout=_POLL,
                                          allowed_updates=["message"])  # fmt: skip
                 pause = 1.0
@@ -288,9 +293,13 @@ class Post:
             for update in updates:
                 message = update.get("message") or {}
                 chat, sender = message.get("chat") or {}, message.get("from") or {}
-                if chat.get("type") != "private" or not sender or sender.get("is_bot"):
+                alone = chat.get("type") == "private"
+                if not sender or sender.get("is_bot") or not (alone or (one.groups and is_for(message, one.me))):
                     continue
-                values = (f"{one.name}:{update['update_id']}", one.name, person_of(sender["id"]), str(chat["id"]),
+                person = person_of(sender["id"] if alone else f"group{chat['id']}")
+                # Each topic of a group is a conversation of its own.
+                topic = f"/{message['message_thread_id']}" if message.get("is_topic_message") else ""
+                values = (f"{one.name}:{update['update_id']}", one.name, person, f"{chat['id']}{topic}",
                           update["update_id"], _closed(lock, json.dumps(message)), lock, time.time(), 0)  # fmt: skip
                 db.execute("insert into inbox values (?,?,?,?,?,?,?,?,?) on conflict (id) do nothing", values)
             if updates:
@@ -359,21 +368,27 @@ class Post:
 
     async def _answer(self, one: Bot, row: dict[str, Any]) -> None:
         message = row["data"]
-        sender = message["from"]
+        sender, group = message["from"], message["chat"]["type"] != "private"
         texts = _TEXTS["id" if str(sender.get("language_code", "")).startswith("id") else "en"]
         text = (message.get("text") or message.get("caption") or "").strip()
 
         async def done(*said: str, files: Iterable[Any] = ()) -> None:
-            answers = [{"text": part} for s in said for part in split(s)] + [{"file": f} for f in files]
+            answers: list[dict[str, Any]] = [{"text": part} for s in said for part in split(s)]
+            answers += [{"file": f} for f in files]
+            if group and answers:  # so that everybody sees to whom it belongs
+                answers[0]["to"] = message["message_id"]
             await asyncio.to_thread(self._done, "inbox", row, answers)
 
-        if one.only and not {str(sender["id"]), str(sender.get("username", "")).casefold()} & one.only:
-            await done(texts["private"].format(sender["id"]))
+        names = {str(sender["id"]), str(sender.get("username", "")).casefold(), str(message["chat"]["id"])}
+        if one.only and not names & one.only:
+            await done(*[] if group else [texts["private"].format(sender["id"])])
             return
         if row["tries"] == 1 and self._too_many(one, row["person"]):
             await done(texts["limit"])
             return
         command = text.split("@")[0].split(" ")[0] if text.startswith("/") else ""
+        if group:
+            text = in_group(message, text, one.me)
         if command == "/start":
             await done(one.hello or texts["hello"])
             return
@@ -459,8 +474,10 @@ class Post:
         return len(said) > one.per_minute
 
     async def _type(self, one: Bot, chat: str) -> None:
+        chat, _, topic = chat.partition("/")
+        where: dict[str, Any] = {"chat_id": chat} | ({"message_thread_id": int(topic)} if topic else {})
         while True:
-            await self._quietly(one, "sendChatAction", chat_id=chat, action="typing")
+            await self._quietly(one, "sendChatAction", action="typing", **where)
             await asyncio.sleep(4.5)
 
     async def _files(self, one: Bot, message: dict[str, Any]) -> list[Any]:
@@ -491,17 +508,19 @@ class Post:
     async def _deliver(self, one: Bot, row: dict[str, Any]) -> None:
         from .files import unpack
 
-        data, chat = row["data"], row["chat"]
+        data, (chat, _, topic) = row["data"], row["chat"].partition("/")
+        where: dict[str, Any] = {"chat_id": chat} | ({"message_thread_id": int(topic)} if topic else {})
+        if data.get("to"):
+            where["reply_parameters"] = {"message_id": data["to"], "allow_sending_without_reply": True}
         try:
             if "file" in data:
                 file = unpack(data["file"])
                 picture = file.type in ("image/png", "image/jpeg", "image/webp") and len(file.data) < 9_000_000
                 kind = "photo" if picture else "document"
-                await self._call(
-                    one, f"send{kind.title()}", 60, {kind: (file.name, file.data, file.type)}, chat_id=chat
-                )
+                sent = {k: json.dumps(v) if isinstance(v, dict) else v for k, v in where.items()}
+                await self._call(one, f"send{kind.title()}", 60, {kind: (file.name, file.data, file.type)}, **sent)
             else:
-                about = {"chat_id": chat, "link_preview_options": {"is_disabled": True}}
+                about: dict[str, Any] = where | {"link_preview_options": {"is_disabled": True}}
                 try:
                     await self._call(one, "sendMessage", text=as_html(data["text"]), parse_mode="HTML", **about)
                 except _Refused as error:
@@ -521,6 +540,35 @@ class Post:
 def person_of(id: Any) -> str:
     """The user for whom the agent works."""
     return f"telegram-{id}"
+
+
+def is_for(message: dict[str, Any], me: dict[str, Any]) -> bool:
+    """Whether somebody in a group talks to the bot: with its name, a command, or an answer to what it has said."""
+    text = message.get("text") or message.get("caption") or ""
+    name = f"@{me.get('username', '')}".casefold()
+    if text.startswith("/"):
+        command = text.split()[0].casefold()
+        return "@" not in command or command.endswith(name)
+    if (message.get("reply_to_message") or {}).get("from", {}).get("id") == me.get("id"):
+        return True
+    return bool(re.search(re.escape(name) + r"(?!\w)", text.casefold()))
+
+
+def in_group(message: dict[str, Any], text: str, me: dict[str, Any]) -> str:
+    """What the agent reads: who says it, and what it is about."""
+    text = re.sub(rf"@{re.escape(me.get('username', ''))}(?!\w)", "", text, flags=re.I)
+    before = message.get("reply_to_message") or {}
+    about = before.get("text") or before.get("caption") or ""
+    if about and before.get("from", {}).get("id") != me.get("id"):  # what the bot has said itself, it knows
+        about = f"[In answer to {_name(before)}: {about[:2000]}]\n"
+    else:
+        about = ""
+    return f"{about}{_name(message)}: {text.strip()}" if text.strip() or about else ""
+
+
+def _name(message: dict[str, Any]) -> str:
+    sender = message.get("from") or {}
+    return " ".join(str(sender.get("first_name") or sender.get("username") or "Somebody").split())[:64]
 
 
 def _kept(one: Bot, row: dict[str, Any]) -> Any:
