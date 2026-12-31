@@ -81,15 +81,25 @@ volumes: { database: {}, files: {}, marks: {}@MORE@ }
 _HTTPS = """\
   https:                     # gets a certificate by itself, and renews it
     image: caddy:2
-    command: caddy reverse-proxy --from DOMAIN --to server:8000
     restart: always
     ports: ["80:80", "443:443"]
-    volumes: ["certificates:/data", "caddy:/config"]
+    volumes: ["./Caddyfile:/etc/caddy/Caddyfile:ro", "certificates:/data", "caddy:/config"]
     read_only: true
     cap_drop: [ALL]
     cap_add: [NET_BIND_SERVICE]
     security_opt: ["no-new-privileges:true"]
 
+"""
+
+_CADDYFILE = """\
+# Who may come in from outside, and where they get to. All about it: https://caddyserver.com/docs/caddyfile
+{
+	admin off
+}
+
+DOMAIN {
+	reverse_proxy server:8000
+}
 """
 
 _SANDBOX = """\
@@ -169,7 +179,7 @@ def write(file: Path, domain: str = "", sandbox: bool = False) -> list[str]:
     compose = _COMPOSE if has_production else _COMPOSE.replace("    SUREFOOT_ENV: production\n", "")
     sandbox = sandbox or _uses_sandbox(folder)
     for place, text in {
-        "HTTPS": _HTTPS.replace("DOMAIN", domain) if domain else "",
+        "HTTPS": _HTTPS if domain else "",
         "SANDBOX": _SANDBOX if sandbox else "",
         "BOX_PLACE": "    SUREFOOT_SANDBOX: /boxes\n" if sandbox else "",
         "BOX_FOLDER": "    - boxes:/boxes\n" if sandbox else "",
@@ -182,6 +192,8 @@ def write(file: Path, domain: str = "", sandbox: bool = False) -> list[str]:
         ".dockerignore": "\n".join(_HIDDEN) + "\n",
         "requirements.txt": _REQUIREMENTS,
     }
+    if domain:
+        wanted["Caddyfile"] = _CADDYFILE.replace("DOMAIN", domain)
     if sandbox:
         wanted["sandbox/Dockerfile"] = _SANDBOX_IMAGE
         wanted["sandbox/box.py"] = Path(__file__).with_name("box.py").read_text("utf-8")
@@ -193,6 +205,7 @@ def write(file: Path, domain: str = "", sandbox: bool = False) -> list[str]:
                 told.append("  For new parts in it, give it another name, run this again, and compare the two.")
         else:
             (folder / name).write_text(text, "utf-8")
+            (folder / name).chmod(0o644)  # Caddy has no right to read what is only for its owner
             told.append(f"{name:<20} written")
     env = folder / ".env"
     if env.exists():

@@ -38,7 +38,7 @@ PAIRS = {
     Job: ["refresh", "result", "cancel", "again", "decide"],
     Flow: ["run", "bulk", "resume", "resume_all", "interrupted"],
     Chat: ["run"],
-    Client: ["run", "later", "job", "cancel", "messages", "forget", "waiting", "decide"],
+    Client: ["run", "later", "job", "cancel", "messages", "forget", "waiting", "decide", "doubts", "answer"],
     Result: ["undo"],
     Knowledge: ["search"],
     Sandbox: ["run"],

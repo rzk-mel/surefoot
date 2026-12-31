@@ -257,6 +257,24 @@ def test_a_worker_that_dies_inside_of_a_tool(project, monkeypatch):
     assert do(agent, doubt="again") == (1, 0)
     assert done == ["x"] * 3
 
+    from surefoot import Client, Keys
+
+    agent, job = die()
+    agent.on_doubt = lambda doubt: told.append(doubt.arguments)
+    told = []
+    assert do(agent) == (0, 1)
+    assert told == [{"to": "x"}]
+    from test_client import Server
+
+    with Server(agent, deciders=["budi"]) as server:
+        client = Client(server.url, Keys().add("budi"))
+        [doubt] = client.doubts()
+        assert (doubt["id"], doubt["kind"], doubt["question"][:10]) == (job.id, "job", "pay(to='x'")
+        client.answer(doubt, "done", result="paid 7")
+        assert client.doubts() == []
+    assert do(agent) == (1, 0)
+    assert done == ["x"] * 4
+
 
 def test_a_job_that_kills_every_worker_ends(project, monkeypatch):
     monkeypatch.setattr(waiting, "_QUIET", 0)

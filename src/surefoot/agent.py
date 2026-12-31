@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import datetime as dt
+import inspect
 import queue
+import warnings
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Iterator, Mapping
 from functools import partial
 from pathlib import Path
@@ -20,7 +22,7 @@ from .engine import Answer, Ask, Event, Result, Run, run_agent
 from .errors import SurefootError
 from .eyes import find_eyes
 from .guards import Guard
-from .journal import Journal, Kept, Taken, Unfinished, _unpack_user, deciding, unfinished
+from .journal import Doubt, InDoubt, Journal, Kept, Taken, Unfinished, _unpack_user, deciding, unfinished
 from .limits import Limits
 from .loop import check_outside, in_thread, submit, wait_for
 from .mask import Mask
@@ -69,6 +71,7 @@ class Runnable:
     # -- after the program has died ----------------------------------------
 
     durable: bool = False
+    on_doubt: Callable[[Doubt], Any] | None = None
     _what = "agent"
 
     def _revive(self, run: Run) -> Awaitable[Any]:
@@ -110,6 +113,8 @@ class Runnable:
             finally:
                 deciding.reset(token)
         except BaseException as error:
+            if isinstance(error, InDoubt) and self.on_doubt:
+                await _tell(self.on_doubt, error.doubt)
             # What was wrong before it could begin must not leave the run without anybody who may go on with it.
             await asyncio.to_thread(journal.release, f"{type(error).__name__}: {error}")
             raise
@@ -266,6 +271,7 @@ class Agent(Runnable):
         read_images: Any = None,
         readers: Mapping[str, Callable[[Path], Any]] | None = None,
         durable: bool = False,
+        on_doubt: Callable[[Doubt], Any] | None = None,
     ) -> None:
         s = settings()
         chosen = model or s.model
@@ -418,7 +424,7 @@ class Agent(Runnable):
             "name": self.name, "description": self.description,
             "approve": self.approve, "max_steps": self.max_steps,
             "max_cost": self.max_cost, "context_limit": self.context_limit, "options": self.options,
-            "read_images": self.eyes, "readers": self.readers, "durable": self.durable,
+            "read_images": self.eyes, "readers": self.readers, "durable": self.durable, "on_doubt": self.on_doubt,
         }  # fmt: skip
         return Agent(**(now | changes))
 
@@ -434,6 +440,22 @@ class Agent(Runnable):
         made = Tool(ask, name=self.name, description=self.description, effect="write", ask=False)
         made.hands_over = made.quiet = True  # its own actions are written down, not the hand-over
         return made
+
+
+_told = set[str]()  # doubts, because a server may look at them again and again
+
+
+async def _tell(on_doubt: Callable[[Doubt], Any], doubt: Doubt) -> None:
+    if doubt.key in _told:
+        return
+    _told.add(doubt.key)
+    try:
+        if inspect.iscoroutinefunction(on_doubt):
+            await on_doubt(doubt)
+        else:
+            await asyncio.to_thread(on_doubt, doubt)
+    except Exception as error:
+        warnings.warn(f"on_doubt failed: {type(error).__name__}: {error}", stacklevel=2)
 
 
 class Chat:

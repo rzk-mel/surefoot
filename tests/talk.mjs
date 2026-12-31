@@ -11,11 +11,6 @@ said.lost = (await server.run("helper", "lost", { chat: "1" })).text;
 said.files = (await server.run("helper", "files", { files: [{ name: "é.txt", data: new Uint8Array([104, 105]) }] })).text;
 said.messages = (await server.messages("helper", "1")).length;
 try {
-  await server.run("helper", "lost");
-} catch (error) {
-  said.unsafe = error.message;
-}
-try {
   await new Surefoot(url, "wrong").run("helper", "a");
 } catch (error) {
   said.wrong = [error instanceof ServerError, error.status, error.type];

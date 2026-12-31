@@ -64,7 +64,7 @@ def test_https_and_the_sandbox(capsys):
     compose = yaml.safe_load(Path("compose.yaml").read_text("utf-8"))
     services = compose["services"]
     assert "@" not in Path("compose.yaml").read_text("utf-8").replace("@database", "")
-    assert "--from agents.example.com --to server:8000" in services["https"]["command"]
+    assert "agents.example.com {\n\treverse_proxy server:8000" in Path("Caddyfile").read_text("utf-8")
     assert services["sandbox"]["network_mode"] == "none"
     assert services["sandbox"]["volumes"] == ["boxes:/boxes"]
     assert "env_file" not in services["sandbox"]
@@ -72,7 +72,7 @@ def test_https_and_the_sandbox(capsys):
     assert services["sandbox"]["memswap_limit"] == limits["memory"]
     assert services["server"]["environment"]["SUREFOOT_SANDBOX"] == "/boxes"
     used = {v.split(":")[0] for s in services.values() for v in s.get("volumes", [])}
-    assert used == set(compose["volumes"])
+    assert used - {"./Caddyfile"} == set(compose["volumes"])
     compile(Path("sandbox/box.py").read_text("utf-8"), "box.py", "exec")
     assert "/boxes" in Path("sandbox/Dockerfile").read_text("utf-8")
     assert "agents.example.com point to" in capsys.readouterr().out

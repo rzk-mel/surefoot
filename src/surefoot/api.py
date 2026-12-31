@@ -16,17 +16,17 @@ from collections.abc import Awaitable, Callable, Iterable
 from typing import Any
 from urllib.parse import parse_qs, unquote
 
-from . import engine
+from . import audit, engine
 from .agent import Agent, AsyncStream, Runnable
 from .approvals import Approval, Case
-from .chats import ChatBusy, Kept, shown
+from .chats import ChatBusy, Kept, Unsure, shown
 from .chats import clean as clean_chats
 from .engine import Event
 from .errors import BadFile, BadValue, LimitReached, ModelError, SurefootError
 from .files import File, pack
 from .guard import Tampered
 from .identity import Identity, Keys, NotProven, Person
-from .journal import _LEASE, Paused, Taken, pause_all
+from .journal import _LEASE, Done, InDoubt, NotKept, Paused, Taken, only, pause_all, question_in
 from .outside import plain_name
 from .schema import plain
 from .switch import Stopped
@@ -66,16 +66,18 @@ class API:
         details: Also tell costs, the arguments of tools, and the texts of errors. Not for people you do not know.
         work: Also do the jobs of ``later()`` and ``every()`` in this program.
         keep_chats: How long a chat is kept after its last message.
+        deciders: Names of people who may say over HTTP what to do if a server has died in the middle of a tool.
         doubt: As for ``resume()``: what to do if a server has died in the middle of a tool of a durable agent.
     """
 
     def __init__(self, *apps: Runnable, identity: Identity | None = None, public: bool = False,
                  services: Iterable[str] = (), origins: Iterable[str] = (), hosts: Iterable[str] = (),
                  parallel: int = 100, max_body: int = 25_000_000, details: bool = False, work: bool = False,
-                 keep_chats: float | str = "90d", doubt: Any = None) -> None:  # fmt: skip
+                 keep_chats: float | str = "90d", doubt: Any = None,
+                 deciders: Iterable[str] = ()) -> None:  # fmt: skip
         if public and identity:
             raise SurefootError("public=True lets everybody in, so identity= would do nothing.")
-        for name, given in (("services", services), ("origins", origins), ("hosts", hosts)):
+        for name, given in (("services", services), ("origins", origins), ("hosts", hosts), ("deciders", deciders)):
             if isinstance(given, str):
                 raise SurefootError(f"{name}= takes a list.")
         self.identity = None if public else identity or Keys()
@@ -87,7 +89,7 @@ class API:
             )
         self.parallel, self.max_body, self.details, self.work = parallel, max_body, details, work
         self.keep_chats = seconds_of(keep_chats, "keep_chats")
-        self.doubt = doubt
+        self.doubt, self.deciders = doubt, {d.casefold() for d in deciders}
         self.apps: dict[str, Runnable] = {}
         self.running, self.stopping, self.problem = 0, False, ""
         self._tasks: list[asyncio.Task[Any]] = []
@@ -184,11 +186,13 @@ class API:
                         log.error("The run %s needs somebody: surefoot resume FILE", run.id)
             await asyncio.sleep(_AGAIN)
 
-    async def _one_again(self, app: Runnable, run: str) -> None:
+    async def _one_again(self, app: Runnable, run: str, doubt: Any = None) -> None:
         try:
-            await app.aresume(run, doubt=self.doubt)
+            await app.aresume(run, doubt=doubt or self.doubt)
         except (Taken, Paused, Stopped):  # another server was faster, or not now
             pass
+        except InDoubt as error:
+            log.error("The run %s needs somebody: %s", run, error)
         except Exception:
             log.exception("The run %s was gone on with, and has failed", run)
 
@@ -243,6 +247,8 @@ class _Request:
             return Wrong(400, "file", str(error))
         if isinstance(error, ChatBusy):
             return Wrong(409, "busy", str(error), 2)
+        if isinstance(error, Unsure):
+            return Wrong(409, "unsure", str(error))
         if isinstance(error, LimitReached):
             return Wrong(429, "limit", str(error) if self.api.details else "A limit is reached. Try again later.", 60)
         if isinstance(error, Paused):
@@ -392,6 +398,10 @@ class _Request:
                 await self._approvals()
             case ("POST", "approvals", id):
                 await self._decide(id)
+            case ("GET", "doubts"):
+                await self._json(200, {"doubts": await self._doubts()})
+            case ("POST", "doubts", id):
+                await self._answer_doubt(id)
             case _:
                 raise Wrong(404, "unknown", "There is nothing at this address.")
 
@@ -456,17 +466,19 @@ class _Request:
         user = self._user(body.get("user"))
         kept = self._kept(name, body["chat"], user) if body.get("chat") else None
         key = self._key(body)
-        if key and not kept:
-            raise Wrong(400, "wrong", '"key" goes with "chat", or with a job.')
+        if key and not kept and user is None and len(key) < 20:  # whoever knows it can read the answer
+            raise Wrong(400, "wrong", 'Without keys of people, "key" has to be a random text of 20 letters or more.')
         if key:  # the same key with something else is a new message
             key = hashlib.sha256(json.dumps([key, given, [f.key for f in files]], default=str).encode()).hexdigest()
+            kept = kept or Kept(app, user, key, once=True)
         if self.api.stopping or self.api.running >= self.api.parallel:
             raise Wrong(503, "busy", "Too much is going on. Try again in a moment.", 2)
         self.api.running += 1
         try:
             extra: dict[str, Any] = {"files": files} if files else {}
             if kept:
-                extra |= {"history": await asyncio.to_thread(kept.take, key), "_chat": kept}
+                history = await asyncio.to_thread(kept.take, key)
+                extra |= {"_chat": kept} | ({"history": history} if history else {})
                 if kept.answer:  # to a message that was sent again, because its answer got lost on the way
                     await self._again(kept.answer, bool(body.get("stream")))
                     return
@@ -474,6 +486,16 @@ class _Request:
                 engine.alone.set(True)  # for this request and what it starts
                 stream = app.astream(given, user=user, **extra)
                 result = await self._follow(app, stream, bool(body.get("stream")), bool(key))
+            except (Paused, InDoubt, NotKept, ChatBusy):  # somebody goes on with it
+                raise
+            except Exception as error:
+                wrong = self._wrong(error)
+                if kept:
+                    # What is said before anything has begun is not kept, because it can be otherwise the next time.
+                    before = isinstance(error, LimitReached | Stopped | BadFile)
+                    said = {"error": {"status": wrong.status, "type": wrong.kind, "message": str(wrong)}}
+                    await asyncio.to_thread(kept.fail, None if before or not key else said)
+                raise wrong from None
             finally:
                 if kept:
                     await asyncio.shield(asyncio.to_thread(kept.let))
@@ -486,6 +508,8 @@ class _Request:
             await self._json(200, self._result(result))
 
     async def _again(self, answer: dict[str, Any], told: bool) -> None:
+        if wrong := answer.get("error"):
+            raise Wrong(wrong["status"], wrong["type"], wrong["message"])
         if not told:
             await self._json(200, answer)
             return
@@ -663,6 +687,56 @@ class _Request:
                 return
         raise Wrong(404, "unknown", "There is no such request that waits for you.")
 
+    # -- doubts ------------------------------------------------------------
+
+    async def _doubts(self) -> list[dict[str, Any]]:
+        """Everything that waits because a program has died in the middle of it."""
+        from .waiting import listed
+
+        if self.person is None or self.person.casefold() not in self.api.deciders:
+            raise Wrong(403, "not_allowed", "This key may not decide about doubts: API(deciders=[...]).")
+        found = []
+        for name, app in self.api.apps.items():
+            for run in await app.ainterrupted():
+                if run.status == "doubt":
+                    question, key = question_in(run.error)
+                    found.append({"id": run.id, "kind": "run", "agent": name, "question": question, "key": key,
+                                  "for": "" if run.user is None else str(run.user), "since": run.started})  # fmt: skip
+        names = {(a._what, a.name): n for n, a in self.api.apps.items()}
+        for job in await asyncio.to_thread(listed, status="doubt", limit=1000):
+            if (job.kind, job.name) in names:
+                question, key = question_in(job.error)
+                found.append({"id": job.id, "kind": "job", "agent": names[job.kind, job.name], "question": question,
+                              "key": key, "for": "" if job.user is None else str(job.user),
+                              "since": job.made})  # fmt: skip
+        return found
+
+    async def _answer_doubt(self, id: str) -> None:
+        body = await self._body()
+        answer: Any = body.get("answer")
+        if answer not in ("done", "again", "stop") or ("result" in body and answer != "done"):
+            raise Wrong(400, "wrong", 'Send {"answer": "done"}, "again" or "stop". "result" goes with "done".')
+        if "result" in body:
+            answer = Done(body["result"])
+        found = next((d for d in await self._doubts() if d["id"] == id), None)
+        if found is None:
+            raise Wrong(404, "unknown", "There is no such doubt, or somebody has decided it.")
+        if body.get("key") not in (None, found["key"]):
+            raise Wrong(409, "wrong", "Now it is about another call. Look at it again.")
+        if found["kind"] == "job":
+            from .waiting import afind_job
+
+            if not await (await afind_job(id)).adecide(answer, by=str(self.person)):
+                raise Wrong(409, "wrong", "Somebody else has decided a moment ago.")
+        else:
+            said = "done" if isinstance(answer, Done) else answer
+            await asyncio.to_thread(audit.write, "run decided", str(self.person), run=id, said=said)
+            app = self.api.apps[found["agent"]]
+            task = asyncio.create_task(self.api._one_again(app, id, only(found["key"], answer)))
+            self.api._again.add(task)
+            task.add_done_callback(self.api._again.discard)
+        await self._json(202, found | {"answer": body["answer"]})
+
 
 def _case(case: Case) -> dict[str, Any]:
     return {"id": case.id, "agent": case.agent, "tool": case.tool, "arguments": case.arguments, "preview": case.preview,
@@ -713,15 +787,15 @@ def describe(api: API) -> dict[str, Any]:
     for name, app in api.apps.items():
         agent = isinstance(app, Agent)
         about = getattr(app, "description", "") or f"Run {name}"
-        sent = {"input": text if agent else {}, "user": text} | ({"files": many(file)} if agent else {})
-        talk = {"chat": text, "key": text} if agent else {}
+        sent = {"input": text if agent else {}, "user": text, "key": text} | ({"files": many(file)} if agent else {})
+        talk = {"chat": text} if agent else {}
         stream = {"stream": {"type": "boolean", "description": "Get events (text/event-stream) while it happens."}}
         answers = content(result)
         answers["content"]["text/event-stream"] = {"schema": text}
         paths[f"/agents/{name}/runs"] = {
             "post": does(f"run_{name}", about, answers, thing(["input"], **sent, **talk, **stream))
         }
-        times = {"delay": text, "at": text, "key": text}
+        times = {"delay": text, "at": text}
         paths[f"/agents/{name}/jobs"] = {
             "post": does(
                 f"later_{name}",
@@ -746,6 +820,10 @@ def describe(api: API) -> dict[str, Any]:
     paths["/approvals"] = {"get": does("approvals", "What waits for you", content(thing(approvals=many(case))))}
     decision = thing(["yes"], yes=yes_no, reason=text, arguments={"type": "object"})
     paths["/approvals/{id}"] = {"post": does("decide", "Say yes or no", content(case), decision, "200", ["id"])}
+    doubt = thing(id=text, kind=text, agent=text, question=text, key=text, since=number, **{"for": text})
+    paths["/doubts"] = {"get": does("doubts", "What waits after a crash", content(thing(doubts=many(doubt))))}
+    said = thing(["answer"], answer={"enum": ["done", "again", "stop"]}, result={}, key=text)
+    paths["/doubts/{id}"] = {"post": does("decide_doubt", "Say what to do", content(doubt), said, "202", ["id"])}
     from . import __version__
 
     made: dict[str, Any] = {"openapi": "3.1.0", "info": {"title": "surefoot", "version": __version__}, "paths": paths}

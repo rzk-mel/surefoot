@@ -40,8 +40,7 @@ class _Lost(Exception):
 class Client:
     """The agents of a server.
 
-    If an answer gets lost, a message in a chat, a job, and everything that only looks is sent again by itself, with a
-    key that keeps the server from doing it twice. A run without a chat is not, because it could do something twice.
+    If an answer gets lost, it is asked for again by itself, with a key that keeps the server from doing it twice.
 
     Args:
         url: Where the server is: ``https://agents.example.com``.
@@ -97,12 +96,10 @@ class Client:
     async def astream(self, agent: str, input: Any, *, chat: str = "", files: Any = None,
                       key: str = "") -> AsyncIterator[dict[str, Any]]:  # fmt: skip
         """stream() for async code."""
-        if key and not chat:
-            raise SurefootError("key= goes with chat=, or with later().")
-        body = self._body(input, files) | {"stream": True}
-        if chat:  # the key makes it safe to send it again
-            body |= {"chat": chat, "key": key or secrets.token_hex(16)}
-        path, tries = f"/agents/{quote(agent, safe='')}/runs", _Tries(self.patience, bool(chat))
+        # The key makes it safe to send it again.
+        body = self._body(input, files) | {"stream": True, "key": key or secrets.token_hex(16)}
+        body |= {"chat": chat} if chat else {}
+        path, tries = f"/agents/{quote(agent, safe='')}/runs", _Tries(self.patience, True)
         while True:
             seen = told = False
             try:
@@ -201,6 +198,25 @@ class Client:
         body = {"yes": yes, "reason": reason, "arguments": arguments}
         return await self._ask("POST", f"/approvals/{quote(id, safe='')}", body, again=False)
 
+    def doubts(self) -> list[dict[str, Any]]:
+        """What waits because a server has died in the middle of it, for ``API(deciders=[...])``."""
+        check_outside("doubts", "await client.adoubts(...)")
+        return wait_for(self.adoubts())
+
+    async def adoubts(self) -> list[dict[str, Any]]:
+        """doubts() for async code."""
+        return list((await self._ask("GET", "/doubts"))["doubts"])
+
+    def answer(self, doubt: dict[str, Any], answer: str, **result: Any) -> dict[str, Any]:
+        """Say about one of them that it was "done", to do it "again", or to "stop". ``result=`` is what it returned."""
+        check_outside("answer", "await client.aanswer(...)")
+        return wait_for(self.aanswer(doubt, answer, **result))
+
+    async def aanswer(self, doubt: dict[str, Any], answer: str, **result: Any) -> dict[str, Any]:
+        """answer() for async code."""
+        body = {"answer": answer, "key": doubt["key"], **result}
+        return await self._ask("POST", f"/doubts/{quote(doubt['id'], safe='')}", body, again=False)
+
     # -- the connection ----------------------------------------------------
 
     def _body(self, given: Any, files: Any) -> dict[str, Any]:
@@ -261,14 +277,13 @@ class Client:
                     elif line.startswith("data: "):
                         data = json.loads(line[6:])
                         if kind == "error":
-                            raise _wrong(
-                                503 if data["type"] in _LATER else 500, json.dumps({"error": data}).encode(), ""
-                            )
+                            raise _wrong(_STATUS.get(data["type"], 500), json.dumps({"error": data}).encode(), "")
                         yield {"type": kind, **data}
         except httpx.TransportError as error:
             raise _Lost(f"{error!r}", begun=not isinstance(error, httpx.ConnectError)) from None
 
 
+_STATUS = {"busy": 503, "restart": 503, "unsure": 409, "limit": 429, "model": 502, "stopped": 503, "file": 400}
 _LATER = ("busy", "restart")  # the server itself says that it can be sent again
 
 
@@ -298,7 +313,7 @@ class _Tries:
         """``seen`` if the server had begun with the answer."""
         if not self.safe and error.begun:
             raise SurefootError(
-                f"The answer got lost ({error}), and nobody knows what was done. With chat=, it is sent again safely."
+                f"The answer got lost ({error}), and nobody knows what was done. Look before you do it again."
             ) from None
         now = time.monotonic()
         if not self.first or (seen and now - self.last > self.patience):  # all was well for a long time

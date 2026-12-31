@@ -100,13 +100,27 @@ class Done:
     result: Any = None
 
 
+_LOOK = " Look whether it was done, with the key "
+
+
+def question_in(error: str) -> tuple[str, str]:
+    """What is in doubt, and the key of that call, from the text of an InDoubt that was written down."""
+    text, _, rest = error.partition(_LOOK)
+    return text.partition("InDoubt: ")[2] or text, rest.partition(",")[0]
+
+
+def only(key: str, answer: Any) -> Any:
+    """An answer for one call. If there is another one in doubt, somebody has to look at that, too."""
+    return (lambda doubt: answer if doubt.key == key else None) if key else answer
+
+
 class InDoubt(SurefootError):
     """A person has to say whether something was done. The run waits for that."""
 
     def __init__(self, doubt: Doubt, why: str = "") -> None:
         because = f" {why.rstrip('.')}." if why else ""
         super().__init__(
-            f"{doubt}.{because} Look whether it was done, and then: "
+            f"{doubt}.{because}{_LOOK}{doubt.key}, and then: "
             f'resume({doubt.run!r}, doubt="done"), or "again" to do it now, or "stop". '
             "A tool that may simply run twice: @tool(repeat=True). One that can look by itself: @tool(was_done=...). "
             "For the step of a flow: step(..., repeat=True)."
@@ -498,6 +512,14 @@ def holds(run: str) -> bool:
         query = """select 1 from kept r join kept k on r.id = k.root
                    where k.id = ? and r.status in ('running', 'paused', 'doubt')"""
         return db.execute(query, (run,)).fetchone() is not None
+
+
+def known(run: str) -> bool:
+    """Whether anything is written down about a run, also if it was cancelled or has failed."""
+    if not exists(_file()):
+        return False
+    with _open() as db:
+        return db.execute("select 1 from kept where id = ?", (run,)).fetchone() is not None
 
 
 _cleaned = 0.0

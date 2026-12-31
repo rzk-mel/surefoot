@@ -405,15 +405,80 @@ def test_a_message_that_is_sent_again():
     for new in ({"input": "b", "key": "1"}, {"input": "b", "key": "2"}, {"input": "b"}, {"input": "b"}):
         post(api, path, {"chat": CHAT, **new})
     assert len(asked) == 5
-    assert error(post(api, path, {"input": "a", "key": "1"})) == (400, "wrong")
+    assert error(post(api, path, {"input": "a", "key": "1"})) == (400, "wrong")  # nobody else may guess it
 
     def broken(request):
         raise RuntimeError
 
-    api = API(helper(broken, "ok"), public=True)  # what has failed is tried again
+    api = API(helper(broken, "ok"), public=True)  # it may have changed something before, so it is not done again
     message = {"input": "a", "chat": "d" * 24, "key": "1"}
-    assert post(api, path, message).status_code == 500
-    assert post(api, path, message).json()["text"] == "ok"
+    assert error(post(api, path, message)) == error(post(api, path, message)) == (500, "failed")
+    assert post(api, path, message | {"key": "2"}).json()["text"] == "ok"
+
+
+def test_a_request_without_a_chat_that_is_sent_again():
+    flow = Flow("double", description="Doubles.")
+    done = []
+    flow.step("two", lambda input: done.append(input) or input * 2)
+    api, ani, budi = API(flow, helper(limits=Limits(runs_per_minute=1))), Keys().add("ani"), Keys().add("budi")
+    path = "/agents/double/runs"
+    first = post(api, path, {"input": 4, "key": "1"}, ani).json()
+    assert first["output"] == 8
+    assert post(api, path, {"input": 4, "key": "1"}, ani).json() == first
+    assert len(done) == 1
+    assert post(api, path, {"input": 4, "key": "1"}, budi).json()["id"] != first["id"]
+    assert post(api, path, {"input": 5, "key": "1"}, ani).json()["output"] == 10
+    kept = export("ani")["chats"]
+    assert [c["messages"] for c in kept] == [[], []]
+    # A limit is another one a moment later, so that answer is not kept.
+    path = "/agents/helper/runs"
+    assert post(api, path, {"input": "a"}, ani).status_code == 200
+    assert error(post(api, path, {"input": "b", "key": "2"}, ani)) == (429, "limit")
+    api.apps["helper"].limits = None
+    assert post(api, path, {"input": "b", "key": "2"}, ani).status_code == 200
+
+
+def test_single_answers_are_kept_for_a_day(monkeypatch):
+    agent = helper()
+    agent.chat(user="ani", id="1").run("a")
+    chats.Kept(agent, "ani", "k", once=True).take()
+    monkeypatch.setattr(chats, "_ONCE", -100)
+    assert chats.clean(86_400) == 1
+    assert len(agent.chat(user="ani", id="1").messages) == 2
+
+
+def test_a_program_that_died_without_durable(monkeypatch):
+    """Nobody knows what was done, so it is not done again by itself, unless it only looks."""
+
+    @tool(ask=False)
+    def pay() -> str:
+        """Pay."""
+        return "x"
+
+    @tool(effect="read")
+    def look() -> str:
+        """Look."""
+        return "x"
+
+    monkeypatch.setattr(chats, "_LEASE", 0)
+    for number, (tools, answer) in enumerate((([pay], 409), ([look], 200), ([], 200))):
+        api, key = API(helper(tools=tools)), "k" * 24
+        api.identity = None
+        body = {"input": "Go", "chat": f"{number}" * 24, "key": key}
+        seen = []
+        monkeypatch.setattr(chats.Kept, "take", lambda *a, real=chats.Kept.take: seen.append(a) or real(*a))
+        assert post(api, "/agents/helper/runs", body).status_code == 200
+        kept, hashed = seen[0]
+        monkeypatch.undo()
+        monkeypatch.setattr(chats, "_LEASE", 0)
+        with chats.guarded(chats._file(), chats.TABLES, write=True) as db:  # as if it had died in the middle of it
+            db.execute("update chats set run = 'dead', owner = 'x' where id = ?", (kept.id,))
+        again = post(api, "/agents/helper/runs", body)
+        assert again.status_code == answer, again.text
+        if answer == 409:
+            assert again.json()["error"]["type"] == "unsure"
+            assert post(api, "/agents/helper/runs", body | {"key": "n" * 24}).status_code == 200
+        assert hashed
 
 
 def test_the_answer_is_in_the_chat_before_the_run_is_done(monkeypatch):
@@ -600,6 +665,75 @@ def test_many_requests_with_one_key():
     assert set(asyncio.run(go())) == {200}
 
 
+# -- doubts ----------------------------------------------------------------
+
+
+def test_doubts_are_decided_over_http(monkeypatch):
+    """Two payments were at work when the server died. Each one needs an answer of its own."""
+    from test_journal import die
+
+    monkeypatch.setattr(api_module, "_AGAIN", 0.05)
+    monkeypatch.setattr(api_module, "_LEASE", 0)
+    monkeypatch.setattr(journal, "_QUIET", 0.1)
+    done, told, ends = [], [], []
+
+    def make():
+        async def y(input):
+            await asyncio.sleep(0.5)  # still at work when x has ended, and the server dies
+            done.append("y")
+            return "paid y"
+
+        flow = Flow("helper", durable=True, on_doubt=told.append)
+        flow.step("x", lambda input: done.append("x") or "paid x")
+        flow.step("y", y)
+        return flow.step("end", lambda x, y: ends.append((x, y)), after=["x", "y"])
+
+    die(make(), moment=1, user="ani")
+    done.clear()
+    api, budi, ani = API(make(), deciders=["budi"]), Keys().add("budi"), Keys().add("ani")
+
+    async def go():
+        async with client(api, budi) as http:
+            await api.start()
+
+            async def doubt(but=""):
+                end = time.monotonic() + 60
+                while not (found := [d for d in (await http.get("/doubts")).json()["doubts"] if d["key"] != but]):
+                    assert time.monotonic() < end
+                    await asyncio.sleep(0.02)
+                return found[0]
+
+            first = await doubt()
+            assert (first["kind"], first["agent"], first["for"]) == ("run", "helper", "ani")
+            assert first["question"][1:].startswith("(input='Go') was started at")
+            path = f"/doubts/{first['id']}"
+            for wrong in ({"answer": "yes"}, {"answer": "again", "result": 1}, {}):
+                assert error(await http.post(path, json=wrong)) == (400, "wrong")
+            assert error(await http.post(path, json={"answer": "done", "key": "old"})) == (409, "wrong")
+            assert error(await http.post("/doubts/x", json={"answer": "done"})) == (404, "unknown")
+            other = {"Authorization": f"Bearer {ani}"}
+            assert error(await http.get("/doubts", headers=other)) == (403, "not_allowed")
+            assert error(await http.post(path, json={"answer": "done"}, headers=other)) == (403, "not_allowed")
+            assert (await http.post(path, json={"answer": "done", "result": "was paid"})).status_code == 202
+            second = await doubt(first["key"])
+            assert (await http.post(path, json={"answer": "again", "key": second["key"]})).status_code == 202
+            end = time.monotonic() + 60
+            while journal.unfinished():
+                assert time.monotonic() < end
+                await asyncio.sleep(0.02)
+            await api.stop()
+            return second
+
+    second = asyncio.run(go())
+    again = second["question"][0]
+    assert done == [again]  # only the one that was to be done again
+    assert ends == [("paid x", "was paid") if again == "x" else ("was paid", "paid y")]
+    assert {d.tool for d in told} == {"x", "y"}
+    said = [e.data["said"] for e in audit.entries(20) if e.what == "run decided"]
+    assert sorted(said) == ["again", "done"]
+    assert ask(api, "GET", "/doubts", ani).status_code == 403
+
+
 # -- the description -------------------------------------------------------
 
 
@@ -609,7 +743,7 @@ def test_the_description_can_be_used():
     api = API(helper(description="Helps."), public=True)
     spec = ask(api, "GET", "/openapi.json").json()
     assert set(spec["paths"]) == {"/agents/helper/runs", "/agents/helper/jobs", "/agents/helper/chats/{id}",
-                                  "/jobs/{id}", "/approvals", "/approvals/{id}"}  # fmt: skip
+                                  "/jobs/{id}", "/approvals", "/approvals/{id}", "/doubts", "/doubts/{id}"}  # fmt: skip
     Path("spec.json").write_text(json.dumps(spec), "utf-8")
     tools = from_openapi("spec.json", base_url="http://localhost:1")
     user = Agent(tools=[tools], model=Scripted())

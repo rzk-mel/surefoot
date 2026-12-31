@@ -16,13 +16,13 @@ from .database import exists
 from .errors import SurefootError
 from .files import pack
 from .guard import drop_part, guarded
-from .journal import holds
+from .journal import holds, known
 from .record import new_id
 from .schema import plain
 from .settings import settings
 
 if TYPE_CHECKING:
-    from .agent import Agent
+    from .agent import Runnable
     from .engine import Result, Run
 
 TABLES = """
@@ -34,14 +34,23 @@ create index if not exists chats_person on chats (person);
 """
 _LEASE = 45.0  # seconds after which a message counts as lost if its program gives no sign of life
 _BEAT = 10.0
+_ONCE = 86_400.0  # seconds for which the answer to a request without a chat is kept
 _SOON = "?"  # in the place of the run that is about to begin
 
 
+_UNSURE = (
+    "The server died in the middle of this, and nobody knows what was done. Look, and send it with a new key if it is "
+    "still to be done."
+)
 _BUSY = "The message before this one has no answer yet. Wait for it, or begin another chat."
 
 
 class ChatBusy(SurefootError):
     """The message before this one has no answer yet."""
+
+
+class Unsure(SurefootError):
+    """The program died in the middle of this message, and nobody knows what was done."""
 
 
 def _file() -> Path:
@@ -54,9 +63,9 @@ def key_of(name: str, person: str, called: str) -> str:
 
 
 class Kept:
-    """One conversation of one user with one agent."""
+    """One conversation of one user with one agent. With ``once``, only the answer to one request without a chat."""
 
-    def __init__(self, agent: Agent, user: Any, called: str) -> None:
+    def __init__(self, agent: Runnable, user: Any, called: str, once: bool = False) -> None:
         from .wallet import name_of
 
         if not agent.name:
@@ -65,6 +74,8 @@ class Kept:
             raise SurefootError("The id of a chat must be a text of up to 200 letters.")
         self.agent, self.person, self.called = agent, "" if user is None else name_of(user), called
         self.id, self.owner = key_of(agent.name, self.person, called), ""
+        if once:
+            self.id, self.called = key_of(f"{agent._what} {agent.name}", self.person, f"once {called}"), ""
         self.answer: dict[str, Any] | None = None  # if the message had an answer already
 
     def read(self) -> list[dict[str, Any]]:
@@ -90,9 +101,12 @@ class Kept:
                 raise ChatBusy(_BUSY)
             if row and row[4] and holds(row[4]):  # its program has died, and another one goes on with it
                 raise ChatBusy(_BUSY)
-            if row and key and row[5] == key and not row[4]:
-                self.answer = json.loads(opened(row[1], row[6]))
-                return _messages(row[1], row[0])
+            if row and key and row[5] == key:
+                if not row[4]:
+                    self.answer = json.loads(opened(row[1], row[6]))
+                    return _messages(row[1], row[0])
+                if row[4] != _SOON and _changes(self.agent, row[4]):
+                    raise Unsure(_UNSURE)
             if row:
                 query = "update chats set owner = ?, seen = ?, run = ?, key = ? where id = ?"
                 db.execute(query, (owner, now, _SOON, key, self.id))
@@ -127,6 +141,22 @@ class Kept:
         _pulse.remove(self.id)
         finish(run, result)
 
+    def fail(self, answer: dict[str, Any] | None) -> None:
+        """It has failed. Whoever sends the same again gets the same error, or a new try if there is no ``answer``."""
+        from .waiting import _closed
+
+        if not self.owner:
+            return
+        owner, self.owner = self.owner, ""
+        _pulse.remove(self.id)
+        with guarded(_file(), TABLES, ("chats", self.id), write=True) as db:
+            row = db.execute("select lock from chats where id = ? and owner = ?", (self.id, owner)).fetchone()
+            if row and answer:
+                query = "update chats set answer = ?, owner = '', run = '' where id = ?"
+                db.execute(query, (_closed(row[0], json.dumps(answer, ensure_ascii=False)), self.id))
+            elif row:
+                db.execute("update chats set key = '', owner = '', run = '' where id = ?", (self.id,))
+
     def let(self) -> None:
         """There was no answer, so nothing is added."""
         if self.owner:
@@ -151,10 +181,25 @@ def finish(run: str, result: Result) -> None:
     if not found:  # it was in no chat, or the chat was deleted meanwhile, for example with its user
         return
     with guarded(_file(), TABLES, ("chats", found[0]), write=True) as db:
-        if row := db.execute("select lock from chats where id = ? and run = ?", (found[0], run)).fetchone():
-            texts = (json.dumps(v, ensure_ascii=False, default=plain) for v in (result.messages, shown(result)))
+        if row := db.execute("select lock, called from chats where id = ? and run = ?", (found[0], run)).fetchone():
+            texts = (
+                json.dumps(v, ensure_ascii=False, default=plain)
+                for v in (result.messages if row[1] else [], shown(result))
+            )
             query = "update chats set messages = ?, answer = ?, changed = ?, owner = '', run = '' where id = ?"
             db.execute(query, (*(_closed(row[0], t) for t in texts), time.time(), found[0]))
+
+
+def _changes(app: Runnable, run: str) -> bool:
+    """Whether something may have been changed by a run that has ended without a word."""
+    from .waiting import inside
+
+    if app.durable:
+        return known(run)  # or it has never begun
+    steps = getattr(app, "steps", {}).values()
+    if any(not s.repeat for s in steps if callable(s.work)):
+        return True
+    return any(a.sources or any(t.after_crash != "again" for t in a.tools.values()) for a in inside(app))
 
 
 def shown(result: Result) -> dict[str, Any]:
@@ -252,10 +297,12 @@ def rewrite(id: str, change: Callable[[str], str]) -> None:
 
 
 def clean(keep: float) -> int:
-    """Delete chats in which nobody has said anything for so many seconds."""
+    """Delete chats in which nobody has said anything for so many seconds, and single answers after a day."""
     if not exists(_file()):
         return 0
     limit = time.time() - keep
     with guarded(_file(), TABLES) as db:
-        ids = [r[0] for r in db.execute("select id from chats where changed < ? and seen < ?", (limit, limit))]
+        query = "select id from chats where (changed < ? and seen < ?) or (called = '' and changed < ? and seen < ?)"
+        day = time.time() - min(keep, _ONCE)
+        ids = [r[0] for r in db.execute(query, (limit, limit, day, day))]
     return sum(map(_delete, ids))
