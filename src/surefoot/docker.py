@@ -111,6 +111,7 @@ _SANDBOX = """\
     security_opt: ["no-new-privileges:true"]
     logging: { driver: none }
     # runtime: runsc         # gVisor, a stronger wall, if it is installed. For code of strangers
+    memswap_limit: 512m      # the same as memory below, or the code could use the swap, too
     deploy:
       replicas: 4            # so many at the same moment, the others wait
       resources: { limits: { memory: 512m, cpus: "1", pids: 128 } }

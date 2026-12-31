@@ -68,6 +68,8 @@ def test_https_and_the_sandbox(capsys):
     assert services["sandbox"]["network_mode"] == "none"
     assert services["sandbox"]["volumes"] == ["boxes:/boxes"]
     assert "env_file" not in services["sandbox"]
+    limits = services["sandbox"]["deploy"]["resources"]["limits"]
+    assert services["sandbox"]["memswap_limit"] == limits["memory"]
     assert services["server"]["environment"]["SUREFOOT_SANDBOX"] == "/boxes"
     used = {v.split(":")[0] for s in services.values() for v in s.get("volumes", [])}
     assert used == set(compose["volumes"])
