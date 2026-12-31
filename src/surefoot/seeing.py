@@ -9,6 +9,7 @@ from dataclasses import replace
 from typing import Any
 from weakref import WeakSet
 
+from .batches import ask
 from .errors import ModelError
 from .files import PDF
 from .models import Model
@@ -24,7 +25,7 @@ async def stream(model: Model, request: Request) -> AsyncIterator[str | Reply]:
     Pictures that the user has given are never left out without an error.
     """
     if not any(m.get("files") for m in request.messages):
-        async for item in model.stream(request):
+        async for item in ask(model, request):
             yield item
         return
     if model in _blind or await model.sees() is False:
@@ -34,7 +35,7 @@ async def stream(model: Model, request: Request) -> AsyncIterator[str | Reply]:
     elif any(_can_go(model, f) for f in _files(request)):
         begun = False
         try:
-            async for item in model.stream(request):
+            async for item in ask(model, request):
                 begun = True
                 yield item
             return
@@ -45,12 +46,12 @@ async def stream(model: Model, request: Request) -> AsyncIterator[str | Reply]:
             if not about and error.status in (404, 500, 501):
                 raise
             request = _without(model, request)
-            async for item in model.stream(request):
+            async for item in ask(model, request):
                 if about:
                     _blind.add(model)
                 yield item
             return
-    async for item in model.stream(request):
+    async for item in ask(model, request):
         yield item
 
 

@@ -4,10 +4,13 @@ from __future__ import annotations
 
 import json
 from collections.abc import AsyncIterator
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from ..errors import ModelError
 from .base import DONE, HttpModel, Message, Reply, Request, Usage, answer_schema, arguments, within
+
+if TYPE_CHECKING:
+    from .places import Place
 
 
 class OpenAI(HttpModel):
@@ -17,6 +20,11 @@ class OpenAI(HttpModel):
     def __init__(self, name: str, base_url: str = "https://api.openai.com/v1") -> None:
         super().__init__(name, base_url)
         self.name = name
+
+    def batches(self) -> Place:
+        from .places import OpenAIPlace
+
+        return OpenAIPlace(self, "/v1/responses")
 
     def body(self, request: Request) -> dict[str, Any]:
         body: dict[str, Any] = {
@@ -78,23 +86,35 @@ class OpenAI(HttpModel):
             elif kind == "response.output_item.done":
                 items[event["output_index"]] = event["item"]
             elif kind in ("response.completed", "response.incomplete"):
-                response = event["response"]
-                used = response.get("usage") or {}
                 raw = [items[i] for i in sorted(items)]
-                calls = [
-                    {"id": i["call_id"], "name": i["name"], "args": arguments(i["arguments"])}
-                    for i in raw
-                    if i["type"] == "function_call"
-                ]
-                counts = used.get("input_tokens", 0), used.get("output_tokens", 0)
-                usage = Usage(*counts, *_cache(used.get("input_tokens_details"), request))
-                yield Reply("".join(text), calls, usage, raw, kind == "response.incomplete")
+                yield self._reply(event["response"], "".join(text), raw, request, kind == "response.incomplete")
                 return
             elif kind in ("response.failed", "error"):
                 problem = (event.get("response") or {}).get("error") or event.get("error") or event
                 retry = problem.get("code") in ("server_error", "rate_limit_exceeded")
                 raise ModelError(f"OpenAI: {problem.get('message', 'unknown error')}", retry=retry)
         raise ModelError("OpenAI ended the answer early.", retry=True)
+
+    def read(self, response: dict[str, Any], request: Request) -> Reply:
+        """An answer that came in one piece."""
+        if response.get("status") == "failed":
+            raise ModelError(f"OpenAI: {(response.get('error') or {}).get('message', 'unknown error')}", retry=True)
+        raw = response.get("output") or []
+        parts = [c for i in raw if i["type"] == "message" for c in i.get("content") or ()]
+        text = "".join(c.get("text") or c.get("refusal") or "" for c in parts)
+        return self._reply(response, text, raw, request, response.get("status") == "incomplete")
+
+    @staticmethod
+    def _reply(response: dict[str, Any], text: str, raw: list[Any], request: Request, cut: bool) -> Reply:
+        used = response.get("usage") or {}
+        calls = [
+            {"id": i["call_id"], "name": i["name"], "args": arguments(i["arguments"])}
+            for i in raw
+            if i["type"] == "function_call"
+        ]
+        counts = used.get("input_tokens", 0), used.get("output_tokens", 0)
+        usage = Usage(*counts, *_cache(used.get("input_tokens_details"), request))
+        return Reply(text, calls, usage, raw, cut)
 
 
 def _address(f: dict[str, str]) -> str:
@@ -156,8 +176,12 @@ _NOT_SIGNED = "skip_thought_signature_validator"
 class OpenAICompatible(HttpModel):
     """Any server with an OpenAI-style /chat/completions endpoint, such as Ollama, vLLM or a gateway."""
 
-    def __init__(self, name: str, base_url: str, *, key: str = "", provider: str = "") -> None:
-        """``key`` is the name of the environment variable that holds the key, not the key itself."""
+    def __init__(self, name: str, base_url: str, *, key: str = "", provider: str = "",
+                 batches: bool = False) -> None:  # fmt: skip
+        """``key`` is the name of the environment variable that holds the key, not the key itself.
+
+        ``batches`` says that the server also has ``/files`` and ``/batches`` like OpenAI, for ``bulk(batch=True)``.
+        """
         super().__init__(name, base_url, key)
         self.provider = provider or self.base_url.split("//")[-1].split("/")[0]
         self.name = f"{provider.lower()}/{name}" if provider else name
@@ -170,6 +194,16 @@ class OpenAICompatible(HttpModel):
         # How to ask for JSON: these servers know no schemas. Others are found out with the first request.
         self._gemini = host == "generativelanguage.googleapis.com"
         self._form = "object" if self._wants_thoughts or host.endswith("z.ai") else "schema"
+        self._batches = batches or host == "api.groq.com"
+
+    def batches(self) -> Place | None:
+        from .places import GeminiPlace, MistralPlace, OpenAIPlace
+
+        if self._gemini:
+            return GeminiPlace(self, "/v1/chat/completions")
+        if "api.mistral.ai" in self.base_url:
+            return MistralPlace(self, "/v1/chat/completions")
+        return OpenAIPlace(self, "/v1/chat/completions") if self._batches else None
 
     async def sees(self) -> bool | None:
         """Ollama says it. With a model that sees nothing, it leaves pictures out without a word."""
@@ -271,12 +305,26 @@ class OpenAICompatible(HttpModel):
                 out["reasoning_content"] = ""  # the field must be there, but another model made the call
         return out
 
-    async def stream(self, request: Request) -> AsyncIterator[str | Reply]:
+    def stream(self, request: Request) -> AsyncIterator[str | Reply]:
+        return self._read(self._ask(request), request)
+
+    async def read(self, answer: dict[str, Any], request: Request) -> Reply:
+        """An answer that came in one piece."""
+
+        async def once() -> AsyncIterator[dict[str, Any]]:
+            yield answer | {"choices": [c | {"delta": c.get("message")} for c in answer.get("choices") or ()][:1]}
+
+        async for item in self._read(once(), request):
+            if isinstance(item, Reply):
+                return item
+        raise AssertionError("unreachable")
+
+    async def _read(self, events: AsyncIterator[dict[str, Any]], request: Request) -> AsyncIterator[str | Reply]:
         text: list[str] = []
         calls: dict[int, dict[str, Any]] = {}
         thoughts: dict[str, Any] = {}
         usage, reason, done = Usage(), "", False
-        async for event in self._ask(request):
+        async for event in events:
             if problem := event.get("error"):
                 problem = problem if isinstance(problem, dict) else {"message": problem}
                 raise ModelError(f"{self.provider}: {problem.get('message', problem)}", retry=True)
@@ -310,10 +358,17 @@ class OpenAICompatible(HttpModel):
                     yield event
                 return
             except ModelError as error:
-                about_json = any(w in str(error).lower() for w in ("response_format", "json_schema", "json_object"))
-                if not (request.schema and error.status in (400, 422) and about_json and self._form != "words"):
+                if not self.simpler(request, error, self._form):
                     raise
-                self._form = "object" if self._form == "schema" else "words"
+
+    def simpler(self, request: Request, error: ModelError, form: str) -> bool:
+        """Ask for JSON in another way if ``form`` was refused. False if that is not the reason."""
+        about_json = any(w in str(error).lower() for w in ("response_format", "json_schema", "json_object"))
+        if not (request.schema and error.status in (400, 422) and about_json and form != "words"):
+            return False
+        if self._form == form:  # and not changed already, because of another question
+            self._form = "object" if form == "schema" else "words"
+        return True
 
     @staticmethod
     def _merge(calls: dict[int, dict[str, Any]], part: dict[str, Any]) -> None:

@@ -61,11 +61,11 @@ def test_files_prompts_and_continuing(project):
 
 
 def test_a_budget_for_everything(monkeypatch):
-    monkeypatch.setattr(engine, "bill", lambda *_: (0.5, 0))
+    monkeypatch.setattr(engine, "bill", lambda *_, **__: (0.5, 0))
     result = many().bulk(["a", "b", "c", "d"], parallel=1, max_cost=1)
     assert [i.ok for i in result] == [True, True, False, False]
     assert "max_cost" in result.failed[0].error
-    monkeypatch.setattr(engine, "bill", lambda *_: (None, None))
+    monkeypatch.setattr(engine, "bill", lambda *_, **__: (None, None))
     with pytest.raises(SurefootError, match="known price"):
         many().bulk(["a"], max_cost=1)
     assert many().bulk(["a"]).cost is None

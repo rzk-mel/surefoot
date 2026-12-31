@@ -399,7 +399,7 @@ class Run:
 
     def account(self, kind: str, model: Model, reply: Reply, seconds: float) -> None:
         """Count an answer that is not part of the conversation, such as a summary."""
-        price, saved = bill(model.name, reply.usage)
+        price, saved = bill(model.name, reply.usage, batch=reply.batch)
         with self.lock:
             self.usage.add(reply.usage)
         self.charge(price, saved)
@@ -942,7 +942,7 @@ class _Loop:
         raise ModelError(f"{model.name} gave no complete answer.", retry=True)
 
     def _account(self, model: Model, messages: list[Message], reply: Reply, seconds: float, first: list[float]) -> None:
-        price, saved = bill(model.name, reply.usage)
+        price, saved = bill(model.name, reply.usage, batch=reply.batch)
         self.run.usage.add(reply.usage)
         self.run.charge(price, saved)
         self.gauge.learn(size(messages) + self.fixed, reply.usage.input)

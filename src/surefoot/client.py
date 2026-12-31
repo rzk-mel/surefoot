@@ -14,6 +14,7 @@ from urllib.parse import quote
 
 from .errors import SurefootError
 from .files import open_file
+from .lines import lines_of
 from .loop import check_outside, submit, wait_for
 
 _SILENT = 45.0  # seconds; the server says something every 15
@@ -271,7 +272,7 @@ class Client:
                 if answer.status_code >= 300:
                     raise _wrong(answer.status_code, await answer.aread(), answer.headers.get("retry-after", ""))
                 kind = ""
-                async for line in answer.aiter_lines():
+                async for line in lines_of(answer):
                     if line.startswith("event: "):
                         kind = line[7:]
                     elif line.startswith("data: "):
