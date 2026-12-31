@@ -247,7 +247,12 @@
     const { to, ...body } = sending;
     if (await act({ do: "say", ...body })) {
       sending = null;
-      if (to === chosen) { $("text").value = ""; files = []; listFiles(); $("said").scrollTop = $("said").scrollHeight; }
+      if (to === chosen) { // what was written or added meanwhile stays
+        if ($("text").value.trim() === body.text) $("text").value = "";
+        files = files.filter((f) => !body.files.includes(f));
+        listFiles();
+        $("said").scrollTop = $("said").scrollHeight;
+      }
     }
     button.disabled = false;
   };

@@ -418,11 +418,14 @@ def test_a_person_takes_over_in_a_browser(project):
             await desk.until("!document.querySelector('#say').hidden");
             await desk.run("document.querySelector('#text').focus()");
             await desk.type("Hello from <b>Budi</b>");
-            await desk.key("Enter");
-            await page.front();
-            await page.until(`${said}.some((s) => s.includes("Hello from <b>Budi</b>"))`);
-            await desk.front();
-            await desk.run(`(() => {
+            await desk.run(`(() => {  // files that are added while an answer is on its way stay
+              const real = window.fetch;
+              window.fetch = async (...given) => {
+                const answer = await real(...given);
+                if (given[1].method === "POST") await new Promise((done) => setTimeout(done, 1000));
+                return answer;
+              };
+              say.requestSubmit();
               const given = new DataTransfer();
               const raw = Uint8Array.from(atob(${JSON.stringify(PNG)}), (c) => c.charCodeAt(0));
               given.items.add(new File([raw], "map.png", { type: "image/png" }));
@@ -430,6 +433,10 @@ def test_a_person_takes_over_in_a_browser(project):
               picker.files = given.files;
               picker.onchange();
             })()`);
+            await page.front();
+            await page.until(`${said}.some((s) => s.includes("Hello from <b>Budi</b>"))`);
+            await desk.front();
+            await desk.until("!text.value && !document.querySelector('#say button.main').disabled");
             await desk.until("document.querySelectorAll('#files button').length === 2");
             await desk.run("document.querySelector('#say button.main').click()");
             await desk.until("document.querySelector('#said img[src]') && !document.querySelector('#files button')");
