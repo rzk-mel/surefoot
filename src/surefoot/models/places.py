@@ -228,6 +228,15 @@ class OpenAIPlace(Place):
 class GeminiPlace(OpenAIPlace):
     """The batches are those of OpenAI, but files have to go another way."""
 
+    async def begin(self, label: str, handle: str, lines: list[str]) -> str:
+        try:
+            return await super().begin(label, handle, lines)
+        except ModelError as error:
+            if error.status == 400 and "recondition" in str(error):  # all that Google says about it
+                error.args = (f"{error} Google does not allow batches for this key. That is so for keys without billing, "
+                              "also if the price list says otherwise. Without batch=True, it works.",)  # fmt: skip
+            raise
+
     def _google(self, rest: str) -> str:
         return self.model.base_url.replace("/v1beta/openai", rest)
 

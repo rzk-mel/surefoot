@@ -590,6 +590,7 @@ in less than an hour.
   program died at the very moment of sending. If a tool must not run again, the agent needs `durable=True`, as always.
 - Claude, GPT, Gemini, `groq/...` and `mistral/...` have batches, and `OpenAICompatible(..., batches=True)` is for servers that work like
   OpenAI. Other models are refused at once. A second model or a helper without batches is asked directly.
+- Google refuses batches for keys without billing (`Precondition check failed`). `bulk` without `batch=True` works with them.
 - `save=` is needed. All inputs run at the same time, so `parallel` has no meaning. With `max_cost`, it begins with 50 inputs to see
   what one costs, and then sends as many as the money is enough for.
 - What the provider could not do in time is sent again. What it refuses is in `.failed`, as always.

@@ -8,15 +8,18 @@ from __future__ import annotations
 import asyncio
 import base64
 import hashlib
+import html
 import json
 import logging
 import re
+import secrets
 import time
 from collections.abc import Awaitable, Callable, Iterable
-from typing import Any
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
 from urllib.parse import parse_qs, unquote
 
-from . import audit, engine
+from . import audit, desk, engine
 from .agent import Agent, AsyncStream, Runnable
 from .approvals import Approval, Case
 from .chats import ChatBusy, Kept, Unsure, changes, shown
@@ -32,6 +35,9 @@ from .schema import plain
 from .switch import Stopped
 from .tools import seconds_of
 from .waiting import Job, inside
+
+if TYPE_CHECKING:
+    from .widget import Widget
 
 log = logging.getLogger("surefoot.api")
 Receive = Callable[[], Awaitable[dict[str, Any]]]
@@ -70,13 +76,16 @@ class API:
             that another server goes on with them after a crash. ``False`` leaves that to each of them.
         deciders: Names of people who may say over HTTP what to do if a server has died in the middle of a tool.
         doubt: As for ``resume()``: what to do if a server has died in the middle of a tool of a durable agent.
+        proxies: How many proxies of yours are in front of it, so that ``widget()`` counts the messages of each address.
+            It finds out itself if there is one or none.
     """
 
     def __init__(self, *apps: Runnable, identity: Identity | None = None, public: bool = False,
                  services: Iterable[str] = (), origins: Iterable[str] = (), hosts: Iterable[str] = (),
                  parallel: int = 100, max_body: int = 25_000_000, details: bool = False, work: bool = False,
                  keep_chats: float | str = "90d", doubt: Any = None,
-                 deciders: Iterable[str] = (), durable: bool = True) -> None:  # fmt: skip
+                 deciders: Iterable[str] = (), durable: bool = True,
+                 proxies: int | None = None) -> None:  # fmt: skip
         if public and identity:
             raise SurefootError("public=True lets everybody in, so identity= would do nothing.")
         for name, given in (("services", services), ("origins", origins), ("hosts", hosts), ("deciders", deciders)):
@@ -91,7 +100,7 @@ class API:
             )
         self.parallel, self.max_body, self.details, self.work = parallel, max_body, details, work
         self.keep_chats = seconds_of(keep_chats, "keep_chats")
-        self.durable = durable
+        self.durable, self.proxies = durable, proxies
         self.doubt, self.deciders = doubt, {d.casefold() for d in deciders}
         self.apps: dict[str, Runnable] = {}
         self.running, self.stopping, self.problem = 0, False, ""
@@ -387,6 +396,12 @@ class _Request:
         if self.method == "POST" and len(parts) == 2 and parts[0] == "webhooks":  # they prove themselves in another way
             await self._webhook(parts[1])
             return
+        if parts[0] in ("widget", "widget.js"):  # for everybody, also without a key
+            await self._widget(parts)
+            return
+        if parts == ["desk"] and self.method == "GET":
+            await self._page("desk.html")
+            return
         if not self._right_host():
             raise Wrong(421, "wrong", "This server does not have that name.")
         if self.method == "OPTIONS" and self.origin and "access-control-request-method" in self.headers:
@@ -420,6 +435,14 @@ class _Request:
                 await self._approvals()
             case ("POST", "approvals", id):
                 await self._decide(id)
+            case ("GET", "desk", "chats"):
+                await self._json(
+                    200, {"chats": await asyncio.to_thread(desk.listed, self._staffed()), "you": self.person}
+                )
+            case ("GET", "desk", "chats", id):
+                await self._json(200, await self._at_desk(id))
+            case ("POST", "desk", "chats", id):
+                await self._from_desk(id)
             case ("GET", "doubts"):
                 await self._json(200, {"doubts": await self._doubts()})
             case ("POST", "doubts", id):
@@ -512,22 +535,30 @@ class _Request:
         if key:  # the same key with something else is a new message
             key = hashlib.sha256(json.dumps([key, given, [f.key for f in files]], default=str).encode()).hexdigest()
             kept = kept or Kept(app, user, key, once=True, durable=self.api.keeps(app))
+        await self._talk(app, given, files, user, kept, key, bool(body.get("stream")))
+
+    async def _talk(self, app: Runnable, given: Any, files: list[File], user: Any, kept: Kept | None, key: str,
+                    told: bool) -> None:  # fmt: skip
+        """Let the agent answer, and tell it as it comes if it is ``told``."""
         if self.api.stopping or self.api.running >= self.api.parallel:
             raise Wrong(503, "busy", "Too much is going on. Try again in a moment.", 2)
         self.api.running += 1
         try:
             extra: dict[str, Any] = {"files": files} if files else {}
             extra |= {"_durable": True} if self.api.keeps(app) else {}
+            if kept and isinstance(app, Agent) and await asyncio.to_thread(desk.hold, app, kept, given, files, key):
+                await self._again(desk.HELD, told)  # a person has the conversation, and answers later
+                return
             if kept:
                 history = await asyncio.to_thread(kept.take, key)
                 extra |= {"_chat": kept} | ({"history": history} if history else {})
                 if kept.answer:  # to a message that was sent again, because its answer got lost on the way
-                    await self._again(kept.answer, bool(body.get("stream")))
+                    await self._again(kept.answer, told)
                     return
             try:
                 engine.alone.set(True)  # for this request and what it starts
                 stream = app.astream(given, user=user, **extra)
-                result = await self._follow(app, stream, bool(body.get("stream")), bool(key))
+                result = await self._follow(app, stream, told, bool(key))
             except (Paused, InDoubt, NotKept, ChatBusy):  # somebody goes on with it
                 raise
             except Exception as error:
@@ -556,7 +587,8 @@ class _Request:
             await self._json(200, answer)
             return
         await self._stream(answer["id"])
-        await self._part("text", {"text": answer["text"]})
+        if answer["text"]:
+            await self._part("text", {"text": answer["text"]})
         await self._part("done", answer)
         await self.send({"type": "http.response.body", "body": b""})
 
@@ -678,12 +710,153 @@ class _Request:
     async def _chat(self, name: str, id: str) -> None:
         """What was said, without what happened in between."""
         messages = await asyncio.to_thread(self._kept(name, id, self._user(self.query.get("user"))).read)
-        said = [
-            {"role": m["role"], "text": m["text"]}
-            for m in messages
-            if m["role"] in ("user", "assistant") and m.get("text")
-        ]
-        await self._json(200, {"messages": said})
+        await self._json(200, {"messages": desk.said_in(messages)})
+
+    # -- the chat of a website ---------------------------------------------
+
+    async def _page(self, name: str) -> None:
+        """A page of surefoot itself. Nothing else may run in it, and nobody may put it into a frame."""
+        text = await asyncio.to_thread(_static, name)
+        nonce = secrets.token_urlsafe(16)
+        rules = (f"default-src 'none'; script-src 'nonce-{nonce}'; style-src 'nonce-{nonce}'; connect-src 'self'; "
+                 "img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")  # fmt: skip
+        raw = text.replace("NONCE", nonce).encode()
+        more = {"Referrer-Policy": "no-referrer", "Content-Security-Policy": rules}
+        await self._head(200, "text/html; charset=utf-8", {"Content-Length": str(len(raw)), **more})
+        await self.send({"type": "http.response.body", "body": raw})
+
+    async def _widget(self, parts: list[str]) -> None:
+        from .widget import TRY
+
+        if parts == ["widget.js"] and self.method == "GET":
+            raw = (await asyncio.to_thread(_static, "widget.js")).encode()
+            await self._head(200, "text/javascript; charset=utf-8", {
+                "Content-Length": str(len(raw)), "Cache-Control": "public, max-age=300",
+                "Cross-Origin-Resource-Policy": "cross-origin"})  # fmt: skip
+            await self.send({"type": "http.response.body", "body": raw})
+            return
+        app = self.api.apps.get(parts[1]) if len(parts) > 1 else None
+        if not isinstance(app, Agent) or not app.site:
+            raise Wrong(404, "unknown", "There is no chat at this address.")
+        site, origin = app.site, self.headers.get("origin", "").rstrip("/").lower()
+        own = re.sub("^https?://", "", origin) == self.headers.get("host", "").lower()
+        self.origin = origin if origin in site.origins else ""
+        if self.method == "OPTIONS" and self.origin:
+            await self._json(204, None, {"Access-Control-Allow-Methods": "GET, POST, DELETE",
+                                         "Access-Control-Max-Age": "600", "Access-Control-Allow-Headers":
+                                         "Authorization, Content-Type, X-Visitor"})  # fmt: skip
+            return
+        match (self.method, *parts[2:]):
+            case ("GET", "try"):
+                raw = TRY.replace("NAME", html.escape(parts[1], quote=True)).encode()
+                scheme = self.headers.get("x-forwarded-proto") or self.scope.get("scheme", "http")
+                raw = raw.replace(b"ADDRESS", html.escape(f"{scheme}://{self.headers.get('host', '')}").encode())
+                await self._head(200, "text/html; charset=utf-8", {"Content-Length": str(len(raw))})
+                await self.send({"type": "http.response.body", "body": raw})
+                return
+            case ("GET",):
+                await self._json(200, site.shown(), {"Vary": "Origin"})
+                return
+        if origin and not (self.origin or own):
+            raise Wrong(403, "not_allowed", "This website may not show the chat: widget(origins=[...]).")
+        kept, user = await self._visitor(app)
+        match (self.method, *parts[2:]):
+            case ("GET", "messages"):
+                await self._visited(app, kept)
+            case ("DELETE", "messages"):
+                now = await asyncio.to_thread(desk.state, app, kept.id)
+                if not now or now.status == "agent":  # otherwise a colleague is still busy with it
+                    await asyncio.to_thread(kept.delete)
+                await self._json(200, {"ok": True})
+            case ("POST", "messages"):
+                self._not_too_many(site)
+                body = await self._body()
+                text, key = body.get("text"), self._key(body)
+                if not isinstance(text, str) or not text.strip() or len(text) > site.longest or len(key) < 16:
+                    raise Wrong(400, "wrong", f'Send "text" with up to {site.longest} letters, and a "key".')
+                key = hashlib.sha256(json.dumps([key, text]).encode()).hexdigest()
+                await self._talk(app, text.strip(), [], user, kept, key, True)
+            case ("POST", "person"):
+                self._not_too_many(site)
+                await self._body()
+                if not app.people or not await asyncio.to_thread(kept.read):
+                    raise Wrong(409, "wrong", "There is no conversation yet.")
+                now = await desk.awaits(app, kept.id, "The visitor has asked for a person.")
+                await self._json(200, {"status": now.status})
+            case _:
+                raise Wrong(404, "unknown", "There is nothing at this address.")
+
+    def _not_too_many(self, site: Widget) -> None:
+        from .widget import address_of
+
+        peer = (self.scope.get("client") or ("",))[0]
+        if site.too_many(address_of(peer, self.headers.get("x-forwarded-for", ""), self.api.proxies)):
+            raise Wrong(429, "limit", "Too many messages. Try again in a minute.", 60)
+
+    async def _visitor(self, app: Agent) -> tuple[Kept, Any]:
+        """Whose conversation it is: of a person who is logged in, or of whoever has the token."""
+        from .widget import TOKEN, visitor
+
+        kind, _, token = self.headers.get("authorization", "").partition(" ")
+        if token and self.api.identity:
+            if kind.lower() != "bearer":
+                raise Wrong(401, "not_allowed", "Send the token: Authorization: Bearer <token>.")
+            user: Any = await self.api.identity.averify(token.strip())
+            if user.casefold() in self.api.services:
+                raise Wrong(403, "not_allowed", "The key of a service must never be in a page.")
+            return Kept(app, user, "widget", durable=self.api.keeps(app)), user
+        given = self.headers.get("x-visitor", "")
+        if not TOKEN.fullmatch(given):
+            raise Wrong(401, "not_allowed", "X-Visitor has to be a long random text.")
+        user, called = visitor(given)
+        return Kept(app, user, called, durable=self.api.keeps(app)), user
+
+    async def _visited(self, app: Agent, kept: Kept) -> None:
+        """All of it, or with ``after`` only what people have said since then."""
+        after, made = self.query.get("after", ""), dict[str, Any]()
+        if after:
+            if not (after.isascii() and after.isdigit() and len(after) < 10):
+                raise Wrong(400, "wrong", '"after" is a number.')
+            made["messages"] = await asyncio.to_thread(desk.heard, kept.id, int(after))
+            made["last"] = made["messages"][-1]["n"] if made["messages"] else int(after)
+        else:
+            made["last"] = await asyncio.to_thread(desk.last, kept.id)  # first, so that nothing falls in between
+            made["messages"] = desk.said_in(await asyncio.to_thread(kept.read))
+        now = await asyncio.to_thread(desk.state, app, kept.id)
+        made |= {"status": now.status if now else "agent", "name": now.who if now else ""}
+        await self._json(200, made)
+
+    # -- the desk ----------------------------------------------------------
+
+    def _staffed(self) -> dict[str, Agent]:
+        """The agents whose conversations this person may take."""
+        who = self.person.casefold() if self.person else ""
+        agents = [a for a in self.api.apps.values() if isinstance(a, Agent)]
+        found = {a.name: a for a in agents if a.people and who in a.people.people}
+        if not found or who in self.api.services:
+            raise Wrong(403, "not_allowed", "This key may not take over conversations: agent.handover(people=[...]).")
+        return found
+
+    async def _at_desk(self, id: str) -> dict[str, Any]:
+        agents = self._staffed()
+        one = next((c for c in await asyncio.to_thread(desk.listed, agents, 1, id)), None)
+        if one is None:  # also if it belongs to an agent that is not for this person
+            raise Wrong(404, "unknown", "There is no such conversation.")
+        return one | {"messages": await asyncio.to_thread(desk.read, id)}
+
+    async def _from_desk(self, id: str) -> None:
+        body, who = await self._body(), str(self.person)
+        await self._at_desk(id)
+        match body.get("do"):
+            case "take":
+                await asyncio.to_thread(desk.take, id, who)
+            case "back":
+                await asyncio.to_thread(desk.give_back, id, who)
+            case "say" if isinstance(text := body.get("text"), str) and text.strip() and len(text) <= 20_000:
+                await asyncio.to_thread(desk.say, id, who, text.strip(), self._key(body))
+            case _:
+                raise Wrong(400, "wrong", 'Send {"do": "take"}, "back", or "say" with a "text".')
+        await self._json(200, await self._at_desk(id))
 
     # -- approvals ---------------------------------------------------------
 
@@ -776,6 +949,10 @@ class _Request:
             app = self.api.apps[found["agent"]]
             self.api.go_on(app, id, only(found["key"], answer))
         await self._json(202, found | {"answer": body["answer"]})
+
+
+def _static(name: str) -> str:
+    return (Path(__file__).parent / name).read_text("utf-8")
 
 
 def _case(case: Case) -> dict[str, Any]:

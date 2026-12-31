@@ -336,6 +336,8 @@ def _work(args: argparse.Namespace) -> int:
     clocks = sum(len(a.schedules) for a in apps)
     if not args.once:
         names = ", ".join(a.name for a in apps)
+        if bots := [a.name for a in apps if getattr(a, "bots", ())]:
+            print(f"In Telegram: {', '.join(bots)}.", flush=True)
         print(f"Works for {names}, with {clocks} schedules. Ctrl+C stops it in good order.", flush=True)
     _tell_waiting(list(apps))
     done, failed = work(*apps, parallel=args.parallel, once=args.once, tell=lambda text: print(text, flush=True))
@@ -772,6 +774,19 @@ def _serve(args: argparse.Namespace) -> None:
     if names := sorted({w.name for a in api.apps.values() for w in a.webhooks}):
         print(f"Webhooks: {', '.join(f'/webhooks/{n}' for n in names)}. What they bring is done by "
               f"{'this program' if api.work else f'a worker: surefoot work {args.file}, or serve with --work'}.",
+              file=sys.stderr)  # fmt: skip
+    chats = [(n, a) for n, a in api.apps.items() if getattr(a, "site", None)]
+    host = "localhost" if args.host in ("127.0.0.1", "localhost", "::1", "0.0.0.0") else args.host
+    here = f"http://{host}:{args.port or int(os.environ.get('PORT') or 8000)}"
+    for name, app in chats:
+        print(f"Try the chat of {name}: {here}/widget/{name}/try", file=sys.stderr)
+        if not app.limits or not any(app.limits.totals.values()):
+            print(f"Everybody can use it and spend your money. Give {name} limits=Limits(total_per_day=5), in dollars.",
+                  file=sys.stderr)  # fmt: skip
+    if any(getattr(a, "people", None) for a in api.apps.values()):
+        print(f"People take over conversations at {here}/desk", file=sys.stderr)
+    if not api.work and (bots := [a.name for a in api.apps.values() if getattr(a, "bots", ())]):
+        print(f"The bots of {', '.join(bots)} need a worker: surefoot work {args.file}, or serve with --work.",
               file=sys.stderr)  # fmt: skip
     _tell_waiting([a for a in api.apps.values() if api.work or api.keeps(a)])
     serve(api, args.host, args.port or int(os.environ.get("PORT") or 8000))

@@ -23,7 +23,7 @@ from dataclasses import dataclass, field
 from functools import partial
 from typing import TYPE_CHECKING, Any
 
-from . import audit, journal, letters
+from . import audit, journal, letters, telegram
 from .errors import NeedsApproval, SurefootError
 from .guard import forget_old_marks, guarded
 from .journal import (
@@ -500,6 +500,7 @@ class Worker:
         self.others: dict[str, tuple[Any, float]] = {}  # the last sign of life of other workers, and when it was seen
         self.resumed: dict[str, asyncio.Task[None]] = {}  # durable runs that are no jobs
         self.post = letters.Post(self.apps)
+        self.bots = telegram.Post(self.apps.values(), self.owner)
         self.stopping = False
         self.done = self.failed = 0
         self.cleaned = self.searched = float("-inf")
@@ -723,15 +724,24 @@ class Worker:
                 found = await self._round()
                 try:
                     found |= await self.post.round()
+                    found |= await self.bots.round()
                 except (OSError, sqlite3.Error) as error:
                     warnings.warn(f"The queue cannot be read now: {error}", stacklevel=2)
-                if self.once and not found and not self.at_work and not self.resumed and not self.post.going:
+                if (
+                    self.once
+                    and not found
+                    and not self.at_work
+                    and not self.resumed
+                    and not self.post.going
+                    and not self.bots.going
+                ):
                     break
                 await self._pause()
         finally:
             self.stopping = True
             await asyncio.shield(self._put_down())
             await asyncio.shield(self.post.close())
+            await asyncio.shield(self.bots.close())
             self.over.set()
         return self.done, self.failed
 
@@ -791,7 +801,7 @@ class Worker:
 
     async def _pause(self) -> None:
         until = time.monotonic() + self.look
-        while time.monotonic() < until and not _wake.is_set() and not self.stopping:  # noqa: ASYNC110
+        while time.monotonic() < until and not self.bots.fresh and not _wake.is_set() and not self.stopping:  # noqa: ASYNC110
             await asyncio.sleep(0.02)
 
     async def _put_down(self, timeout: float = 25) -> None:

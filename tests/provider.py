@@ -30,6 +30,7 @@ class Provider:
         self.slow = slow
         self.files, self.batches, self.deleted = {}, {}, []
         self.asked = []  # every question that was paid for
+        self.no_billing = False  # as Google answers then
         self.lose = 0  # so many batches begin without an answer
         self.refuse = {}  # custom answers of whole batches: a function that gets the lines
         self.problems = {}  # by the text of a question: a list of errors that come first
@@ -90,6 +91,8 @@ class Provider:
         # -- batches
         if path in ("/messages/batches", "/batches", "/batch/jobs") and method == "POST":
             given = json.loads(raw)
+            if self.no_billing:
+                return 400, [{"error": {"code": 400, "message": "Precondition check failed."}}]
             if "requests" in given:
                 lines = [(r["custom_id"], r["params"]) for r in given["requests"]]
             else:

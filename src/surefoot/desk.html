@@ -1,0 +1,200 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Desk</title>
+<link rel="icon" href="data:,">
+<style nonce="NONCE">
+  :root { --back: #fff; --text: #1c2128; --soft: #f3f5f7; --line: #d8dde3; --quiet: #59636e; --mine: #1f6feb; --hot: #b3261e;
+    color-scheme: light dark; }
+  @media (prefers-color-scheme: dark) { :root { --back: #161b22; --text: #e6edf3; --soft: #21262d; --line: #3d444d;
+    --quiet: #a3adb8; --mine: #4c8dff; --hot: #ff9a92; } }
+  * { box-sizing: border-box; } [hidden] { display: none !important; }
+  body { margin: 0; height: 100dvh; display: flex; flex-direction: column; font: 15px/1.45 system-ui, sans-serif;
+    color: var(--text); background: var(--back); }
+  button, input, textarea { font: inherit; color: inherit; }
+  button { cursor: pointer; padding: 8px 14px; border: 1px solid var(--line); border-radius: 8px; background: var(--back); }
+  button.main { background: #1f6feb; border-color: #1f6feb; color: #fff; } button:disabled { opacity: .5; cursor: default; }
+  input, textarea { padding: 9px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--back); }
+  :focus-visible { outline: 2px solid var(--mine); outline-offset: 2px; }
+  #login { margin: auto; padding: 24px; width: min(380px, 100%); display: grid; gap: 12px; }
+  #login h1, #none { font-size: 20px; margin: 0; }
+  #work { flex: 1; display: grid; grid-template-columns: 320px 1fr; min-height: 0; }
+  #list { border-right: 1px solid var(--line); overflow-y: auto; margin: 0; padding: 0; list-style: none; }
+  #list button { display: block; width: 100%; text-align: left; border: 0; border-bottom: 1px solid var(--line);
+    border-radius: 0; padding: 12px 16px; } #list button[aria-current=true] { background: var(--soft); }
+  #list span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .quiet { color: var(--quiet); font-size: 13px; } .hot { color: var(--hot); font-weight: 600; }
+  #chat { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+  #top { display: flex; align-items: center; gap: 8px; padding: 10px 16px; border-bottom: 1px solid var(--line); }
+  #top div { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+  #said { flex: 1; overflow-y: auto; padding: 16px; display: flex; flex-direction: column; gap: 10px; }
+  .one { max-width: min(640px, 85%); padding: 8px 12px; border-radius: 10px; background: var(--soft); white-space: pre-wrap;
+    overflow-wrap: anywhere; } .one.assistant { align-self: flex-end; border: 1px solid var(--line); background: var(--back); }
+  .one b { display: block; font-size: 12px; font-weight: 600; color: var(--quiet); }
+  form#say { display: flex; gap: 8px; padding: 12px 16px; border-top: 1px solid var(--line); }
+  #say textarea { flex: 1; resize: vertical; min-height: 44px; } #none { margin: auto; color: var(--quiet); }
+  #wrong { color: var(--hot); padding: 0 16px; } #wrong:not(:empty) { padding: 8px 16px; }
+  @media (max-width: 700px) { #work { grid-template-columns: 1fr; } #work.in #list, #work:not(.in) #chat { display: none; } }
+  @media (min-width: 701px) { #away { display: none; } }
+</style>
+<form id="login" hidden>
+  <h1>Desk</h1>
+  <label for="key">Your key, from <code>surefoot key add NAME</code></label>
+  <input id="key" type="password" autocomplete="current-password" required>
+  <button class="main">Open</button>
+</form>
+<div id="wrong" role="alert"></div>
+<div id="work" hidden>
+  <ul id="list" aria-label="Conversations"></ul>
+  <div id="chat">
+    <p id="none">Choose a conversation.</p>
+    <div id="top" hidden><button id="away" type="button">Back</button><div><b id="who"></b><br><span id="about" class="quiet"></span></div>
+      <button id="take" type="button" class="main">Take over</button>
+      <button id="back" type="button">Give back to the agent</button></div>
+    <div id="said" role="log" tabindex="0" hidden></div>
+    <form id="say" hidden><textarea id="text" rows="2" aria-label="Your answer" placeholder="Your answer" maxlength="20000"></textarea>
+      <button class="main">Send</button></form>
+  </div>
+</div>
+<script nonce="NONCE">
+  "use strict";
+  const $ = (id) => document.getElementById(id);
+  const place = "surefoot desk";
+  let key = sessionStorage.getItem(place) || ""; // as long as this tab is open
+  let chosen = "";
+  let seen = "";
+  let sending = null; // the key of a message that may have arrived
+  let waited = 0;
+
+  const make = (tag, props, ...inside) => {
+    const made = Object.assign(document.createElement(tag), props);
+    made.append(...inside);
+    return made;
+  };
+  async function call(method, path, body) {
+    const answer = await fetch(`desk/chats${path}`, { method, signal: AbortSignal.timeout(20000),
+      headers: { Authorization: `Bearer ${key}`, ...(body && { "Content-Type": "application/json" }) },
+      ...(body && { body: JSON.stringify(body) }) });
+    const made = await answer.json();
+    if (!answer.ok) throw Object.assign(new Error(made.error.message), { status: answer.status });
+    return made;
+  }
+  function wrong(error) {
+    $("wrong").textContent = error.status ? error.message : "The server cannot be reached. It is tried again.";
+    if (error.status === 401 || error.status === 403) {
+      sessionStorage.removeItem(place);
+      key = "";
+      $("login").hidden = false;
+      $("work").hidden = true;
+    }
+  }
+  const named = (c) => (c.person || "Somebody").replace(/^visitor-(.{4}).*/, "Visitor $1").replace(/^telegram-/, "Telegram ");
+  const ago = (time) => {
+    const minutes = Math.max(0, Math.round((Date.now() / 1000 - time) / 60));
+    return minutes < 1 ? "now" : minutes < 60 ? `${minutes} min` : minutes < 2880 ? `${Math.round(minutes / 60)} h`
+      : `${Math.round(minutes / 1440)} d`;
+  };
+  const state = (c, you) => c.status === "waiting" ? "Waits for a person" : c.status === "person"
+    ? `${c.who === you ? "With you" : `With ${c.who}`}${c.unread ? `, ${c.unread} new` : ""}` : "";
+
+  let you = "";
+  async function list() {
+    const found = await call("GET", "");
+    you = found.you;
+    const hot = found.chats.filter((c) => c.status === "waiting" || (c.who === you && c.unread)).length;
+    document.title = hot ? `(${hot}) Desk` : "Desk";
+    if (hot > waited && document.hidden && "Notification" in window && Notification.permission === "granted") {
+      new Notification("Somebody waits for you");
+    }
+    waited = hot;
+    const focus = document.activeElement && document.activeElement.dataset.id;
+    $("list").replaceChildren(...found.chats.map((c) => {
+      const made = make("button", { type: "button", onclick: () => choose(c.id) },
+        make("span", {}, make("b", { textContent: named(c) }), ` · ${c.agent}`),
+        make("span", { className: c.status === "waiting" || c.unread ? "hot" : "quiet",
+          textContent: [state(c, you), ago(c.changed)].filter(Boolean).join(" · ") }),
+        make("span", { className: "quiet", textContent: c.last || "" }));
+      made.dataset.id = c.id;
+      made.setAttribute("aria-current", String(c.id === chosen));
+      return make("li", {}, made);
+    }));
+    if (focus) for (const b of $("list").querySelectorAll("button")) if (b.dataset.id === focus) b.focus();
+    if (!found.chats.length) $("list").append(make("li", { className: "quiet", textContent: "No conversations yet." }));
+  }
+  function show(chat) {
+    if (chat.id !== chosen) return;
+    for (const id of ["top", "said"]) $(id).hidden = false;
+    $("none").hidden = true;
+    $("who").textContent = `${named(chat)} · ${chat.agent}`;
+    $("about").textContent = [state(chat, you), chat.reason].filter(Boolean).join(" · ");
+    const mine = chat.status === "person" && chat.who === you;
+    $("take").hidden = mine;
+    $("back").hidden = chat.status === "agent";
+    $("say").hidden = !mine;
+    const text = JSON.stringify(chat.messages);
+    if (text === seen) return;
+    seen = text;
+    const below = $("said").scrollHeight - $("said").scrollTop - $("said").clientHeight < 80;
+    $("said").replaceChildren(...chat.messages.map((m) => make("div", { className: `one ${m.role}` },
+      make("b", { textContent: m.role === "user" ? named(chat) : m.name || "Agent" }), m.text,
+      ...(m.files || []).map((f) => make("div", { className: "quiet", textContent: `File: ${f}` })))));
+    if (below) $("said").scrollTop = $("said").scrollHeight;
+  }
+  async function choose(id) {
+    if (id !== chosen) $("text").value = "";
+    chosen = id;
+    seen = "";
+    $("work").classList.add("in");
+    await round();
+    $("said").scrollTop = $("said").scrollHeight;
+  }
+  async function act(body) {
+    try {
+      show(await call("POST", `/${chosen}`, body));
+      $("wrong").textContent = "";
+      await list();
+      return true;
+    } catch (error) { wrong(error); return false; }
+  }
+  async function round() {
+    if (!key) return;
+    try {
+      await list();
+      $("login").hidden = true;
+      $("work").hidden = false;
+      if (chosen) show(await call("GET", `/${chosen}`));
+      $("wrong").textContent = "";
+    } catch (error) {
+      if (error.status === 404) { chosen = ""; for (const id of ["top", "said", "say"]) $(id).hidden = true; $("none").hidden = false; }
+      wrong(error);
+    }
+  }
+  $("login").onsubmit = (event) => {
+    event.preventDefault();
+    key = $("key").value.trim();
+    $("key").value = "";
+    sessionStorage.setItem(place, key);
+    if ("Notification" in window && Notification.permission === "default") Notification.requestPermission();
+    round();
+  };
+  $("take").onclick = async () => { if (await act({ do: "take" })) $("text").focus(); };
+  $("back").onclick = () => act({ do: "back" });
+  $("away").onclick = () => $("work").classList.remove("in");
+  $("say").onsubmit = async (event) => {
+    event.preventDefault();
+    const text = $("text").value.trim();
+    if (!text || $("say").querySelector("button").disabled) return;
+    if (!sending || sending.text !== text) sending = { text, key: crypto.getRandomValues(new Uint32Array(6)).join("-") };
+    $("say").querySelector("button").disabled = true;
+    if (await act({ do: "say", ...sending })) { $("text").value = ""; sending = null; $("said").scrollTop = $("said").scrollHeight; }
+    $("say").querySelector("button").disabled = false;
+  };
+  $("text").onkeydown = (event) => {
+    if (event.key === "Enter" && !event.shiftKey && !event.isComposing) { event.preventDefault(); $("say").requestSubmit(); }
+  };
+  $("login").hidden = Boolean(key);
+  round();
+  setInterval(round, 4000);
+</script>
+</html>
