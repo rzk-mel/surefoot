@@ -38,9 +38,12 @@ from .vault import _packages
 
 if TYPE_CHECKING:
     from .bulk import BulkResult
+    from .desk import Handover
     from .letters import Target
+    from .telegram import Bot
     from .waiting import Job, Schedule
     from .webhooks import Webhook
+    from .widget import Widget
 
 Approve = Literal["ask", "auto"] | Earned | Callable[[Ask], Answer | Awaitable[Answer]]
 Emit = Callable[[Event], None]
@@ -393,6 +396,74 @@ class Agent(Runnable):
                         f"{what or 'Limits'} needs the price of {m.name}. Add it to surefoot.toml in dollars per "
                         f'million tokens: [prices."{m.name}"] input = ... output = ...'
                     )
+
+    # -- where people talk to it -------------------------------------------
+
+    people: Handover | None = None
+    site: Widget | None = None
+
+    @property
+    def bots(self) -> list[Bot]:
+        """What ``telegram()`` has added."""
+        found: list[Bot] = self.__dict__.setdefault("_bots", [])
+        return found
+
+    def handover(self, people: Iterable[str], *, notify: Any = None, back: float | str = "12h") -> Handover:
+        """Let people take over conversations, at ``/desk`` of ``surefoot serve``.
+
+        The agent gets a tool to hand over by itself, for example if somebody asks for a person.
+
+        Args:
+            people: Who may read and answer them: names as in ``surefoot key add NAME``.
+            notify: A function that is called when somebody is needed. It gets a dict with ``id``, ``agent``, ``person``
+                and ``reason``.
+            back: If no person writes anything for so long, the agent answers again.
+        """
+        from .desk import AskPerson, handover
+
+        self.people = handover(self, people, notify, back)
+        if not any(isinstance(t, AskPerson) for t in self._extra):
+            self._extra.append(AskPerson(self))
+            self.tools = as_tools([*self._own, *self._extra])
+            self._loaded = not self.sources
+        return self.people
+
+    def widget(self, origins: Iterable[str] = (), *, color: str = "#1f6feb", texts: dict[str, str] | None = None,
+               per_minute: int = 10, longest: int = 4000) -> Widget:  # fmt: skip
+        """A chat for a website. ``surefoot serve`` has it, and shows it at ``/widget/NAME/try``.
+
+        Everybody who opens the page can use it, without a key. So the agent should have
+        ``limits=Limits(total_per_day=...)``, and only tools that are meant for strangers.
+
+        Args:
+            origins: The websites that may show it, such as ``["https://shop.example"]``.
+            color: Of the button and of what the visitor says.
+            texts: Other words, such as ``{"title": "Shop", "hello": "Hi! Ask me about your order."}``. It speaks
+                English and Indonesian by itself.
+            per_minute: Messages from one address.
+            longest: Letters of one message.
+        """
+        from .widget import widget
+
+        self.site = widget(self, origins, color, dict(texts or {}), per_minute, longest)
+        return self.site
+
+    def telegram(self, token: str, *, hello: str = "", only: Iterable[int | str] = (), per_minute: int = 20,
+                 api: str = "https://api.telegram.org") -> Bot:  # fmt: skip
+        """Be a bot in Telegram. ``surefoot work app.py`` runs it, and it needs no address of its own.
+
+        Args:
+            token: The name of the environment variable with the token of @BotFather, and not the token itself.
+            hello: The answer to /start.
+            only: Numbers or names of the people who may use it. Everybody by default.
+            per_minute: Messages of one person.
+            api: The address of a Bot API server of your own.
+        """
+        from .telegram import bot
+
+        made = bot(self, token, hello, only, per_minute, api)
+        self.bots[:] = [made]
+        return made
 
     async def load(self) -> None:
         """Get the tools of all sources. A run does this by itself the first time."""

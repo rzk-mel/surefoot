@@ -79,6 +79,13 @@ def test_a_lost_answer_does_not_begin_it_twice(kind):
     assert sorted(there.asked) == ["a", "b"]
 
 
+def test_a_key_without_billing():
+    there = Provider()
+    there.no_billing = True
+    result = Agent(model=model_at(there, "gemini")).bulk(["a"], batch=True, save="out.jsonl")
+    assert "keys without billing" in result.items[0].error
+
+
 def test_no_room_and_wrong_batches():
     there = Provider()
     there.refuse["next"] = lambda lines: "token_limit_exceeded" if len(lines) > 2 else ""

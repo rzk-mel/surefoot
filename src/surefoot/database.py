@@ -222,6 +222,7 @@ _HOMES = {
     "cases": "approvals", "events": "runs", "notes": "memory", "used": "limits", "stops": "stop", "log": "audit",
     "people": "audit", "kept": "journal", "kept_calls": "journal", "kept_messages": "journal", "renewing": "wallet",
     "jobs": "queue", "schedules": "queue", "letters": "queue", "questions": "batches",
+    "desk": "chats", "said": "chats", "bots": "telegram", "inbox": "telegram", "outbox": "telegram",
 }  # fmt: skip
 
 

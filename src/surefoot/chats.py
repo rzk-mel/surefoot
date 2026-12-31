@@ -31,6 +31,10 @@ create table if not exists chats (
   owner text, seen real, run text, key text, answer text);
 create index if not exists chats_run on chats (run);
 create index if not exists chats_person on chats (person);
+create table if not exists desk (
+  id text primary key, agent text, person text, status text, who text, reason text, changed real, unread integer);
+create table if not exists said (id text primary key, chat text, n integer, who text, text text, at real);
+create index if not exists said_chat on said (chat, n);
 """
 _LEASE = 45.0  # seconds after which a message counts as lost if its program gives no sign of life
 _BEAT = 10.0
@@ -159,6 +163,20 @@ class Kept:
             elif row:
                 db.execute("update chats set key = '', owner = '', run = '' where id = ?", (self.id,))
 
+    def write(self, messages: list[dict[str, Any]], answer: dict[str, Any]) -> None:
+        """Put this in after ``take``, without a run of the agent."""
+        from .waiting import _closed
+
+        owner, self.owner = self.owner, ""
+        _pulse.remove(self.id)
+        with guarded(_file(), TABLES, ("chats", self.id), write=True) as db:
+            row = db.execute("select lock from chats where id = ? and owner = ?", (self.id, owner)).fetchone()
+            if not row:
+                raise ChatBusy(_BUSY)
+            texts = (_closed(row[0], json.dumps(v, ensure_ascii=False, default=plain)) for v in (messages, answer))
+            query = "update chats set messages = ?, answer = ?, changed = ?, owner = '', run = '' where id = ?"
+            db.execute(query, (*texts, time.time(), self.id))
+
     def let(self) -> None:
         """There was no answer, so nothing is added."""
         if self.owner:
@@ -224,6 +242,8 @@ def _messages(lock: str, text: str) -> list[dict[str, Any]]:
 def _delete(id: str) -> bool:
     with guarded(_file(), TABLES, ("chats", id), write=True, wipe=True) as db:
         found = db.execute("delete from chats where id = ?", (id,)).rowcount
+        db.execute("delete from desk where id = ?", (id,))
+        db.execute("delete from said where chat = ?", (id,))
     drop_part(_file(), ("chats", id))
     return bool(found)
 
@@ -294,6 +314,12 @@ def rewrite(id: str, change: Callable[[str], str]) -> None:
         if row := db.execute("select messages, answer, lock from chats where id = ?", (id,)).fetchone():
             texts = [_closed(row[2], change(opened(row[2], t))) if t else t for t in row[:2]]
             db.execute("update chats set messages = ?, answer = ? where id = ?", (*texts, id))
+            for said, text in db.execute("select id, text from said where chat = ?", (id,)).fetchall():
+                values = (
+                    _closed(row[2], json.loads(change(json.dumps(opened(row[2], text), ensure_ascii=False)))),
+                    said,
+                )
+                db.execute("update said set text = ? where id = ?", values)
 
 
 def clean(keep: float) -> int:

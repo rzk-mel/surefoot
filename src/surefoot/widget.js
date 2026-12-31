@@ -1,0 +1,385 @@
+// The chat of an agent for a website. One line in the page is enough:
+//   <script src="https://agents.example.com/widget.js" data-agent="shop" async></script>
+//
+// For people who are logged in on your website: window.surefoot = { token: async () => "the token of this person" };
+(() => {
+  "use strict";
+  const script = document.currentScript;
+  if (!script || !script.dataset.agent) return;
+  const agent = script.dataset.agent;
+  const base = `${new URL(script.src).href.replace(/\/widget\.js.*$/, "")}/widget/${encodeURIComponent(agent)}`;
+
+  const TEXTS = {
+    en: {
+      title: "Chat", hello: "Hi! What can I do for you?", placeholder: "Write a message", send: "Send", open: "Open the chat",
+      close: "Close the chat", new: "Start again", person: "Talk to a person", waiting: "A person will answer here soon.",
+      taken: "{} is here now.", failed: "That did not work.", limit: "That was a lot at once. Please wait a minute.",
+      note: "Answers are written by an AI and can be wrong.", again: "Try again",
+    },
+    id: {
+      title: "Obrolan", hello: "Halo! Ada yang bisa dibantu?", placeholder: "Tulis pesan", send: "Kirim",
+      open: "Buka obrolan", close: "Tutup obrolan", new: "Mulai dari awal", person: "Bicara dengan petugas",
+      waiting: "Petugas kami akan segera membalas di sini.", taken: "{} sudah di sini.", failed: "Belum berhasil.",
+      limit: "Pesannya terlalu banyak sekaligus. Tunggu satu menit, ya.",
+      note: "Jawaban ditulis oleh AI dan bisa saja salah.", again: "Coba lagi",
+    },
+  };
+  const language = script.dataset.lang || document.documentElement.lang || navigator.language || "en";
+  let texts = TEXTS[language.slice(0, 2).toLowerCase()] || TEXTS.en;
+
+  const STYLE = `
+    :host { all: initial; --mine: #1f6feb; --on: #fff; --back: #fff; --text: #1c2128; --soft: #f0f2f5; --line: #d8dde3;
+      --quiet: #59636e; --wrong: #b3261e; color-scheme: light dark; }
+    @media (prefers-color-scheme: dark) { :host { --back: #1c2128; --text: #e6edf3; --soft: #2d333b; --line: #444c56;
+      --quiet: #a3adb8; --wrong: #ff9a92; } }
+    * { box-sizing: border-box; font-family: system-ui, sans-serif; }
+    button { font: inherit; cursor: pointer; border: 0; background: none; color: inherit; }
+    button:focus-visible, textarea:focus-visible, a:focus-visible { outline: 2px solid var(--mine); outline-offset: 2px; }
+    [hidden] { display: none !important; }
+    .open { position: fixed; right: 20px; bottom: calc(20px + env(safe-area-inset-bottom)); width: 56px; height: 56px;
+      border-radius: 50%; background: var(--mine); color: var(--on); box-shadow: 0 4px 16px #0004; z-index: 2147483000; }
+    .open svg { width: 26px; height: 26px; vertical-align: middle; }
+    .open.new::after { content: ""; position: absolute; top: 2px; right: 2px; width: 12px; height: 12px;
+      border-radius: 50%; background: #e5484d; border: 2px solid var(--back); }
+    .panel { position: fixed; right: 20px; bottom: calc(88px + env(safe-area-inset-bottom)); width: 380px;
+      height: min(600px, calc(100dvh - 110px)); display: flex; flex-direction: column; background: var(--back);
+      color: var(--text); border: 1px solid var(--line); border-radius: 14px; box-shadow: 0 8px 32px #0003;
+      overflow: hidden; z-index: 2147483000; font-size: 15px; line-height: 1.45; }
+    header { display: flex; align-items: center; gap: 4px; padding: 10px 8px 10px 16px; border-bottom: 1px solid var(--line); }
+    header b { flex: 1; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    header button { width: 40px; height: 40px; border-radius: 8px; } header button:hover { background: var(--soft); }
+    header svg { width: 18px; height: 18px; vertical-align: middle; }
+    .said { flex: 1; overflow-y: auto; padding: 16px; display: flex; flex-direction: column; gap: 10px;
+      overscroll-behavior: contain; }
+    .one { max-width: 85%; padding: 8px 12px; border-radius: 12px; background: var(--soft); align-self: flex-start;
+      white-space: pre-wrap; overflow-wrap: anywhere; }
+    .one.user { align-self: flex-end; background: var(--mine); color: var(--on); }
+    .one a { color: inherit; } .one code { font-family: ui-monospace, monospace; font-size: .92em; }
+    .one pre { margin: 6px 0; padding: 8px; overflow-x: auto; white-space: pre; background: var(--back); border-radius: 6px; }
+    .name { display: block; font-size: 12px; color: var(--quiet); }
+    .note { align-self: center; text-align: center; font-size: 13px; color: var(--quiet); }
+    .note.wrong { color: var(--wrong); } .note button { text-decoration: underline; padding: 4px; }
+    .busy span { display: inline-block; width: 6px; height: 6px; margin-right: 4px; border-radius: 50%;
+      background: var(--quiet); animation: blink 1.2s infinite; }
+    .busy span:nth-child(2) { animation-delay: .2s; } .busy span:nth-child(3) { animation-delay: .4s; margin: 0; }
+    @keyframes blink { 0%, 60%, 100% { opacity: .25; } 30% { opacity: 1; } }
+    @media (prefers-reduced-motion: reduce) { .busy span { animation: none; opacity: .6; } }
+    form { display: flex; align-items: flex-end; gap: 8px; padding: 10px 12px; border-top: 1px solid var(--line); }
+    textarea { flex: 1; min-height: 40px; max-height: 120px; padding: 9px 12px; resize: none; font-size: 16px; line-height: 1.3;
+      color: var(--text); background: var(--back); border: 1px solid var(--line); border-radius: 10px; }
+    form button { height: 40px; padding: 0 14px; border-radius: 10px; background: var(--mine); color: var(--on);
+      font-weight: 600; font-size: 15px; } form button:disabled { opacity: .5; cursor: default; }
+    footer { display: flex; justify-content: space-between; gap: 12px; padding: 0 16px 10px; font-size: 12px;
+      color: var(--quiet); } footer button { text-decoration: underline; white-space: nowrap; }
+    @media (max-width: 480px) { .panel { inset: 0; width: auto; height: auto; border: 0; border-radius: 0;
+      padding-bottom: env(safe-area-inset-bottom); } .panel:not([hidden]) ~ .open { display: none; } }`;
+  const ICONS = {
+    chat: "M4 5h16v11H9l-5 4z", close: "M6 6l12 12M18 6L6 18", again: "M4 12a8 8 0 1 0 3-6.2M4 4v5h5",
+  };
+
+  // -- small helpers ---------------------------------------------------------
+
+  const make = (tag, props = {}, ...inside) => {
+    const made = Object.assign(document.createElement(tag), props);
+    made.append(...inside);
+    return made;
+  };
+  const icon = (name) => {
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    for (const [k, v] of Object.entries({ viewBox: "0 0 24 24", "aria-hidden": "true" })) svg.setAttribute(k, v);
+    const look = { d: ICONS[name], fill: "none", stroke: "currentColor", "stroke-width": 2, "stroke-linecap": "round",
+      "stroke-linejoin": "round" };
+    for (const [k, v] of Object.entries(look)) path.setAttribute(k, v);
+    svg.append(path);
+    return svg;
+  };
+  const random = () => Array.from(crypto.getRandomValues(new Uint8Array(24)), (b) => b.toString(16).padStart(2, "0")).join("");
+  const wait = (ms) => new Promise((done) => setTimeout(done, ms));
+
+  // The browser of the visitor keeps the token. Without it, nobody gets to the conversation.
+  const place = `surefoot ${base}`;
+  let token = "";
+  const remember = (value) => {
+    token = value;
+    try { localStorage.setItem(place, value); } catch { /* a private window: the chat lives as long as the page */ }
+  };
+  try { token = localStorage.getItem(place) || ""; } catch { /* the same */ }
+
+  async function headers(json) {
+    const login = window.surefoot && window.surefoot.token ? await window.surefoot.token() : "";
+    return {
+      ...(json && { "Content-Type": "application/json" }),
+      ...(login ? { Authorization: `Bearer ${login}` } : { "X-Visitor": token }),
+    };
+  }
+  async function call(method, rest, body) {
+    const answer = await fetch(base + rest, {
+      method, headers: await headers(body), ...(body && { body: JSON.stringify(body) }), credentials: "omit",
+      signal: AbortSignal.timeout(20000),
+    });
+    if (!answer.ok) throw Object.assign(new Error(`${answer.status}`), { status: answer.status });
+    return answer.json();
+  }
+
+  /** Text as it is, with links, bold words and code. Nothing in it can become a part of the page. */
+  function write(into, text) {
+    into.replaceChildren();
+    text.split(/```[^\n]*\n([\s\S]*?)(?:\n```|$)/).forEach((part, n) => {
+      if (n % 2) return into.append(make("pre", {}, make("code", { textContent: part })));
+      let end = 0;
+      for (const found of part.matchAll(/\*\*([^*\n]+)\*\*|`([^`\n]+)`|\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)|https?:\/\/[^\s<>()"']+[^\s<>()"'.,;:!?]/g)) {
+        into.append(part.slice(end, found.index));
+        end = found.index + found[0].length;
+        if (found[1]) into.append(make("b", { textContent: found[1] }));
+        else if (found[2]) into.append(make("code", { textContent: found[2] }));
+        else into.append(make("a", { href: found[4] || found[0], textContent: found[3] || found[0], target: "_blank",
+          rel: "noopener noreferrer nofollow" }));
+      }
+      into.append(part.slice(end));
+    });
+  }
+
+  // -- the page --------------------------------------------------------------
+
+  const host = make("div");
+  const root = host.attachShadow({ mode: "open" });
+  const said = make("div", { className: "said", role: "log", tabIndex: 0 });
+  const title = make("b", { id: "title" });
+  const input = make("textarea", { rows: 1 });
+  const send = make("button", { type: "submit" });
+  const form = make("form", {}, input, send);
+  const again = make("button", { type: "button" }, icon("again"));
+  const close = make("button", { type: "button" }, icon("close"));
+  const person = make("button", { type: "button", hidden: true });
+  const note = make("span");
+  const panel = make("section", { className: "panel", hidden: true }, make("header", {}, title, again, close), said, form,
+    make("footer", {}, note, person));
+  const open = make("button", { className: "open", type: "button" }, icon("chat"));
+  panel.setAttribute("role", "dialog");
+  panel.setAttribute("aria-labelledby", "title");
+
+  function style() { // a style sheet of its own also works on pages that forbid styles in the page
+    const sheet = new CSSStyleSheet();
+    sheet.replaceSync(STYLE);
+    root.adoptedStyleSheets = [sheet];
+  }
+  function name() {
+    title.textContent = texts.title;
+    input.placeholder = texts.placeholder;
+    send.textContent = texts.send;
+    person.textContent = texts.person;
+    note.textContent = texts.note;
+    for (const [one, text] of [[input, texts.placeholder], [again, texts.new], [close, texts.close], [open, texts.open]]) {
+      one.setAttribute("aria-label", text);
+      if (one !== input) one.title = text;
+    }
+  }
+
+  let settings = { people: false };
+  let loaded = null;
+  let busy = false;
+  let status = "agent"; // who answers
+  let last = 0; // the newest message of a person that is shown
+
+  const down = () => { said.scrollTop = said.scrollHeight; };
+  function show(message) {
+    const one = make("div", { className: `one ${message.role}` });
+    const text = make("span");
+    if (message.name) one.append(make("span", { className: "name", textContent: message.name }));
+    write(text, message.text);
+    one.append(text);
+    said.append(one);
+    down();
+    return text;
+  }
+  function tell(text, wrong, ...more) {
+    const one = make("div", { className: `note${wrong ? " wrong" : ""}` }, text, ...more);
+    said.append(one);
+    down();
+    return one;
+  }
+  function now(next, who) {
+    if (next === status) return;
+    status = next;
+    if (status === "waiting") tell(texts.waiting);
+    if (status === "person") tell(texts.taken.replace("{}", who));
+    person.hidden = !settings.people || status !== "agent";
+    note.hidden = status === "person";
+  }
+
+  async function load() {
+    settings = await call("GET", "");
+    texts = { ...texts, ...settings.texts };
+    host.style.setProperty("--mine", settings.color);
+    const [r, g, b] = [1, 3, 5].map((n) => parseInt(settings.color.slice(n, n + 2), 16));
+    host.style.setProperty("--on", r * 0.299 + g * 0.587 + b * 0.114 > 160 ? "#1c2128" : "#fff"); // so that it can be read
+    input.maxLength = settings.longest;
+    name();
+    person.hidden = !settings.people;
+    said.replaceChildren();
+    show({ role: "assistant", text: texts.hello });
+    if (!token) return remember(random());
+    const before = await call("GET", "/messages");
+    before.messages.forEach(show);
+    last = before.last;
+    now(before.status, before.name);
+  }
+  const ready = () => (loaded ||= load().catch((error) => { loaded = null; throw error; }));
+
+  /** What people have written meanwhile. */
+  async function look() {
+    if (!token || !settings.people || busy) return;
+    const found = await call("GET", `/messages?after=${last}`);
+    if (busy) return; // it has begun meanwhile, and shows them later
+    now(found.status, found.name);
+    found.messages.filter((m) => m.n > last).forEach(show);
+    if (found.last > last && panel.hidden) open.classList.add("new");
+    last = Math.max(last, found.last);
+  }
+  async function watch() {
+    for (;;) {
+      await wait(status === "agent" ? 20000 : panel.hidden || document.hidden ? 15000 : 4000);
+      if (!loaded || (status === "agent" && (panel.hidden || document.hidden))) continue;
+      await look().catch(() => {});
+    }
+  }
+
+  async function* events(answer) {
+    const reader = answer.body.getReader();
+    const decoder = new TextDecoder();
+    let rest = "";
+    for (;;) {
+      const timer = setTimeout(() => reader.cancel(), 45000); // the server says something every 15 seconds
+      const { value, done } = await reader.read().finally(() => clearTimeout(timer));
+      if (done) return;
+      const blocks = (rest + decoder.decode(value, { stream: true })).split("\n\n");
+      rest = blocks.pop();
+      for (const block of blocks) {
+        const found = /^event: (.*)\ndata: (.*)$/s.exec(block);
+        if (!found) continue;
+        const data = JSON.parse(found[2]);
+        yield { ...data, kind: data.type, type: found[1] };
+      }
+    }
+  }
+
+  async function ask(text, key) {
+    const bubble = make("div", { className: "one busy" }, make("span"), make("span"), make("span"));
+    bubble.setAttribute("aria-hidden", "true");
+    said.append(bubble);
+    down();
+    let into = null;
+    try {
+      for (let tries = 0; ; tries++) { // the same key: it is not done twice
+        try {
+          const answer = await fetch(`${base}/messages`, { method: "POST", headers: await headers(true), credentials: "omit",
+            body: JSON.stringify({ text, key }) });
+          if (!answer.ok) {
+            const wrong = Object.assign(new Error(), { status: answer.status });
+            wrong.final = ![408, 409, 502, 503, 504].includes(answer.status);
+            throw wrong;
+          }
+          let whole = "";
+          for await (const event of events(answer)) {
+            if (event.type === "text") {
+              whole += event.text;
+              bubble.remove();
+              into ||= show({ role: "assistant", text: "" });
+              const below = said.scrollHeight - said.scrollTop - said.clientHeight < 60;
+              write(into, whole);
+              if (below) down();
+            }
+            if (event.type === "error") throw Object.assign(new Error(), { final: !["busy", "restart"].includes(event.kind) });
+            if (event.type === "done") return;
+          }
+          throw new Error("it has ended too early");
+        } catch (error) {
+          if (error.final || tries >= 5) throw error;
+          if (into) write(into, "");
+          await wait(1000 * 2 ** Math.min(tries, 3));
+        }
+      }
+    } catch (error) {
+      if (into && !into.textContent) into.parentNode.remove();
+      const retry = make("button", { type: "button", textContent: texts.again });
+      const line = tell(error.status === 429 ? texts.limit : texts.failed, true, " ", retry);
+      // After an error that is an answer, only a new key begins a new try.
+      retry.onclick = () => { line.remove(); start(text, error.final && error.status !== 429 ? random() : key, true); };
+    } finally {
+      bubble.remove();
+    }
+  }
+  async function start(text, key, shown) {
+    if (busy) return;
+    busy = send.disabled = true;
+    try {
+      if (!shown) show({ role: "user", text });
+      await ask(text, key);
+    } finally {
+      busy = send.disabled = false;
+    }
+    await look().catch(() => {});
+  }
+
+  form.onsubmit = async (event) => {
+    event.preventDefault();
+    const text = input.value.trim();
+    if (!text || busy) return;
+    try { await ready(); } catch { return void tell(texts.failed, true); }
+    input.value = "";
+    input.style.height = "";
+    await start(text, random());
+  };
+  input.onkeydown = (event) => {
+    if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+      event.preventDefault();
+      form.requestSubmit();
+    }
+  };
+  input.oninput = () => {
+    input.style.height = "auto";
+    input.style.height = `${input.scrollHeight + 2}px`;
+  };
+  const shut = () => { panel.hidden = true; open.setAttribute("aria-expanded", "false"); open.focus(); };
+  open.onclick = async () => {
+    if (!panel.hidden) return shut();
+    panel.hidden = false;
+    open.classList.remove("new");
+    open.setAttribute("aria-expanded", "true");
+    input.focus();
+    try { await ready(); down(); await look(); } catch { tell(texts.failed, true); }
+  };
+  close.onclick = shut;
+  panel.onkeydown = (event) => { if (event.key === "Escape") shut(); };
+  again.onclick = async () => {
+    if (busy || status !== "agent") return;
+    try {
+      if (token) await call("DELETE", "/messages");
+      remember(random());
+      last = 0;
+      said.replaceChildren();
+      show({ role: "assistant", text: texts.hello });
+    } catch { tell(texts.failed, true); }
+    input.focus();
+  };
+  person.onclick = async () => {
+    if (busy) return;
+    if (!said.querySelector(".user")) await start(texts.person, random()); // so that there is a conversation
+    if (status !== "agent") return; // the agent has understood it
+    try { now((await call("POST", "/person", {})).status, ""); } catch { tell(texts.failed, true); }
+  };
+
+  function begin() {
+    style();
+    name();
+    open.setAttribute("aria-expanded", "false");
+    root.append(panel, open);
+    document.body.append(host);
+    document.addEventListener("visibilitychange", () => { if (!document.hidden && loaded) look().catch(() => {}); });
+    if (token) ready().then(look, () => {}); // somebody was here before, and there may be an answer
+    watch();
+  }
+  if (document.body) begin();
+  else document.addEventListener("DOMContentLoaded", begin);
+})();
