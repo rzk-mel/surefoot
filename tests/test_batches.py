@@ -48,7 +48,7 @@ def test_all_questions_go_together_for_half_the_price(kind):
     result = agent.bulk(inputs, batch=True, save="out.jsonl")
     assert result.outputs == [f"<found {i}>" for i in inputs], result.failed[:1]
     assert [len(b["lines"]) for b in there.batches.values()] == [30, 30]  # the questions, and then the results
-    price = {"claude": 2 * (1 + 0.5), "gpt": 2 * (0.005 + 0.025), "gemini": 2 * (0.375 + 0.1875)}.get(kind)
+    price = {"claude": 2 * (1 + 0.5), "gpt": 2 * (0.005 + 0.025), "gemini": 2 * (0.125 + 0.075)}.get(kind)
     assert result.items[0].cost == (None if price is None else pytest.approx(price))
     assert there.deleted  # nothing of it stays there
     # A second time, everything is in the file.

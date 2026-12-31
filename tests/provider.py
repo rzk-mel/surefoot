@@ -8,7 +8,7 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-MODELS = {"claude": "claude-sonnet-5-6", "gpt": "gpt-6-luna", "gemini": "gemini-3.8-flash", "mistral": "small"}
+MODELS = {"claude": "claude-sonnet-5-6", "gpt": "gpt-6-luna", "gemini": "gemini-3.1-flash-lite", "mistral": "small"}
 
 
 def text_of(body):

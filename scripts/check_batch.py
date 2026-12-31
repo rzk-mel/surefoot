@@ -1,7 +1,7 @@
 """Try bulk(batch=True) with a real provider: python scripts/check_batch.py gemini-3.1-flash-lite
 
-It asks three small questions, each with a tool, so there are two batches. It can take from a minute to a day. If you stop
-it, the same command goes on.
+It asks three small questions, each with a tool, so there are two batches. It can take from a minute to a day. If you
+stop it, the same command goes on.
 """
 
 import sys

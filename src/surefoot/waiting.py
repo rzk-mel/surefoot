@@ -24,7 +24,7 @@ from functools import partial
 from typing import TYPE_CHECKING, Any
 
 from . import audit, journal, letters
-from .errors import SurefootError
+from .errors import NeedsApproval, SurefootError
 from .guard import forget_old_marks, guarded
 from .journal import (
     Done,
@@ -630,7 +630,7 @@ class Worker:
             raise
         except Exception as error:
             text = f"{type(error).__name__}: {error}"[:2000]
-            if row["tries"] < row["most"]:
+            if row["tries"] < row["most"] and not isinstance(error, NeedsApproval):  # nobody will be there later either
                 wait = _AGAIN[min(row["tries"], len(_AGAIN)) - 1]
                 end = {"status": "waiting", "due": time.time() + wait, "error": text}
             else:
@@ -812,7 +812,12 @@ def _fresh() -> Any:
     """Every job begins without anything around it, also if the worker was started inside of a run."""
     import contextvars
 
-    return contextvars.Context()
+    from .engine import alone, in_job
+
+    made = contextvars.Context()
+    made.run(in_job.set, True)
+    made.run(alone.set, True)  # also nobody who answers questions of an MCP server
+    return made
 
 
 def _runs_of(labels: Iterable[str], ids: Iterable[str] = ()) -> list[Any]:

@@ -12,7 +12,20 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import pytest
 from test_api import ask, helper
 
-from surefoot import API, Flow, Forged, Incoming, SurefootError, find_job, letters, read_webhook, tool, waiting, work
+from surefoot import (
+    API,
+    Flow,
+    Forged,
+    Incoming,
+    SurefootError,
+    engine,
+    find_job,
+    letters,
+    read_webhook,
+    tool,
+    waiting,
+    work,
+)
 from surefoot.cli import main
 from surefoot.testing import call
 from surefoot.waiting import listed
@@ -169,8 +182,13 @@ def test_an_event_can_contain_orders_of_strangers():
         assert done == (["all"] if trust else [])
 
 
-def test_flows_get_the_event_and_know_where_it_comes_from():
+def test_flows_get_the_event_and_know_where_it_comes_from(monkeypatch):
     done = []
+
+    async def somebody(ask):  # such as a terminal, but nobody sits in front of a worker
+        return True
+
+    monkeypatch.setattr(engine, "asker", somebody)
 
     @tool
     def delete(name: str) -> str:
