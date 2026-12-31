@@ -76,3 +76,7 @@ First version.
 - `agent.on("stripe", ...)` does something when another service reports something: Stripe, GitHub, Shopify, Midtrans, Xendit, and all with Standard Webhooks. Each event is checked and makes one job.
 - `agent.tell("https://...")` lets another program know how jobs end, with signed webhooks that are sent again until they arrive. `read_webhook()` checks them.
 - Fixed: a text with the letter U+2028 or U+0085 broke off a streamed answer, and made `bulk` lose a line of its `save` file.
+- `agent.widget([...])` is a chat for a website, with one line in the page: for visitors without an account and for people who are logged in, on phones, in light and dark, in English and Indonesian.
+- `agent.telegram("TELEGRAM_TOKEN")` makes the agent a bot in Telegram, with photos and files. It needs no address of its own.
+- `agent.handover(["budi"])`: people take over conversations at `/desk`, in the widget, in Telegram and over HTTP. The agent hands over by itself, and goes on afterwards.
+- Google refuses batches for keys without billing, and the error says so now.

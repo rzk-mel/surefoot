@@ -85,6 +85,7 @@ def test_only_the_people_of_the_agent(keys):
     assert error(post(api, path, {"do": "say", "text": "x"}, keys["eka"])) == (404, "unknown")
     for wrong in ({"do": "x"}, {"do": "say"}, {"do": "say", "text": " "}, {}):
         assert error(post(api, path, wrong, keys["budi"])) == (400, "wrong")
+    assert "/desk/chats/{id}" in ask(api, "GET", "/openapi.json", keys["ani"]).json()["paths"]
     page = ask(api, "GET", "/desk")
     assert page.status_code == 200
     assert "frame-ancestors 'none'" in page.headers["content-security-policy"]

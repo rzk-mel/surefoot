@@ -1041,6 +1041,17 @@ def describe(api: API) -> dict[str, Any]:
     paths["/doubts"] = {"get": does("doubts", "What waits after a crash", content(thing(doubts=many(doubt))))}
     said = thing(["answer"], answer={"enum": ["done", "again", "stop"]}, result={}, key=text)
     paths["/doubts/{id}"] = {"post": does("decide_doubt", "Say what to do", content(doubt), said, "202", ["id"])}
+    if any(getattr(a, "people", None) for a in api.apps.values()):
+        line = thing(role=text, text=text, name=text, files=many(text))
+        talk = thing(id=text, agent=text, person=text, status={"enum": ["agent", "waiting", "person"]}, who=text,
+                     reason=text, changed=number, unread=number, last=text)  # fmt: skip
+        whole = thing(**talk["properties"], messages=many(line))
+        does_it = thing(["do"], do={"enum": ["take", "say", "back"]}, text=text, key=text)
+        paths["/desk/chats"] = {"get": does("desk", "Who waits for a person", content(thing(chats=many(talk))))}
+        paths["/desk/chats/{id}"] = {
+            "get": does("desk_chat", "One conversation", content(whole), None, "200", ["id"]),
+            "post": does("desk_do", "Take it over, answer, or give it back", content(whole), does_it, "200", ["id"]),
+        }
     from . import __version__
 
     made: dict[str, Any] = {"openapi": "3.1.0", "info": {"title": "surefoot", "version": __version__}, "paths": paths}

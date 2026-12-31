@@ -776,11 +776,11 @@ def _serve(args: argparse.Namespace) -> None:
               f"{'this program' if api.work else f'a worker: surefoot work {args.file}, or serve with --work'}.",
               file=sys.stderr)  # fmt: skip
     chats = [(n, a) for n, a in api.apps.items() if getattr(a, "site", None)]
-    host = "localhost" if args.host in ("127.0.0.1", "localhost", "::1", "0.0.0.0") else args.host
-    here = f"http://{host}:{args.port or int(os.environ.get('PORT') or 8000)}"
+    here = f"http://localhost:{args.port or int(os.environ.get('PORT') or 8000)}"
     for name, app in chats:
         print(f"Try the chat of {name}: {here}/widget/{name}/try", file=sys.stderr)
-        if not app.limits or not any(app.limits.totals.values()):
+        limits = getattr(app, "limits", None)
+        if not limits or not any(limits.totals.values()):
             print(f"Everybody can use it and spend your money. Give {name} limits=Limits(total_per_day=5), in dollars.",
                   file=sys.stderr)  # fmt: skip
     if any(getattr(a, "people", None) for a in api.apps.values()):

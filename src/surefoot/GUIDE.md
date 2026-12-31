@@ -773,6 +773,7 @@ curl localhost:8000/agents/shop/runs -H "Authorization: Bearer $KEY" -H "Content
 | `GET` or `DELETE /agents/NAME/chats/ID` | What was said in a chat. Or forget it |
 | `GET /approvals`, `POST /approvals/ID` | What waits for the person with this key. `{"yes": true}`, or `{"yes": false, "reason": "..."}` |
 | `GET /doubts`, `POST /doubts/ID` | What a server or worker was doing when it died. `{"answer": "done"}`, with `result` if you know it, `"again"` or `"stop"` |
+| `GET /widget.js`, `GET /desk` | The chat for a website, and the page where people take over: see "Where people talk to it" |
 | `GET /agents`, `GET /openapi.json` | What there is, also in the form from which tools make a client for your language |
 | `GET /health`, `GET /ready` | For load balancers, without a key |
 
@@ -846,6 +847,64 @@ const answer = await server.run("shop", "Where is order 7?", { chat: "1", onText
 
 In your own code, `agent.chat(user="ani", id="1")` is the same chat, and goes on in any program. Chats are deleted 90 days after
 the last message, by servers with `keep_chats="90d"`, and with `surefoot forget`. With `mask=` they are encrypted.
+
+## Where people talk to it
+
+```python
+from surefoot import Agent, Limits
+
+shop = Agent("You help customers of a shop.", name="shop", tools=[find_order], limits=Limits(total_per_day=5))
+
+shop.widget(["https://shop.example"], texts={"title": "Shop", "hello": "Hi! Ask me about your order."})
+shop.telegram("TELEGRAM_TOKEN", hello="Hi! Ask me about your order.")
+shop.handover(["budi", "sari"])
+```
+
+### On a website
+
+`surefoot serve app.py`, and look at it at `http://localhost:8000/widget/shop/try`. Then one line in your own page:
+
+```html
+<script src="https://agents.example.com/widget.js" data-agent="shop" async></script>
+```
+
+- Everybody who opens the page can use it, without a key. **Give the agent `limits=Limits(total_per_day=5)`**, in dollars, and only tools
+  that are meant for strangers. `per_minute=10` messages from one address and `longest=4000` letters are the most.
+- Each browser has a conversation of its own, and nobody else can read it. It goes on when the visitor comes back.
+- `origins`, the first argument, are the websites that may show it. The page of the server itself always may.
+- It speaks English and Indonesian, as the page or the browser does: `data-lang="id"`. `texts={...}` changes single words, and
+  `color="#0a7d5a"` the color. Text of the model can never become a part of your page.
+- For people who are logged in on your website: `window.surefoot = { token: async () => "their login token" }` before the script, and
+  `API(identity=CompanyLogin(...))`. Then the agent works for that person, and they have one conversation everywhere.
+- If your website has a Content-Security-Policy, allow the address of the server in `script-src` and `connect-src`.
+- Behind more than one proxy, such as a CDN and a load balancer, `API(proxies=2)` says so. Otherwise all visitors look like one.
+
+### In Telegram
+
+Write `/newbot` to @BotFather in Telegram, and set the token that you get: `export TELEGRAM_TOKEN=...`. Then `surefoot work app.py` runs the
+bot, also on your laptop, because it needs no address. `surefoot serve app.py --work` does it, too.
+
+- It answers in private conversations, not in groups. It reads texts, photos and files of up to 20 MB, and sends pictures and files.
+- `/start` says `hello`, and `/new` begins again. `only=[123456, "ani"]` lets only these people in. Others are told their number, so that you
+  can add it. `per_minute=20` messages of one person are the most.
+- The user is `telegram-123456`, for limits, memory and `surefoot forget`.
+- No message is lost if a worker dies, and no tool runs twice. If the connection breaks at the wrong moment, the same answer can come twice,
+  because Telegram has no way to prevent that.
+- Start as many workers as you like. One of them asks Telegram, and all of them answer. Each agent needs a bot of its own.
+
+### When a person takes over
+
+With `handover([...])`, the agent gets the tool `ask_a_person`. It hands over if somebody wants a person, is upset, or needs something
+that it cannot do. The widget also has a button for it.
+
+- **The desk** is at `/desk` of `surefoot serve`: who waits, the whole conversation, and an answer. Log in with a key, `surefoot key add budi`, and only
+  the people in the list can. They can also take a conversation that nobody has handed over.
+- While a person has it, the agent is silent. "Give back" lets it answer again, and it knows what was said meanwhile. If no person writes
+  anything for `back="12h"`, it answers again by itself.
+- `notify=` is a function that is called when somebody is needed, for example to send an e-mail. It gets a dict with `id`, `agent`, `person` and `reason`.
+- It works for the widget, for Telegram, and for chats over HTTP. There, a message that waits for a person gets `"person": true` and no text.
+- For a desk of your own: `GET /desk/chats`, `GET /desk/chats/ID`, and `POST /desk/chats/ID` with `{"do": "take"}`, `{"do": "say", "text": "..."}` or
+  `{"do": "back"}`.
 
 ## In containers
 
