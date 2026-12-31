@@ -1,3 +1,4 @@
+import asyncio
 import json
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -220,3 +221,53 @@ def test_langchain_tools():
     assert [t.ask for t in agent.tools.values()] == [False, True]
     with pytest.raises(SurefootError, match="not a LangChain tool"):
         from_langchain(print)
+
+
+def key_of(seen):
+    return {k.lower(): v for k, v in seen[2].items()}.get("idempotency-key")
+
+
+@pytest.mark.parametrize("listed", [True, False])
+def test_a_request_is_repeated_with_the_same_key(api, listed):
+    """The service can then see that it is the same payment, also if the program has died."""
+    from test_journal import die
+
+    url, seen = api
+    post = {"operationId": "pay", "requestBody": {"content": {"application/json": {"schema": {"type": "object"}}}}}
+    if listed:
+        header = {"name": "Idempotency-Key", "in": "header", "required": True, "schema": {"type": "string"}}
+        post["parameters"] = [header]
+    spec = {"openapi": "3.1.0", "paths": {"/pay": {"post": post, "get": {"operationId": "look"}}}}
+
+    def agent():
+        source = from_openapi(spec, base_url=url, once="" if listed else "Idempotency-Key")
+        model = Scripted(lambda r: "done" if r.messages[-1]["role"] == "tool" else call("pay", body={"to": "ani"}))
+        model.answers *= 9
+        return Agent(name="payer", model=model, tools=[source], approve="auto", durable=True)
+
+    keys, twice = set(), 0
+    for moment in range(1, 5):
+        seen.clear()
+        try:
+            run = die(agent(), moment=moment)
+        except BaseException:  # it has never begun, or was over before
+            continue
+        agent().resume(run)
+        sent = [key_of(s) for s in seen]
+        assert len(set(sent)) == 1
+        assert len(sent[0]) == 48
+        twice += len(sent) == 2
+        keys |= set(sent)
+    assert twice
+    assert len(keys) > 1  # every payment has its own
+
+    made = agent()
+    asyncio.run(made.load())
+    assert "Idempotency-Key" not in str(made.tools["pay"].schema)
+    assert made.tools["pay"].after_crash == "again"
+    assert made.tools["look"].after_crash == "waits"  # not named in read=
+    seen.clear()
+    made.tools["pay"](body={})
+    assert key_of(seen[0])
+    with pytest.raises(SurefootError, match="name of a header"):
+        from_openapi(spec, once="a: b")

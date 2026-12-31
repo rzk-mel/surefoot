@@ -70,9 +70,11 @@ def die(app, given="Go", moment=0, **extra):
 
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(journal.Journal, "change", change)
+        # A heart that never beats, or its last beat for the "dead" run can still be on its way when somebody looks.
+        patch.setattr(journal, "BEAT", 3600)
+        patch.setattr(journal, "_heart", journal._Heart())
         with pytest.raises(BaseException):  # noqa: B017
             app.run(given, **extra)
-    journal._heart.journals.clear()
     [left] = app.interrupted()
     assert left.status == "running"
     return left.id

@@ -239,6 +239,7 @@ result.files  # what the code has written
   rights, and with limits for time, memory, processes and disk. Without Docker or Podman it does not run at all.
 - `image=` is one of your own with pandas and the like; the normal one has only Python. It is fetched once.
 - `network=True` lets the code reach the internet and your network, so every run asks first.
+- In the containers of `surefoot docker` there is no engine. It adds its own containers for this: see "In containers".
 - A container shares the kernel with your computer. For code of strangers, `runtime="runsc"` (gVisor) is a stronger wall.
 
 ### Ask less after an agent has been right
@@ -642,6 +643,10 @@ agent.resume_all()  # when your program starts: go on with everything that was i
   asks your function, which gets the arguments that it names, and `key`. It returns the result, `True` if that is not known,
   or `None` if it was not done. For steps: `flow.step(..., repeat=True)`; a step with `retry` may run again anyway.
   For tools from outside: `MCP(..., repeat=["set_status"])`, `from_openapi(..., repeat=["PUT", "DELETE"])`.
+- Many services take a key with each request and do nothing twice for the same one, such as `Idempotency-Key`. `from_openapi`
+  sends it by itself if the description lists this header, or with `once="Idempotency-Key"`, and those tools simply run again.
+  Look how long the service remembers its keys, because a run that waits longer than that could do it twice.
+- `surefoot tools app.py`, `surefoot serve` and `surefoot work` name the tools that would wait for you.
 - `call_id()` inside of a tool or step is a key that stays the same when it is repeated. Many payment services take one.
 - `resume_all()` returns the same as `bulk`: `.outputs`, and `.failed` for runs that need somebody. It leaves runs alone that
   are at work in another program. For 30 seconds after the last sign of life it is not sure, and waits (6 on the same computer).
@@ -764,6 +769,30 @@ api = API(
   has it, or keys can be read on the way. `PORT` is respected.
 - `API(...)` is a normal ASGI app. In FastAPI: `app.mount("/ai", api)`, with `await api.start()` and `await api.stop()` in its lifespan.
 
+**Clients**, so that you do not have to write this yourself. They read the stream, and if an answer gets lost, they send messages in
+a chat and jobs again, with a key by themselves:
+
+```python
+from surefoot import Client
+
+client = Client("https://agents.example.com", key)
+client.run("shop", "Where is order 7?", chat="1")["text"]  # or: for event in client.stream(...)
+job = client.later("shop", "Write the report", delay="2h")
+client.job(job["id"], wait=60)["status"]
+```
+
+```js
+import { Surefoot } from "./surefoot.js"; // `surefoot client` writes this file. No packages needed
+
+const server = new Surefoot("https://agents.example.com", () => loginToken);
+const answer = await server.run("shop", "Where is order 7?", { chat: "1", onText: (text) => show(text) });
+```
+
+- In Python, each one has an async form: `arun`, `astream`, `alater`, `ajob`, `acancel`, `amessages`, `aforget`, `awaiting`, `adecide`.
+- A run without a chat is not sent again if its answer gets lost, because it could do something twice. You get an error then.
+- `ServerError` has `status` and `type`. While a stream is read, the event `again` means that the text now comes from its beginning.
+- Whoever opens a website can read what is in it. Give it the login token of that person, and never a key of a service.
+
 In your own code, `agent.chat(user="ani", id="1")` is the same chat, and goes on in any program. Chats are deleted 90 days after
 the last message, by servers with `keep_chats="90d"`, and with `surefoot forget`. With `mask=` they are encrypted.
 
@@ -779,12 +808,18 @@ docker compose exec server surefoot key add ani
   starts. If a worker dies, the other one goes on with its work.
 - The secrets in `.env` are made for you. Keep a copy: without them, the data cannot be opened. The file gets neither into git
   nor into the image.
-- Port 8000 is only open on that computer. Put Caddy, nginx or the tunnel of your cloud in front of it for HTTPS.
+- **HTTPS**: `surefoot docker app.py --domain agents.example.com` adds Caddy, which gets a certificate and renews it. The domain has
+  to point to that computer, and its ports 80 and 443 have to be open. Without `--domain`, port 8000 is only open on that computer.
+  In a cloud that has HTTPS of its own, you do not need it.
+- **`Sandbox()`**: if your files use it, or with `--sandbox`, there are four more containers, which run the code of the model.
+  They have no network, no secrets and none of your files. Each one runs one piece of code and starts again, empty. More than four
+  at the same moment wait, up to two minutes: `replicas` in `compose.yaml`. After five quick ones, a container rests for some
+  seconds, because Docker slows down what ends all the time. `sandbox/Dockerfile` says which packages the code can import.
 - `docker compose up -d --build` again brings a new version. Tools at work may finish, the rest goes on in the new containers.
 - In a cloud, use its Postgres, and delete the service `database`. The same image is the server and, with the command
   `surefoot work app.py`, the worker. Have two workers or more. Where only requests start a container, let the clock of the
   cloud start `surefoot work app.py --once` every minute instead.
-- `Sandbox()` needs a container engine, and there is none inside of a container. Give the agent another way to run code there.
+- These containers for `Sandbox()` need Docker Compose. Services such as Cloud Run have nothing like them.
 
 ## Later, and again and again
 

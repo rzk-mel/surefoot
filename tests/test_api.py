@@ -783,6 +783,27 @@ def test_a_new_version_loses_nothing():
     assert logged("pay") == 1
 
 
+def test_what_waits_after_a_crash_is_said_before(capsys):
+    from surefoot.cli import _tell_waiting
+
+    @tool(ask=False)
+    def pay() -> str:
+        """Pay."""
+        return "x"
+
+    @tool(ask=False, was_done=lambda key: None)
+    def order() -> str:
+        """Order."""
+        return "x"
+
+    app = Flow("f").step("a", helper(tools=[pay, order]), prompt="Go")
+    _tell_waiting([app], jobs=False)
+    assert capsys.readouterr().err == ""  # it is not durable
+    _tell_waiting([app])
+    said = capsys.readouterr().err
+    assert "in the middle of pay, nobody knows" in said
+
+
 def test_the_command(tmp_path):
     main(["new", "shop"])
     Path("shop/app.py").write_text(

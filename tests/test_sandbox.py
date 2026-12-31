@@ -1,12 +1,18 @@
 """The wall is only tested with a real engine: SUREFOOT_REAL_SANDBOX=docker. Everything else works with an imitation."""
 
+import asyncio
 import os
+import shutil
 import subprocess
 import sys
+import tempfile
+import threading
+import time
+from pathlib import Path
 
 import pytest
 
-from surefoot import Agent, File, Sandbox, SurefootError
+from surefoot import Agent, File, Sandbox, SurefootError, sandbox
 from surefoot.testing import Scripted, call
 
 REAL = os.environ.get("SUREFOOT_REAL_SANDBOX", "")
@@ -127,6 +133,109 @@ def test_wrong_use():
                   {"runtime": "-x"}):  # fmt: skip
         with pytest.raises(SurefootError):
             Sandbox(**wrong)
+
+
+# -- the containers of `surefoot docker` ------------------------------------
+
+unix = pytest.mark.skipif(os.name == "nt", reason="needs sockets of Unix")
+BOX = """
+import sys, surefoot.box as b
+b._LONG = 0.5
+b.serve(sys.argv[1], sys.argv[2], b.INSIDE.replace("/tmp/said", sys.argv[2] + "/tmp/said"))
+"""
+
+
+@pytest.fixture
+def boxes(tmp_path, monkeypatch):
+    """Two boxes, each of which is started again when it ends, as Docker does it."""
+    folder = Path(tempfile.mkdtemp(dir="/tmp"))  # a socket cannot have a long path
+    folder.chmod(0o700)
+    monkeypatch.setenv("SUREFOOT_SANDBOX", str(folder))
+    over, now, env = threading.Event(), {}, dict(os.environ)  # tests change it at the same moment
+
+    def keep(n):
+        while not over.is_set():
+            home = Path(tempfile.mkdtemp(dir="/tmp"))
+            (home / "tmp").mkdir()
+            [f.chmod(0o777) for f in (home, home / "tmp")]
+            now[n] = subprocess.Popen([sys.executable, "-c", BOX, str(folder), str(home)], env=env)
+            now[n].wait()
+            shutil.rmtree(home, ignore_errors=True)
+
+    threads = [threading.Thread(target=keep, args=(n,)) for n in range(2)]
+    [t.start() for t in threads]
+    yield folder, now
+    over.set()
+    while any(t.is_alive() for t in threads):
+        [p.kill() for p in list(now.values())]
+        time.sleep(0.05)
+    shutil.rmtree(folder)
+
+
+@unix
+def test_boxes_run_code(boxes, monkeypatch):
+    monkeypatch.setenv("MY_SECRET", "hidden-value")
+    ran = Sandbox(files=[File(b"1,2", "data.csv")]).run(
+        "import os\nprint(open('data.csv').read(), 'MY_SECRET' in os.environ)\nopen('out.txt', 'w').write('done')"
+    )
+    assert (ran.text, ran.ended, [(f.name, f.data) for f in ran.files]) == ("1,2 False\n", 0, [("out.txt", b"done")])
+    assert "ZeroDivisionError" in Sandbox().run("1/0").text
+    ran = Sandbox(timeout=1).run("import time\nprint('begun', flush=True)\ntime.sleep(60)")
+    assert (ran.ended, ran.text) == (None, "begun\n")
+    assert len(Sandbox().run("print('x' * 100_000)").text) <= 20_001
+
+
+@unix
+def test_more_code_than_boxes(boxes):
+    async def go():
+        return await asyncio.gather(*(Sandbox().arun(f"print({n})") for n in range(14)))
+
+    assert [r.text for r in asyncio.run(go())] == [f"{n}\n" for n in range(14)]
+
+
+@unix
+def test_a_box_that_dies(boxes, monkeypatch):
+    folder, now = boxes
+    ran = Sandbox().run("import os, signal\nos.kill(os.getppid(), signal.SIGKILL)")
+    assert ran.text.startswith("[it")
+    for process in list(now.values()):
+        process.kill()  # what is left of them in the folder is no box
+    assert Sandbox().run("print(1)").text == "1\n"
+    monkeypatch.setattr(sandbox, "_PATIENCE", 0.3)
+    monkeypatch.setenv("SUREFOOT_SANDBOX", str(folder / "nothing"))
+    with pytest.raises(SurefootError, match="No sandbox container is free"):
+        Sandbox().run("print(1)")
+
+
+@unix
+def test_who_does_not_wait_any_more_ends_the_code(boxes, project):
+    async def go():
+        code = f"import time\ntime.sleep(3)\nopen({str(project / 'late')!r}, 'w').write('x')"
+        task = asyncio.create_task(Sandbox().arun(code))
+        await asyncio.sleep(1.5)
+        task.cancel()
+        await asyncio.wait([task])
+        await asyncio.sleep(3)
+
+    asyncio.run(go())
+    assert not (project / "late").exists()
+
+
+@unix
+def test_what_a_box_does_not_have(boxes, monkeypatch):
+    with pytest.raises(SurefootError, match="have no network"):
+        Sandbox(network=True).run("print(1)")
+    monkeypatch.setattr(sandbox, "_told", False)
+    with pytest.warns(UserWarning, match="image, memory of Sandbox"):
+        Sandbox(image="mine", memory="1g").run("print(1)")
+
+
+@pytest.mark.skipif(os.name == "nt" or os.getuid() != 0, reason="needs to be root, as in the container")
+def test_the_code_cannot_reach_the_folder_of_the_boxes(boxes):
+    folder, _ = boxes
+    ran = Sandbox().run(f"import os\nprint(os.getuid(), os.getgroups())\nos.listdir({str(folder)!r})")
+    assert ran.text.startswith("65534 []")
+    assert "PermissionError" in ran.text
 
 
 # -- the wall --------------------------------------------------------------

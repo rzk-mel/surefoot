@@ -1067,7 +1067,7 @@ class _Loop:
             if begun and before:
                 again, value, changed = await self._doubt(tool, args, before, where)
                 blind = bool(changed)
-            careful = tool.effect != "read" and not tool.repeat and not tool.hands_over and tool is not self.help
+            careful = tool.after_crash != "again" and tool is not self.help
             if again:
                 if run.kept and careful:
                     await run.kept.save(calls=[(where, "started", {"tool": name, "args": args})])

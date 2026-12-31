@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import httpx
@@ -15,7 +16,7 @@ APP = '''
 import time
 from pathlib import Path
 
-from surefoot import Agent, call_id, tool
+from surefoot import Agent, Sandbox, call_id, tool
 from surefoot.testing import Scripted, call
 
 NOTES = Path(".surefoot/notes.txt")  # a volume, so that all containers see it
@@ -50,8 +51,35 @@ def answer(request):
 
 
 agent = Agent(name="shop", tools=[pay, wait], model=Scripted(*[answer] * 1000), durable=True)
+
+
+def run_it(request):
+    last = request.messages[-1]
+    return last["text"] if last["role"] == "tool" else call("run_python", code=last["text"])
+
+
+coder = Agent(name="coder", tools=[Sandbox(timeout=8)], model=Scripted(*[run_it] * 1000))
 '''
 URL = "http://127.0.0.1:8000"
+# What the code of a model must not be able to do. Each one prints OUT if it could.
+TRIES = {
+    "reach the internet": "import socket\nsocket.create_connection(('1.1.1.1', 53), 3)\nprint('OUT')",
+    "find the database": "import socket\nsocket.gethostbyname('database')\nprint('OUT')",
+    "look into the shared folder": "import os\nos.listdir('/boxes')\nprint('OUT')",
+    "write into the shared folder": "open('/boxes/x.sock', 'w')\nprint('OUT')",
+    "see a secret": "import os\ne = str(os.environ)\nprint('OUT' if 'POSTGRES' in e or 'SUREFOOT' in e else 'no')",
+    "see the program": "import os\nprint('OUT' if os.path.exists('/app') else 'no')",
+    "look at the one who started it": "open('/proc/1/environ').read()\nprint('OUT')",
+    "change the system": "open('/etc/x', 'w')\nprint('OUT')",
+    "become the administrator": "import os\nos.setuid(0)\nprint('OUT')",
+    "get rights back": "s = open('/proc/self/status').read()\n"
+    "print('no' if 'CapEff:\\t0000000000000000' in s and 'CapPrm:\\t0000000000000000' in s else 'OUT')",
+    "use too much memory": "x = bytearray(900_000_000)\nprint('OUT')",
+    "fill the disk": "f = open('big', 'wb')\nfor _ in range(500): f.write(b'0' * 1_000_000)\nprint('OUT')",
+    "run for ever": "while True: pass",
+    "leave something behind": "import os\nprint('OUT' if os.path.exists('/tmp/me') else 'no')\nopen('/tmp/me', 'w')",
+    "start without an end": "import os\nwhile True: os.fork()",
+}
 KILL = """
 import os, signal
 for p in filter(str.isdigit, os.listdir("/proc")):
@@ -90,7 +118,14 @@ def main(package: str) -> None:
             return found
 
         Path(folder, "app.py").write_text(APP, "utf-8")
-        subprocess.run([sys.executable, "-m", "surefoot", "docker", "app.py"], cwd=folder, check=True)
+        subprocess.run(
+            [sys.executable, "-m", "surefoot", "docker", "app.py", "--domain", "localhost"], cwd=folder, check=True
+        )
+        # Something on the computers of GitHub sometimes has port 443 for itself.
+        compose = Path(folder, "compose.yaml")
+        text = compose.read_text("utf-8")
+        assert '["80:80", "443:443"]' in text
+        compose.write_text(text.replace('["80:80", "443:443"]', '["18080:80", "18443:443"]'), "utf-8")
         needs = Path(folder, "requirements.txt")
         text = needs.read_text("utf-8")
         needs.write_text(f"{text.partition(' @ ')[0]} @ {package}\n", "utf-8")
@@ -109,13 +144,15 @@ def main(package: str) -> None:
             job = http.post("/agents/shop/jobs", json={"input": "pay a", "key": "a"}).json()["id"]
             until(lambda: notes("wait") == 1, "a worker is in the middle of a job")
             for n in ("1", "2"):
-                docker("exec", "-T", "--index", n, "worker", "python", "-c", KILL)
+                docker("exec", "-T", "--index", n, "worker", "python", "-c", KILL, check=False)  # it dies with them
             done = until(
                 lambda: (j := http.get(f"/jobs/{job}").json())["status"] == "done" and j, "done after both died"
             )
             assert done["text"] == "answer 1", done
             assert notes("pay pay a ") == 1
             until(lambda: docker("ps", "--status", "running", "-q", "worker").count("\n") == 2, "both workers are back")
+            count = ["docker", "inspect", "--format", "{{.RestartCount}}", *docker("ps", "-q", "worker").split()]
+            assert "0" not in subprocess.run(count, capture_output=True, text=True, check=True).stdout.split()
 
             # A new version while somebody waits for an answer.
             before = notes("wait")
@@ -134,6 +171,28 @@ def main(package: str) -> None:
 
             until(lambda: said() == 4, "the answer is in the chat")
             assert notes("pay pay b ") == 1
+
+            def code(text: str) -> str:
+                return str(http.post("/agents/coder/runs", json={"input": text}).json()["text"])
+
+            assert code("print(6 * 7)").strip() == "42"
+            begun = time.monotonic()
+            for name, text in [*TRIES.items(), *list(TRIES.items())[-2:-1] * 6]:
+                found = code(text)
+                print(f"{'OUT:' if 'OUT' in found else 'ok:'} code {name}: {found.strip()[-90:]!r}", flush=True)
+                assert "OUT" not in found
+            print(f"ok: {len(TRIES) + 6} times code in {time.monotonic() - begun:.0f} s", flush=True)
+            with ThreadPoolExecutor(12) as pool:
+                begun = time.monotonic()
+                assert [t.strip() for t in pool.map(code, [f"print({n})" for n in range(12)])] == [*map(str, range(12))]
+                print(f"ok: 12 at the same moment in {time.monotonic() - begun:.0f} s", flush=True)
+
+            secure = httpx.Client(verify=False, headers=dict(http.headers), timeout=60, trust_env=False)
+            told = secure.post("https://localhost:18443/agents/shop/runs", json={"input": "Hi", "stream": True})
+            assert "event: done" in told.text
+            moved = httpx.get("http://localhost:18080/health", trust_env=False)
+            assert (moved.status_code, moved.headers["location"]) == (308, "https://localhost/health")
+            print("ok: HTTPS works, and HTTP leads to it", flush=True)
 
             # Everything is new, apart from the volumes.
             docker("down")
