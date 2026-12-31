@@ -214,10 +214,11 @@ class Flow(Runnable):
     # -- running -----------------------------------------------------------
 
     def _start(self, given: Any, emit: Emit | None, **extra: Any) -> tuple[Run, Awaitable[FlowResult]]:
-        user, chat = extra.pop("user", None), extra.pop("_chat", None)
+        user, chat, durable = extra.pop("user", None), extra.pop("_chat", None), extra.pop("_durable", False)
         if extra:
             raise TypeError(f"unknown argument {next(iter(extra))!r}")
         run = Run("flow", self.name, "", given, emit, user)
+        run.durable = durable
         if chat:
             chat.join(run)
         return run, self._begin(given, run)
@@ -239,12 +240,13 @@ class Flow(Runnable):
     async def _go(self, given: Any, run: Run) -> FlowResult:
         started = time.perf_counter()
         try:
-            question = dumps(given) if self.durable or job.get() or (run.above and run.above.kept) else ""
+            keeps = self.durable or run.durable or job.get() or (run.above and run.above.kept)
+            question = dumps(given) if keeps else ""
         except (TypeError, ValueError):
             raise SurefootError(f"A durable flow cannot write down its input, a {type(given).__name__}.") from None
         if run.before:
             await run.before()
-        async with around(run, self.durable, question):
+        async with around(run, self.durable or run.durable, question):
             state, output, stopped = await self._drive(given, run)
             if run.kept and (run.kept.where or run.kept.job):
                 await run.kept.save(run.kept.state | {"numbers": run.numbers(), "over": True}, status="done")
@@ -341,7 +343,7 @@ class Flow(Runnable):
                         continue
                     if run.kept:
                         last = where
-                        kept_value = keepable(output, self._kind(name), f"Step {name!r} returned")
+                        kept_value = self._keepable(output, name, run)
                         calls.append((where, "done", {"value": kept_value}))
                     if run.halted and not run.paused:
                         continue
@@ -420,6 +422,15 @@ class Flow(Runnable):
 
     def _pick(self, function: Callable[..., Any], state: dict[str, Any]) -> dict[str, Any]:
         return {n: state if n == "state" else state.get(n) for n in self._arguments(function, "A function")}
+
+    def _keepable(self, output: Any, name: str, run: Run) -> str:
+        try:
+            return keepable(output, self._kind(name), f"Step {name!r} returned")
+        except SurefootError as error:
+            if self.durable or not run.durable:
+                raise
+            why = "The API writes down flows, so that they go on after a crash. API(durable=False) does not do that."
+            raise SurefootError(f"{error} {why}") from None
 
     async def _work(self, step: _Step, state: dict[str, Any], run: Run, where: str, doubt: Any) -> Any:
         place.set(where)  # this is a task of its own

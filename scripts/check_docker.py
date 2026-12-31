@@ -53,7 +53,7 @@ def answer(request):
     return f"answer {len(asked)}"
 
 
-agent = Agent(name="shop", tools=[pay, wait], model=Scripted(*[answer] * 1000), durable=True)
+agent = Agent(name="shop", tools=[pay, wait], model=Scripted(*[answer] * 1000))
 
 
 def run_it(request):

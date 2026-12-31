@@ -176,6 +176,7 @@ class Run:
         self.recorder: Recorder | None = recorder()
         self.full = settings().record == "full"
         self.kept: Kept | None = None  # what is written down, if it has to survive a crash
+        self.durable = False  # also if the agent does not say so
         self.before: Callable[[], Awaitable[None]] | None = None  # for the chat that waits for this run
         self.after: Callable[[Result], Awaitable[None]] | None = None
         self.pausing = False
@@ -501,7 +502,7 @@ async def run_agent(agent: Agent, given: Message, history: list[Message], run: R
     if run.before:
         await run.before()
     try:
-        async with running(run, agent.durable, f"{given['text']}{history and dumps(history)}"):
+        async with running(run, agent.durable or run.durable, f"{given['text']}{history and dumps(history)}"):
             if run.kept and run.kept.status == "done":  # an agent inside, whose answer is known already
                 result = _known_result(agent, run)
             else:
@@ -1067,7 +1068,7 @@ class _Loop:
             if begun and before:
                 again, value, changed = await self._doubt(tool, args, before, where)
                 blind = bool(changed)
-            careful = tool.after_crash != "again" and tool is not self.help
+            careful = (tool.after_crash != "again" or tool.once_for > 0) and tool is not self.help
             if again:
                 if run.kept and careful:
                     await run.kept.save(calls=[(where, "started", {"tool": name, "args": args})])
@@ -1157,7 +1158,8 @@ class _Loop:
         self, tool: Tool, args: dict[str, Any], before: dict[str, Any], where: str
     ) -> tuple[bool, Any, str]:
         """The tool was running when the program died. Returns whether to run it again, or else what it has returned."""
-        if tool.repeat:
+        # The clocks of two servers are never quite the same, so not to the last moment.
+        if tool.repeat and (not tool.once_for or time.time() - before["at"] < tool.once_for * 0.9):
             return True, None, ""
         key = f"{self.run.id}-{where}"
         if tool.was_done:

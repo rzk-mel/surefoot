@@ -438,6 +438,28 @@ def test_a_request_without_a_chat_that_is_sent_again():
     assert post(api, path, {"input": "b", "key": "2"}, ani).status_code == 200
 
 
+def test_what_may_change_something_goes_on_after_a_crash():
+    @tool(ask=False)
+    def change() -> str:
+        """Change."""
+        return "x"
+
+    @tool(effect="read")
+    def look() -> str:
+        """Look."""
+        return "x"
+
+    flow = Flow("odd").step("a", lambda input: (1, 2))
+    worker = Agent(name="worker", description="Works.", tools=[change], model=Scripted("x"))
+    api = API(helper(tools=[look]), helper(tools=[change]).copy(name="b"), flow, public=True)
+    assert [api.keeps(a) for a in api.apps.values()] == [False, True, True]
+    assert API().keeps(helper(tools=[worker]))  # what the agents inside do counts, too
+    assert not API(durable=False).keeps(api.apps["b"])
+    answer = post(API(flow, public=True, details=True), "/agents/odd/runs", {"input": 1})
+    assert "API(durable=False)" in answer.text  # a tuple does not come back as one
+    assert post(API(flow, public=True, durable=False), "/agents/odd/runs", {"input": 1}).json()["output"] == [1, 2]
+
+
 def test_single_answers_are_kept_for_a_day(monkeypatch):
     agent = helper()
     agent.chat(user="ani", id="1").run("a")
@@ -462,7 +484,7 @@ def test_a_program_that_died_without_durable(monkeypatch):
 
     monkeypatch.setattr(chats, "_LEASE", 0)
     for number, (tools, answer) in enumerate((([pay], 409), ([look], 200), ([], 200))):
-        api, key = API(helper(tools=tools)), "k" * 24
+        api, key = API(helper(tools=tools), durable=False), "k" * 24
         api.identity = None
         body = {"input": "Go", "chat": f"{number}" * 24, "key": key}
         seen = []
@@ -931,8 +953,6 @@ def test_what_waits_after_a_crash_is_said_before(capsys):
         return "x"
 
     app = Flow("f").step("a", helper(tools=[pay, order]), prompt="Go")
-    _tell_waiting([app], jobs=False)
-    assert capsys.readouterr().err == ""  # it is not durable
     _tell_waiting([app])
     said = capsys.readouterr().err
     assert "in the middle of pay, nobody knows" in said

@@ -46,6 +46,7 @@ if TYPE_CHECKING:
     from .mcp import MCP as MCP
     from .memory import Memory as Memory
     from .models import OpenAICompatible as OpenAICompatible
+    from .openapi import Look as Look
     from .openapi import from_openapi as from_openapi
     from .persons import aexport as aexport
     from .persons import aforget as aforget
@@ -128,6 +129,7 @@ _HOME = {
     "Passage": "knowledge",
     "from_langchain": "langchain",
     "from_openapi": "openapi",
+    "Look": "openapi",
     "image_tool": "images",
     "tool": "tools",
     "used": "units",

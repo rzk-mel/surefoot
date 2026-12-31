@@ -190,7 +190,7 @@ agent.resume_all()  # when your program starts
 Every step is written down before the next one begins, so another program can go on where this one has died. What was done is
 not done again. If it died in the middle of a payment, nobody can know whether the money has left: surefoot does not guess,
 it asks. Tools can also answer that themselves, with `@tool(was_done=...)`, or give `call_id()` to the bank, which stays the
-same. A tool that writes into your own database needs none of this: with `@tool(db=connect)`, it is written exactly once.
+same. For Stripe, Adyen, Mollie, Midtrans and Resend, `from_openapi` does that by itself. A tool that writes into your own database needs none of this: with `@tool(db=connect)`, it is written exactly once.
 
 Our tests kill the program at every moment at which something is written, also with encrypted and sealed data, and let
 another one go on each time. They also take away everything that had not reached the disk yet, as a power failure would.

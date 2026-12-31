@@ -69,3 +69,6 @@ First version.
 - `@tool(db=connect)` and `flow.step(..., db=connect)`: what a tool writes into your own database is written exactly once, also after a crash.
 - Requests without a chat can have a `key`, too, and the clients send every request again if its answer gets lost.
 - `API(deciders=[...])`, `/doubts` and `client.doubts()`: people decide over HTTP what to do after a crash, one call at a time. `Agent(on_doubt=...)` tells them.
+- Agents and flows behind `surefoot serve` that may change something go on after a crash by themselves. `API(durable=False)` turns it off.
+- `from_openapi` knows that Stripe, Adyen, Mollie, Midtrans and Resend take a key for each request, and for how long. `look=` lets surefoot see by itself whether something was done at a service without such keys.
+- `from_openapi` can send forms, as Stripe wants them.

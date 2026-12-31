@@ -354,6 +354,7 @@ class Agent(Runnable):
         history: list[Message] | None = extra.pop("history", None)
         user, files = extra.pop("user", None), extra.pop("files", None)
         from_outside, chat = extra.pop("outside", False), extra.pop("_chat", None)
+        durable = extra.pop("_durable", False)
         if extra:
             raise TypeError(f"unknown argument {next(iter(extra))!r}")
         if not isinstance(given, str):
@@ -366,6 +367,7 @@ class Agent(Runnable):
         message: Message = {"role": "user", "text": given}
         if from_outside:
             message["origin"] = "the request"
+        run.durable = durable
         self._ready(run)
         if chat:
             chat.join(run)

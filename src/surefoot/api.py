@@ -19,7 +19,7 @@ from urllib.parse import parse_qs, unquote
 from . import audit, engine
 from .agent import Agent, AsyncStream, Runnable
 from .approvals import Approval, Case
-from .chats import ChatBusy, Kept, Unsure, shown
+from .chats import ChatBusy, Kept, Unsure, changes, shown
 from .chats import clean as clean_chats
 from .engine import Event
 from .errors import BadFile, BadValue, LimitReached, ModelError, SurefootError
@@ -66,6 +66,8 @@ class API:
         details: Also tell costs, the arguments of tools, and the texts of errors. Not for people you do not know.
         work: Also do the jobs of ``later()`` and ``every()`` in this program.
         keep_chats: How long a chat is kept after its last message.
+        durable: Agents and flows that may change something are written down step by step, as with ``durable=True``, so
+            that another server goes on with them after a crash. ``False`` leaves that to each of them.
         deciders: Names of people who may say over HTTP what to do if a server has died in the middle of a tool.
         doubt: As for ``resume()``: what to do if a server has died in the middle of a tool of a durable agent.
     """
@@ -74,7 +76,7 @@ class API:
                  services: Iterable[str] = (), origins: Iterable[str] = (), hosts: Iterable[str] = (),
                  parallel: int = 100, max_body: int = 25_000_000, details: bool = False, work: bool = False,
                  keep_chats: float | str = "90d", doubt: Any = None,
-                 deciders: Iterable[str] = ()) -> None:  # fmt: skip
+                 deciders: Iterable[str] = (), durable: bool = True) -> None:  # fmt: skip
         if public and identity:
             raise SurefootError("public=True lets everybody in, so identity= would do nothing.")
         for name, given in (("services", services), ("origins", origins), ("hosts", hosts), ("deciders", deciders)):
@@ -89,6 +91,7 @@ class API:
             )
         self.parallel, self.max_body, self.details, self.work = parallel, max_body, details, work
         self.keep_chats = seconds_of(keep_chats, "keep_chats")
+        self.durable = durable
         self.doubt, self.deciders = doubt, {d.casefold() for d in deciders}
         self.apps: dict[str, Runnable] = {}
         self.running, self.stopping, self.problem = 0, False, ""
@@ -111,6 +114,10 @@ class API:
             for one in inside(app):
                 _refuse_questions(one, "The API")
             self.apps[name] = app
+
+    def keeps(self, app: Runnable) -> bool:
+        """Whether its runs go on after a crash."""
+        return app.durable or (self.durable and changes(app))
 
     # -- ASGI --------------------------------------------------------------
 
@@ -171,7 +178,7 @@ class API:
         while True:
             for app in self.apps.values():
                 try:
-                    found = await app.ainterrupted() if app.durable else []
+                    found = await app.ainterrupted() if self.keeps(app) else []
                 except Exception:
                     log.exception("Unfinished runs cannot be looked at")
                     continue
@@ -458,7 +465,7 @@ class _Request:
             raise Wrong(400, "wrong", '"chat" has to be a text of up to 200 letters.')
         if user is None and len(id) < 20:  # whoever knows it can read the chat
             raise Wrong(400, "wrong", 'Without keys, "chat" has to be a long random text of 20 letters or more.')
-        return Kept(app, user, id)
+        return Kept(app, user, id, durable=self.api.keeps(app))
 
     async def _run(self, name: str) -> None:
         app, body = self._app(name), await self._body()
@@ -470,12 +477,13 @@ class _Request:
             raise Wrong(400, "wrong", 'Without keys of people, "key" has to be a random text of 20 letters or more.')
         if key:  # the same key with something else is a new message
             key = hashlib.sha256(json.dumps([key, given, [f.key for f in files]], default=str).encode()).hexdigest()
-            kept = kept or Kept(app, user, key, once=True)
+            kept = kept or Kept(app, user, key, once=True, durable=self.api.keeps(app))
         if self.api.stopping or self.api.running >= self.api.parallel:
             raise Wrong(503, "busy", "Too much is going on. Try again in a moment.", 2)
         self.api.running += 1
         try:
             extra: dict[str, Any] = {"files": files} if files else {}
+            extra |= {"_durable": True} if self.api.keeps(app) else {}
             if kept:
                 history = await asyncio.to_thread(kept.take, key)
                 extra |= {"_chat": kept} | ({"history": history} if history else {})

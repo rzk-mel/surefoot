@@ -65,7 +65,7 @@ def key_of(name: str, person: str, called: str) -> str:
 class Kept:
     """One conversation of one user with one agent. With ``once``, only the answer to one request without a chat."""
 
-    def __init__(self, agent: Runnable, user: Any, called: str, once: bool = False) -> None:
+    def __init__(self, agent: Runnable, user: Any, called: str, once: bool = False, durable: bool = False) -> None:
         from .wallet import name_of
 
         if not agent.name:
@@ -74,6 +74,7 @@ class Kept:
             raise SurefootError("The id of a chat must be a text of up to 200 letters.")
         self.agent, self.person, self.called = agent, "" if user is None else name_of(user), called
         self.id, self.owner = key_of(agent.name, self.person, called), ""
+        self.durable = durable or agent.durable
         if once:
             self.id, self.called = key_of(f"{agent._what} {agent.name}", self.person, f"once {called}"), ""
         self.answer: dict[str, Any] | None = None  # if the message had an answer already
@@ -105,7 +106,8 @@ class Kept:
                 if not row[4]:
                     self.answer = json.loads(opened(row[1], row[6]))
                     return _messages(row[1], row[0])
-                if row[4] != _SOON and _changes(self.agent, row[4]):
+                # What is written down has begun. Without that, it is only known that it may have.
+                if row[4] != _SOON and (known(row[4]) or (not self.durable and changes(self.agent))):
                     raise Unsure(_UNSURE)
             if row:
                 query = "update chats set owner = ?, seen = ?, run = ?, key = ? where id = ?"
@@ -190,16 +192,14 @@ def finish(run: str, result: Result) -> None:
             db.execute(query, (*(_closed(row[0], t) for t in texts), time.time(), found[0]))
 
 
-def _changes(app: Runnable, run: str) -> bool:
-    """Whether something may have been changed by a run that has ended without a word."""
+def changes(app: Runnable) -> bool:
+    """Whether a run may change something. Steps of a flow and tools that nobody has loaded yet are not known."""
     from .waiting import inside
 
-    if app.durable:
-        return known(run)  # or it has never begun
-    steps = getattr(app, "steps", {}).values()
-    if any(not s.repeat for s in steps if callable(s.work)):
+    if any(callable(s.work) for s in getattr(app, "steps", {}).values()):
         return True
-    return any(a.sources or any(t.after_crash != "again" for t in a.tools.values()) for a in inside(app))
+    return any(a.sources or any(t.effect != "read" and (t.hands_over or not t.quiet) for t in a.tools.values())
+               for a in inside(app))  # fmt: skip
 
 
 def shown(result: Result) -> dict[str, Any]:

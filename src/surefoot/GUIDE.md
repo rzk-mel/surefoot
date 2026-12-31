@@ -657,9 +657,17 @@ agent.resume_all()  # when your program starts: go on with everything that was i
   asks your function, which gets the arguments that it names, and `key`. It returns the result, `True` if that is not known,
   or `None` if it was not done. For steps: `flow.step(..., repeat=True)`; a step with `retry` may run again anyway.
   For tools from outside: `MCP(..., repeat=["set_status"])`, `from_openapi(..., repeat=["PUT", "DELETE"])`.
-- Many services take a key with each request and do nothing twice for the same one, such as `Idempotency-Key`. `from_openapi`
-  sends it by itself if the description lists this header, or with `once="Idempotency-Key"`, and those tools simply run again.
-  Look how long the service remembers its keys, because a run that waits longer than that could do it twice.
+- **Payments and e-mails at other services.** Which one of these fits depends on the service:
+  1. It takes a key with each request, and does nothing twice for the same one. `from_openapi` sends it by itself if the description
+     lists such a header, and for Stripe, Adyen, Mollie, Midtrans and Resend, whose documentation promises it. For others:
+     `once="Idempotency-Key"`. Services forget their keys, after minutes or days: surefoot knows it for these five, and
+     reckons with an hour for others, or with `once_for="24h"`. After that time it does not send again by itself.
+  2. It has no keys, but can find what was made. Then surefoot looks by itself:
+     `look={"createPayment": Look("findPayments", by="reference", put="body.reference")}`. It fills in a reference that the model
+     does not see, and searches for it after a crash. Take an operation that finds new things at once, and not a search
+     that is some minutes behind.
+  3. Twice does little harm, such as a reminder: `@tool(repeat=True)`.
+  4. None of these, such as e-mails over SMTP: write `was_done=`, or let a person decide.
 - `surefoot tools app.py`, `surefoot serve` and `surefoot work` name the tools that would wait for you.
 - `call_id()` inside of a tool or step is a key that stays the same when it is repeated. Many payment services take one.
 - `Agent(on_doubt=tell)`, also for `Flow`, calls your function with each new `Doubt`, for example to write somebody a message.
@@ -753,8 +761,8 @@ curl localhost:8000/agents/shop/runs -H "Authorization: Bearer $KEY" -H "Content
   end `done` with everything, or `error`. If the other side leaves, the run stops at its next step.
 - **Give every request its own `key`**, such as a random text that your app makes. If the answer gets lost on the way, send
   the same again: it is not done twice, and you get the answer that there is, or 409 while it is still being made. Errors are
-  answers, too, so a new try needs a new key. Without a chat, answers are kept for a day. If the server died in the middle and the
-  agent is not `durable`, nobody knows what was done, and you get 409 `unsure`, unless its tools only look things up.
+  answers, too, so a new try needs a new key. Without a chat, answers are kept for a day. With `API(durable=False)`,
+  nobody knows what was done if the server died in the middle, and you get 409 `unsure`, unless the tools only look things up.
 - Doubts can be decided by the people in `API(deciders=["budi"])`, and by nobody else. Each answer is for one call. They are
   written into the log of `surefoot audit`.
 - Every request needs a key, and the agent works for the person of that key, as with `user=`. Limits, memory, approvals and
@@ -782,7 +790,9 @@ api = API(
   the log of the server, and costs and the arguments of tools are not told. `details=True` tells them, for programs of your own.
 - Nobody sits in front of a server. Tools that ask need `approve="auto"`, a function, or `Approval(...)`. A request for something that waits
   for people keeps the connection open, so a job is better there.
-- **After a crash**, a server goes on with interrupted runs of `durable=True`, also those of other servers, and the answer gets into its chat.
+- **After a crash**, a server goes on with interrupted runs by itself. Agents and flows that may change something are written down for that,
+  also without `durable=True`, which takes about 3 ms for each step; `API(durable=False)` turns it off.
+  It takes up those of other servers, too, and the answer gets into its chat.
   `doubt=` is as for `resume()`. When a server is ended, it puts them down first, and whoever waits gets `restart`: the
   work goes on. Send it again only with the same `key`.
 - `--work` also does the jobs of `later()` and `every()` in the same program. More safety: `surefoot work app.py` beside it.
