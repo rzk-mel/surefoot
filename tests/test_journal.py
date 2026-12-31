@@ -482,7 +482,10 @@ def test_signs_of_life_from_another_program(project, monkeypatch):
 
 def test_two_programs_want_the_same_run(project, monkeypatch):
     monkeypatch.setattr(journal, "_QUIET", 0.3)
+    monkeypatch.setattr(journal, "BEAT", 3600)
     for _ in range(5):
+        # Its own heart, or the last beat for the run that has "died" can still be on its way.
+        monkeypatch.setattr(journal, "_heart", journal._Heart())
         agent = Agent(name="a", durable=True, model=Scripted("Hi", "Hi", "Hi"))
         id = die(agent, moment=1)
         ends = []
@@ -490,13 +493,13 @@ def test_two_programs_want_the_same_run(project, monkeypatch):
         def one(agent=agent, id=id, ends=ends):
             try:
                 ends.append(agent.resume(id).text)
-            except SurefootError:
-                ends.append(None)
+            except SurefootError as error:
+                ends.append(f"not: {error}")
 
         threads = [threading.Thread(target=one) for _ in range(4)]
         [t.start() for t in threads]
         [t.join() for t in threads]
-        assert sorted(ends, key=str) == ["Hi", None, None, None]
+        assert sorted(e.startswith("not") for e in ends) == [False, True, True, True], ends
 
 
 def test_the_last_words_of_a_dead_program_count(project, monkeypatch):

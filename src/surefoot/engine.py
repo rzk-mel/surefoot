@@ -52,6 +52,9 @@ LONGEST_ANSWER, SHORTEST_ANSWER = 32_000, 200  # tokens that are reckoned with i
 WAIT_FOR_MONEY = 30  # seconds for other runs to give back what they have set aside
 BACKOFF = 0.5  # seconds before the first retry, doubled every time
 RESULT_LIMIT = 60_000  # characters of one tool result
+# Set around runs behind an address, where nobody sits at a terminal, whatever the rest of the program does.
+alone: contextvars.ContextVar[bool] = contextvars.ContextVar("surefoot_alone", default=False)
+_NOBODY = "Nobody can be asked here. The owner has to allow this tool with approve= or ask=False."
 current: contextvars.ContextVar[Run | None] = contextvars.ContextVar("surefoot_run", default=None)
 
 
@@ -1231,7 +1234,7 @@ class _Loop:
             answer = await answer if inspect.isawaitable(answer) else answer
         else:
             run.tell("ask", name=tool.name, data=ask)
-            answer = await asker(ask)
+            answer = _NOBODY if alone.get() else await asker(ask)
         if isinstance(answer, dict):
             run.note("answer", tool.name, {"answer": "changed", "before": args, "arguments": answer})
             await learn(False)

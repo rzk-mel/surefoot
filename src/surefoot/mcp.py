@@ -258,7 +258,7 @@ class MCP(Source):
         question = question_from(self.label, wanted.get("params") or {}, run.id if run else "")
         if run:
             run.tell("question", question.text, self.label, question)
-        given = await questions.answerer(question)
+        given = None if engine.alone.get() else await questions.answerer(question)
         action = "cancel" if given is None else "decline" if given is False else "accept"
         if run:
             run.note("question", self.label, {"text": question.text, "url": question.url, "answer": action})

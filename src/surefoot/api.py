@@ -16,7 +16,7 @@ from collections.abc import Awaitable, Callable, Iterable
 from typing import Any
 from urllib.parse import parse_qs, unquote
 
-from . import engine, questions
+from . import engine
 from .agent import Agent, AsyncStream, Runnable
 from .approvals import Approval, Case
 from .chats import ChatBusy, Kept
@@ -138,6 +138,7 @@ class API:
         """At the start of the server. If you mount the API, call it in the lifespan of your own app."""
         if not self.apps:
             raise SurefootError("The API has no agents. Give it some: API(assistant).")
+        token = engine.alone.set(True)  # for the tasks that begin here
         if self.work:
             from .waiting import awork
 
@@ -145,6 +146,7 @@ class API:
             worker.add_done_callback(self._worker_ended)
             self._tasks.append(worker)
         self._tasks += [asyncio.create_task(self._clean()), asyncio.create_task(self._go_on())]
+        engine.alone.reset(token)
 
     async def stop(self, timeout: float = 20) -> None:
         """At its end: tools at work may finish, and the rest goes on in another server."""
@@ -198,14 +200,6 @@ class API:
             except Exception:
                 log.exception("Old chats could not be deleted")
             await asyncio.sleep(3600)
-
-
-async def _nobody(_: engine.Ask) -> bool | str:
-    return "Nobody can be asked here. The owner has to allow this tool with approve= or ask=False."
-
-
-async def _no_answer(_: questions.Question) -> questions.Answer:
-    return None
 
 
 def _inside(app: Runnable) -> list[Agent]:
@@ -468,7 +462,7 @@ class _Request:
             if kept:
                 extra["history"] = await asyncio.to_thread(kept.take)
             try:
-                engine.asker, questions.answerer = _nobody, _no_answer
+                engine.alone.set(True)  # for this request and what it starts
                 stream = app.astream(given, user=user, **extra)
                 if kept:
                     await asyncio.to_thread(kept.mark, stream.active.id)

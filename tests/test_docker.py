@@ -21,6 +21,7 @@ def test_the_files():
     assert worker["command"] == ["surefoot", "work", "app.py"]
     assert server["restart"] == worker["restart"] == "always"
     assert worker["deploy"]["replicas"] == 2
+    assert server["environment"]["SUREFOOT_ENV"] == "production"
     assert '"serve", "app.py"' in (folder / "Dockerfile").read_text("utf-8")
     assert "FILE" not in (folder / "Dockerfile").read_text("utf-8")
     lines = (folder / ".env").read_text("utf-8").splitlines()
@@ -39,6 +40,7 @@ def test_what_is_there_stays(capsys):
     for name in ("Dockerfile", ".env", "requirements.txt", ".gitignore", ".dockerignore"):
         Path(name).write_text("mine", "utf-8")
     main(["docker"])
+    assert "SUREFOOT_ENV" not in Path("compose.yaml").read_text("utf-8")  # there is no such section
     assert Path("Dockerfile").read_text("utf-8") == Path(".env").read_text("utf-8") == "mine"
     assert Path(".gitignore").read_text("utf-8") == Path(".dockerignore").read_text("utf-8") == "mine\n.env\n"
     assert "Add this to requirements.txt" in capsys.readouterr().out

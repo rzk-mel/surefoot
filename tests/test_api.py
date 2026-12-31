@@ -26,6 +26,7 @@ from surefoot import (
     SurefootError,
     audit,
     chats,
+    engine,
     export,
     find_mentions,
     forget,
@@ -311,10 +312,12 @@ def test_nobody_is_asked_in_the_terminal():
         """Change."""
         raise AssertionError
 
+    before = engine.asker
     agent = helper(call("change"), lambda r: r.messages[-1]["text"])
     api = API(agent, public=True)
     agent.tools["change"] = change  # as one that an MCP server brings later
     assert "Nobody can be asked here" in post(api, "/agents/helper/runs", {"input": "Go"}).json()["text"]
+    assert engine.asker is before  # agents beside the API still ask
     with pytest.raises(NeedsApproval, match="The API cannot ask about 'change'"):
         API(helper(tools=[change]))
 

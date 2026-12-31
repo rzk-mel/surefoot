@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import secrets
+import tomllib
 from pathlib import Path
 
 from .errors import SurefootError
@@ -102,9 +103,12 @@ def write(file: Path) -> list[str]:
     if not all(c.isalnum() or c in "._-" for c in file.name):
         raise SurefootError(f"Give {file.name!r} a name of letters, digits, _ and -.")
     folder, told = file.parent, []
+    settings = folder / "surefoot.toml"
+    has_production = settings.is_file() and "production" in tomllib.loads(settings.read_text("utf-8"))
+    compose = _COMPOSE if has_production else _COMPOSE.replace("    SUREFOOT_ENV: production\n", "")
     wanted = {
         "Dockerfile": _DOCKERFILE.replace('"FILE"', f'"{file.name}"'),
-        "compose.yaml": _COMPOSE.replace('"FILE"', f'"{file.name}"'),
+        "compose.yaml": compose.replace('"FILE"', f'"{file.name}"'),
         ".dockerignore": "\n".join(_HIDDEN) + "\n",
         "requirements.txt": _REQUIREMENTS,
     }

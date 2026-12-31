@@ -83,7 +83,7 @@ def main(package: str) -> None:
             end = time.monotonic() + seconds
             while not (found := test()):
                 if time.monotonic() > end:
-                    print(docker("ps", "-a"), docker("logs", "--tail", "60"))
+                    print(docker("ps", "-a"))
                     raise SystemExit(f"Waited too long: {what}")
                 time.sleep(0.5)
             print(f"ok: {what}", flush=True)
@@ -141,7 +141,7 @@ def main(package: str) -> None:
             assert http.post(say, json={"input": "And?", "chat": "1"}).json()["text"] == "answer 3"
             assert "none was changed" in docker("exec", "-T", "server", "surefoot", "audit")
             print("ok: all data is there after new containers", flush=True)
-        except (AssertionError, httpx.HTTPError):
+        except (AssertionError, httpx.HTTPError, SystemExit):
             print(docker("logs", "--tail", "80", check=False))
             raise
         finally:
