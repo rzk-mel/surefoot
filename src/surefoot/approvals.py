@@ -23,7 +23,7 @@ from .database import begin, open_database
 from .errors import SurefootError
 from .guard import Tampered
 from .identity import Identity, Person
-from .journal import holds, place
+from .journal import Held, busy, holds, place
 from .loop import in_thread
 from .record import new_id
 from .settings import settings
@@ -36,6 +36,7 @@ create table if not exists cases (
 create index if not exists cases_status on cases (status, created);
 """
 _LOOK = 0.5  # seconds between two looks for an answer
+_SOON = 5.0  # seconds in which a job waits for an answer before it makes room for others
 _ALIVE = 30.0  # seconds without a look after which a run counts as gone
 Rule = Callable[["engine.Ask"], Any]
 People = Mapping[str, Sequence[str]] | Callable[[str, "engine.Ask"], Any]
@@ -181,6 +182,7 @@ class Approval:
             await asyncio.to_thread(self._save, case)
             if run and run.kept:  # so that the same request goes on if this program dies
                 await run.kept.save(calls=[(place.get(), "asking", {"case": case.id})])
+        since, held = time.monotonic(), False
         try:
             while case.status == "waiting":
                 if run:
@@ -191,12 +193,16 @@ class Approval:
                     shown = case.arguments
                     await self._show_again(case, run)
                 if (step := f"{len(case.given)} {case.role}") != told:
-                    told = step
+                    told, since = step, time.monotonic()
                     await self._announce(case, ask, run)
+                if time.monotonic() - since > _SOON and self._can_go(run):
+                    held = True
+                    text = f"{ask.tool} waits for {case.role}, request {case.id}."
+                    raise Held(text, [[case.id, str(self.path or ""), _stand(case.status, case.given, case.deadline)]])
                 await asyncio.sleep(_LOOK)
                 case = await asyncio.to_thread(self._look, case.id, True)
         finally:
-            if case.status == "waiting" and not (run and run.paused):
+            if case.status == "waiting" and not held and not (run and run.paused):
                 await asyncio.shield(asyncio.to_thread(self._cancel, case.id))
         if run:
             data = {"case": case.id, "status": case.status, "reason": case.reason, "steps": case.given}
@@ -207,6 +213,14 @@ class Approval:
             return f"Nobody decided in time ({_story(case)})."
         by = case.given[-1]["by"] if case.given else ""
         return f"{by} said no{f': {case.reason}' if case.reason else '.'}"
+
+    @staticmethod
+    def _can_go(run: engine.Run | None) -> bool:
+        """Whether the run can be put down here and taken up later: it is a job, and no code of yours is around it."""
+        if run is None or not run.kept or not run.kept.exists or busy.get():
+            return False
+        root = list(run.around())[-1]
+        return root.kept is not None and root.kept.job.startswith("job:")
 
     async def _asked_before(self, run: engine.Run | None) -> Case | None:
         """The request that this call has made before its program died. Somebody may have decided meanwhile."""
@@ -462,6 +476,20 @@ class Approval:
             raise SurefootError(f"This request is already {case.status}.")
         if not self._alive(case):
             raise SurefootError("The run that asked is not there any more, so a decision would change nothing.")
+
+
+def standing(path: str) -> dict[str, str]:
+    """How all open requests in a store stand, without those whose time is over. Only a look, without the seals."""
+    file = Path(path) if path else Path(settings().path) / "approvals.db"
+    with closing(open_database(file, TABLES, {"cases": {"seal": "text"}})) as db:
+        query = "select id, status, given, deadline from cases where status = 'waiting' and deadline > ?"
+        rows = db.execute(query, (time.time(),)).fetchall()
+    return {id: _stand(status, json.loads(given), deadline) for id, status, given, deadline in rows}
+
+
+def _stand(status: str, given: list[Any], deadline: float) -> str:
+    """Something that changes whenever a run has to look at its request again."""
+    return f"{status} {len(given)} {deadline}"
 
 
 def _read(db: sqlite3.Connection, id: str) -> Case:

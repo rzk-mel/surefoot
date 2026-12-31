@@ -743,7 +743,8 @@ surefoot schedule app.py   # when it begins the next time
 - If no worker was there at the time, it is done if it is not more than `late="1h"` too late. It does not begin while the one
   before is not over, unless `overlap=True`. Give it a `name=` if you want to change the rest later.
 - Nobody sits in front of a worker. Tools that ask need `approve="auto"`, a function, or `Approval(...)`. A job that waits for an
-  `Approval` takes one of the places in `--parallel 20`.
+  `Approval` has the status `approval`, takes no place in `--parallel 20`, and goes on when somebody has decided. Only if your own
+  tool runs an agent that asks, it keeps its place, because surefoot does not leave your code in the middle.
 - In your own program: `work(reporter)`, or beside a web server `asyncio.create_task(awork(reporter))`. A worker also goes on
   with interrupted runs of `durable=True`, so it replaces the loop with `aresume_all()`.
 - When you end a worker (Ctrl+C, or SIGTERM from your cloud), tools at work may finish within 25 seconds, and the rest goes on in

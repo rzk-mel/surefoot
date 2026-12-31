@@ -18,11 +18,13 @@ from .errors import LimitReached, SurefootError
 from .journal import (
     Done,
     Doubt,
+    Held,
     InDoubt,
     NotKept,
     Paused,
     Taken,
     ask_about,
+    busy,
     dumps,
     job,
     keepable,
@@ -273,6 +275,7 @@ class Flow(Runnable):
                 running[asyncio.ensure_future(self._work(step, dict(state), run, where, doubt))] = where
             begin.clear()
 
+        people, reasons = list[list[str]](), list[str]()  # for whom steps wait
         last, held = "", list[str]()  # held: steps for the program that goes on with this run
         try:
             if run.kept and run.kept.exists:
@@ -308,8 +311,11 @@ class Flow(Runnable):
                     name = _step_of(where)
                     try:
                         output = state[name] = task.result()
-                    except Paused:
+                    except Paused as why:
                         held.append(where)
+                        if isinstance(why, Held):
+                            people += why.cases
+                            reasons.append(str(why))
                         continue
                     except Exception as error:  # the others that have ended with it are written down first
                         held.append(where)
@@ -350,6 +356,7 @@ class Flow(Runnable):
                 launch()
             if held:
                 run.put_down()
+                raise Held(" ".join(reasons), people)
         finally:
             for task in running:
                 task.cancel()
@@ -400,6 +407,7 @@ class Flow(Runnable):
 
     async def _work(self, step: _Step, state: dict[str, Any], run: Run, where: str, doubt: Any) -> Any:
         place.set(where)  # this is a task of its own
+        busy.set(busy.get() or self._careful(where))
         if doubt:
             root = list(run.around())[-1]
             given = {n: state[n] for n in self._arguments(step.work, "A step") if n in state}

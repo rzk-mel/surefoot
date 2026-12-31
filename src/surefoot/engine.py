@@ -29,7 +29,7 @@ from .errors import BadValue, LimitReached, ModelError, NeedsApproval, SurefootE
 from .files import PDF, File, Handed, Part, compose, handed, light, open_parts, pack, smaller, unpack
 from .guard import Tampered
 from .guards import Blocked, Guard
-from .journal import Done, Doubt, InDoubt, Kept, NotKept, Paused, Taken, ask_about, dumps, enter, place, revive
+from .journal import Done, Doubt, InDoubt, Kept, NotKept, Paused, Taken, ask_about, busy, dumps, enter, place, revive
 from .limits import Limits
 from .loop import check_outside, submit
 from .mask import RULE, Masking, Restorer
@@ -1063,8 +1063,12 @@ class _Loop:
                     await run.kept.save(calls=[(where, "started", {"tool": name, "args": args})])
                 elif run.kept:
                     await run.kept.flush()  # so that the model is not asked for the same again
-                async with run.paying(tool.max_cost):
-                    value = await tool.call(args)
+                own = busy.set(busy.get() or careful)
+                try:
+                    async with run.paying(tool.max_cost):
+                        value = await tool.call(args)
+                finally:
+                    busy.reset(own)
             got = handed(value)
             text, ok = changed + (got.text if got else to_text(value)), True
             if tool.effect != "read" and tool is not self.help and not tool.quiet:

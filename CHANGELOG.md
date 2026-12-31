@@ -58,3 +58,4 @@ First version.
 - A durable run stops when nothing can be written down, instead of telling the model that a tool has failed.
 - `agent.later(...)` puts work into a queue, `agent.every("mon-fri 08:00", ...)` does it again and again, and `surefoot work app.py` is the worker. `surefoot jobs` and `surefoot schedule` show what there is. The same for flows.
 - `bulk(..., save=...)` with a durable agent also goes on if the program died between the end of a run and the note about it.
+- Jobs that wait for an `Approval` make room for others. Hundreds can wait for days, and each one goes on when somebody has decided.
