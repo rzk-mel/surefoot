@@ -65,7 +65,7 @@ the provider. `headers={"anthropic-beta": "..."}` are for features that are not 
 - Claude, GPT and all models that AWS offers in the format of OpenAI work. Models that only know AWS' own format, Converse, do not.
 - **Costs** are not known, because they depend on your region and contract. For `max_cost` and `Limits`, write them into `surefoot.toml`:
   `[prices."bedrock/global.anthropic.claude-sonnet-5"] input = ... output = ...`
-- `bulk(batch=True)` and the embeddings of `Knowledge` do not use these two yet.
+- Embeddings and rerankers work there, too: see "Documents". `bulk(batch=True)` does not use these two yet.
 
 ## Tools
 
@@ -441,8 +441,12 @@ print(found.table())  # the order before and after the reranker
   `"hybrid"` is both, and the default with `embed=`. Many documents are faster with `pip install numpy`.
 - `embed=`: `gemini/gemini-embedding-2`, `openai/text-embedding-3-small`, `voyage/...`, `cohere/...`, `jina/...`,
   `mistral/...`, `ollama/...`, `local/...` (needs sentence-transformers), or a function: list of texts in, list of vectors
-  out.
-- `rerank=`: `cohere/...`, `voyage/...`, `jina/...`, `local/...`, any language model such as `gemini-3.5-flash-lite`, or a
+  out. In your own cloud: `bedrock/amazon.titan-embed-text-v2:0`, `bedrock/cohere.embed-v4:0`,
+  `azure/text-embedding-3-small`, or `Azure("my-name", model="text-embedding-3-small")`.
+  Their price is not known: put `token = 0.00000002` (dollars for one) under `[prices."bedrock/amazon.titan-..."]` in
+  `surefoot.toml`, and `search = ...` for a reranker. `Use(..., dimensions=256)` changes the size.
+- `rerank=`: `cohere/...`, `voyage/...`, `jina/...`, `local/...`, `bedrock/cohere.rerank-v3-5:0`,
+  `azure/Cohere-rerank-v4.0-fast`, any language model such as `gemini-3.5-flash-lite`, or a
   function that gets the question and the texts and returns a score for each. With a list,
   the next one helps out when one is busy. If none works, the old order is kept.
 - `access=lambda user, path: ...` returns `True` if a user may see a file. Pass the user in your code:

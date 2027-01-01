@@ -151,7 +151,7 @@ class Knowledge:
         self,
         *paths: str | Path | Callable[..., Any],
         search: Search | None = None,
-        embed: str | Embed | None = None,
+        embed: str | Model | Embed | None = None,
         rerank: str | Model | Score | list[str | Model | Score] | None = None,
         top: int = 5,
         candidates: int | None = None,

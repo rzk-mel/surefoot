@@ -48,7 +48,11 @@ def Bedrock(model: str, *, region: str = "", endpoint: str = "runtime", base_url
         made = _BedrockOther(model, base_url, key=_AWS_KEY, provider="Bedrock")
         path = "/openai/v1" if endpoint == "runtime" else "/v1"
     made.__dict__.update(
-        name=f"bedrock/{model}", key_name=_AWS_KEY, login=_Aws(region, endpoint, path), base_url=base_url.rstrip("/")
+        name=f"bedrock/{model}",
+        key_name=_AWS_KEY,
+        login=_Aws(region, endpoint, path),
+        base_url=base_url.rstrip("/"),
+        what=model.lower(),
     )
     return made
 
@@ -73,14 +77,19 @@ def Azure(deployment: str, *, model: str = "", endpoint: str = "", scope: str = 
     made: HttpModel
     if "claude" in what:
         # The same resource has another name for these.
-        root = re.sub(r"\.(openai|cognitiveservices)\.azure\.", ".services.ai.azure.", root)
+        root = at_foundry(root)
         made = _AzureClaude(deployment, f"{root}/anthropic/v1")
     elif re.search(r"gpt-(?!oss)|^o\d|codex", what):
         made = _AzureOpenAI(deployment, f"{root}/openai/v1")
     else:
         made = _AzureOther(deployment, f"{root}/openai/v1", key=_AZURE_KEY, provider="Azure")
-    made.__dict__.update(name=f"azure/{deployment}", key_name=_AZURE_KEY, login=_Entra(scope, bool(root)))
+    made.__dict__.update(name=f"azure/{deployment}", key_name=_AZURE_KEY, login=_Entra(scope, bool(root)), what=what)
     return made
+
+
+def at_foundry(root: str) -> str:
+    """The name of a resource of Azure for the models of other makers."""
+    return re.sub(r"\.(openai|cognitiveservices)\.azure\.", ".services.ai.azure.", root)
 
 
 def _is_there(package: str) -> bool:
@@ -158,7 +167,17 @@ class _Aws:
         return dict(request.headers.items())
 
 
-class _OnAws(HttpModel):
+class Rented(HttpModel):
+    """A model in a cloud. ``rank.py`` asks those that do not write, such as embeddings, through the same login."""
+
+    what = ""  # which model it is, in small letters, also if the deployment has another name
+
+    def root(self) -> str:
+        """The server, without the path for one format."""
+        return re.sub(r"(/anthropic|/openai)?/v1$", "", self.base_url)
+
+
+class _OnAws(Rented):
     provider = "Bedrock"
     login: _Aws
 
@@ -171,6 +190,12 @@ class _OnAws(HttpModel):
 
     def proof(self) -> str:
         return self.key_name if self.key() else "your AWS login, and whether it may use this model"
+
+    def root(self) -> str:
+        self._find()
+        if self.login.endpoint == "mantle" and "bedrock-mantle." in self.base_url:
+            raise SurefootError(f'{self.name}: embeddings and rerankers are at endpoint="runtime".')
+        return super().root()
 
     def _find(self) -> None:
         self.base_url = self.base_url or self.login.address()
@@ -267,7 +292,7 @@ class _Entra:
             return self.token
 
 
-class _OnAzure(HttpModel):
+class _OnAzure(Rented):
     provider = "Azure"
     login: _Entra
 

@@ -17,6 +17,7 @@ from . import engine
 from .errors import BadValue, SurefootError
 from .guard import guarded
 from .loop import in_thread
+from .models import Model
 from .rank import Embed, find_embedder, similar
 from .settings import settings
 from .tools import Tool
@@ -64,7 +65,7 @@ class Memory:
         shared: bool = False,
         most: int = 200,
         room: int = 4000,
-        embed: str | Embed | None = None,
+        embed: str | Model | Embed | None = None,
         key: Callable[[Any], str | int] | None = None,
         path: str | Path | None = None,
     ) -> None:
