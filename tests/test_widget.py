@@ -194,9 +194,14 @@ def test_files_from_the_people(project):
     assert page.headers["content-disposition"] == "attachment"
     # Nobody else gets them, and what a tool has returned stays inside.
     assert ask(api, "GET", at[0], headers=ME | {"X-Visitor": "b" * 40}).status_code == 404
-    for n in range(4):
-        found = ask(api, "GET", f"/widget/helper/files/{n}/0", headers=ME)
-        assert (found.status_code == 200) == (at[0].endswith(f"/{n}/0"))
+    found = [ask(api, "GET", f"/widget/helper/files/{n}/0", headers=ME).status_code for n in range(5)]
+    assert found == [404, 404, 404, 200, 200]  # with the answer of the agent, and from Budi
+    with_answer = read(api)["messages"][1]
+    assert (with_answer["text"], with_answer["files"], with_answer["saved"][0]["at"]) == (
+        "Hello",
+        ["inside.png"],
+        "3/0",
+    )
     ask(api, "POST", path, budi, json={"do": "back"})
     write(api, "Thanks", "z" * 16)
     assert seen[-2]["text"] == "Look\n[file map.png]\n[file a.html]"
@@ -228,7 +233,7 @@ def test_the_script_can_be_kept_and_the_settings_be_read():
     assert script.headers["cross-origin-resource-policy"] == "cross-origin"
     about = ask(api, "GET", "/widget/helper", headers={"Origin": SHOP})
     assert about.json() == {"color": "#aabbcc", "texts": {"title": "Shop"}, "people": False, "longest": 4000,
-                            "files": []}  # fmt: skip
+                            "voice": False, "files": []}  # fmt: skip
     page = ask(api, "GET", "/widget/helper/try").text
     assert 'data-agent="helper"' in page
     assert 'src="http://localhost/widget.js"' in page

@@ -39,6 +39,7 @@ create index if not exists said_chat on said (chat, n);
 _LEASE = 45.0  # seconds after which a message counts as lost if its program gives no sign of life
 _BEAT = 10.0
 _ONCE = 86_400.0  # seconds for which the answer to a request without a chat is kept
+_KEPT = 5_000_000  # bytes of a file that stays in the conversation
 _SOON = "?"  # in the place of the run that is about to begin
 
 
@@ -204,10 +205,18 @@ def finish(run: str, result: Result) -> None:
         if row := db.execute("select lock, called from chats where id = ? and run = ?", (found[0], run)).fetchone():
             texts = (
                 json.dumps(v, ensure_ascii=False, default=plain)
-                for v in (result.messages if row[1] else [], shown(result))
+                for v in (_with_files(result) if row[1] else [], shown(result))
             )
             query = "update chats set messages = ?, answer = ?, changed = ?, owner = '', run = '' where id = ?"
             db.execute(query, (*(_closed(row[0], t) for t in texts), time.time(), found[0]))
+
+
+def _with_files(result: Result) -> list[dict[str, Any]]:
+    """The conversation, with what the agent has made, so that people still see it later. Models do not get it again."""
+    small = [pack(f) for f in result.files if len(f.data) <= _KEPT]
+    if not small or not result.messages or result.messages[-1]["role"] != "assistant":
+        return result.messages
+    return [*result.messages[:-1], result.messages[-1] | {"shown": small}]
 
 
 def changes(app: Runnable) -> bool:

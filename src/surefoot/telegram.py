@@ -123,6 +123,8 @@ class Telegram(Bot):
         if not self.only or names & self.only:
             try:
                 made.files = await self._files(message)
+                if group and not made.text and any(f.spoken for f in made.files):
+                    made.text = f"{_name(message)}:"
             except BadFile as error:
                 error.read = made  # type: ignore[attr-defined]
                 raise
@@ -135,7 +137,8 @@ class Telegram(Bot):
         from .models.base import _client
 
         wanted = [message["photo"][-1] | {"file_name": "photo.jpg"}] if message.get("photo") else []
-        wanted += [message["document"]] if message.get("document") else []
+        wanted += [message[k] for k in ("document", "audio") if message.get(k)]
+        wanted += [message["voice"] | {"spoken": True}] if message.get("voice") else []
         found = []
         for f in wanted:
             if (f.get("file_size") or 0) > _LARGEST:
@@ -147,7 +150,8 @@ class Telegram(Bot):
                 raise Refused(0, f"a file could not be loaded ({type(error).__name__})") from None
             if answer.status_code != 200:
                 raise Refused(answer.status_code, "a file could not be loaded")
-            found.append(File(answer.content, f.get("file_name") or path.split("/")[-1]))
+            name = f.get("file_name") or path.split("/")[-1]
+            found.append(File(answer.content, name, str(f.get("mime_type") or ""), spoken=bool(f.get("spoken"))))
         return found
 
     async def busy(self, message: dict[str, Any], chat: str) -> None:
@@ -165,7 +169,8 @@ class Telegram(Bot):
         if "file" in data:
             file = unpack(data["file"])
             picture = file.type in ("image/png", "image/jpeg", "image/webp") and len(file.data) < 9_000_000
-            kind = "photo" if picture else "document"
+            sound = {"audio/ogg": "voice", "audio/mpeg": "audio", "audio/mp4": "audio"}.get(file.type, "document")
+            kind = "photo" if picture else sound
             sent = {k: json.dumps(v) if isinstance(v, dict) else v for k, v in where.items()}
             await self.call(f"send{kind.title()}", 60, {kind: (file.name, file.data, file.type)}, **sent)
             return

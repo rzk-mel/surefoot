@@ -727,7 +727,7 @@ class _Request:
         """What somebody has sent. Nothing in it may run in a browser."""
         if not found:
             raise Wrong(404, "unknown", "There is no such file.")
-        raw, picture = base64.b64decode(found["data"]), found["type"] in desk.PICTURES
+        raw, picture = base64.b64decode(found["data"]), found["type"] in desk.PLAIN
         more = {"Content-Length": str(len(raw)), "Content-Security-Policy": "sandbox"}
         if not picture:
             more["Content-Disposition"] = "attachment"
@@ -811,11 +811,12 @@ class _Request:
 
         if not given:
             return []
-        if not site.files or not isinstance(given, list) or len(given) > MOST:
+        if not (site.files or site.voice) or not isinstance(given, list) or len(given) > MOST:
             raise Wrong(400, "file", f"Up to {MOST if site.files else 0} files are possible.")
         found = _files(given)
         for f in found:
-            if len(f.data) > LARGEST or Path(f.name).suffix.lower() not in site.shown()["files"]:
+            possible = Path(f.name).suffix.lower() in site.shown()["files"] or (site.voice and f.spoken and f.is_sound)
+            if len(f.data) > LARGEST or not possible:
                 raise Wrong(400, "file", "This file is too large, or of a kind that is not possible.")
         return found
 
@@ -993,7 +994,8 @@ class _Request:
 
 def _files(given: list[Any]) -> list[File]:
     try:
-        return [File(base64.b64decode(f["data"], validate=True), str(f.get("name", ""))[:200]) for f in given]
+        return [File(base64.b64decode(f["data"], validate=True), str(f.get("name", ""))[:200],
+                     spoken=f.get("spoken") is True) for f in given]  # fmt: skip
     except (KeyError, TypeError, ValueError, AttributeError):
         raise Wrong(400, "wrong", 'A file is {"name": "a.pdf", "data": "<base64>"}.') from None
 

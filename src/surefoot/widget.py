@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
 from .errors import SurefootError
+from .files import SOUNDS
 
 if TYPE_CHECKING:
     from .agent import Agent
@@ -25,7 +26,8 @@ MOST, LARGEST = 3, 5_000_000  # files of one message, and bytes of each
 _KNOWN = 50_000  # addresses that are remembered to count their messages
 TOKEN = re.compile(r"[A-Za-z0-9_-]{32,100}")
 TEXTS = ("title", "hello", "placeholder", "send", "open", "close", "new", "person", "waiting", "taken", "failed",
-         "limit", "note", "again", "attach", "large", "kind", "remove")  # fmt: skip
+         "limit", "note", "again", "attach", "large", "kind", "remove", "speak", "stop", "discard", "microphone",
+         "unheard")  # fmt: skip
 
 
 @dataclass
@@ -39,6 +41,7 @@ class Widget:
     per_minute: int
     longest: int
     files: bool
+    voice: bool
     said: OrderedDict[str, deque[float]] = field(default_factory=OrderedDict, repr=False)
 
     def too_many(self, address: str) -> bool:
@@ -57,12 +60,14 @@ class Widget:
 
     def shown(self) -> dict[str, Any]:
         """What the page needs. Everybody can read it."""
+        heard = SOUNDS if self.agent.ears else ()
         return {"color": self.color, "texts": self.texts, "people": bool(self.agent.people), "longest": self.longest,
-                "files": sorted({*KINDS, *self.agent.readers}) if self.files else []}  # fmt: skip
+                "voice": self.voice,
+                "files": sorted({*KINDS, *self.agent.readers, *heard}) if self.files else []}  # fmt: skip
 
 
 def widget(agent: Agent, origins: Iterable[str], color: str, texts: dict[str, str], per_minute: int,
-           longest: int, files: bool) -> Widget:  # fmt: skip
+           longest: int, files: bool, voice: bool) -> Widget:  # fmt: skip
     """See Agent.widget()."""
     if not agent.name:
         raise SurefootError("An agent needs a name for this: Agent(..., name=...).")
@@ -76,11 +81,13 @@ def widget(agent: Agent, origins: Iterable[str], color: str, texts: dict[str, st
                 f'origins= takes addresses of websites, such as "https://shop.example", not {origin!r}.'
             )
         clean.add(f"{parts.scheme}://{parts.netloc}".lower())
+    if voice and agent.ears is None:
+        raise SurefootError('voice=True needs somebody who listens: Agent(hear="gpt-transcribe"), or another model.')
     if not re.fullmatch(r"#[0-9a-fA-F]{6}", color):
         raise SurefootError(f'color= is like "#1f6feb", not {color!r}.')
     if wrong := texts.keys() - set(TEXTS):
         raise SurefootError(f"texts= does not know {min(wrong)!r}. Possible: {', '.join(TEXTS)}.")
-    return Widget(agent, clean, color, texts, per_minute, longest, files)
+    return Widget(agent, clean, color, texts, per_minute, longest, files, voice)
 
 
 def visitor(token: str) -> tuple[str, str]:

@@ -9,7 +9,7 @@ let text = "";
 for await (const part of process.stdin) text += part;
 const { url, code, width = 1000, height = 800, dark = false } = JSON.parse(text);
 const folder = mkdtempSync(join(tmpdir(), "chrome-"));
-const program = spawn(chrome, ["--headless=new", "--no-sandbox", "--disable-gpu", "--no-first-run", "--no-proxy-server",
+const program = spawn(chrome, ["--headless=new", "--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream", "--no-sandbox", "--disable-gpu", "--no-first-run", "--no-proxy-server",
   "--remote-debugging-port=0", `--user-data-dir=${folder}`, ...more, "about:blank"], { stdio: ["ignore", "ignore", "pipe"] });
 const address = await new Promise((done, fail) => {
   let said = "";

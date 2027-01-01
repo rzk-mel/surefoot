@@ -510,6 +510,10 @@ async def run_agent(agent: Agent, given: Message, history: list[Message], run: R
                 await agent.load()
                 if files and not (run.kept and run.kept.exists):
                     given |= await _attached(agent, run, given["text"], files)
+                if any("unheard" in m for m in history):
+                    from .ears import catch_up
+
+                    history = await catch_up(history, agent, run)
                 result = await _Loop(agent, run).go(given, history)
                 if run.kept and (run.kept.where or run.kept.job):
                     await _keep_result(agent, run, result)
@@ -559,6 +563,11 @@ async def _attached(agent: Agent, run: Run, text: str, files: Any) -> Message:
     from .eyes import look_over
 
     parts = await asyncio.to_thread(open_parts, files, agent.readers, bool(agent.eyes))
+    if any(p.file and p.file.is_sound for p in parts):
+        from .ears import listen_over
+
+        parts, spoken = await listen_over(parts, agent, run)
+        text = "\n\n".join(filter(None, [text, *spoken]))
     message = compose(text, await look_over(parts, agent.eyes) if agent.eyes else parts)
     if run.masking and run.masking.files is False and any(not f.get("part") for f in message.get("files", ())):
         raise SurefootError('Mask(files=False) does not allow pictures and PDFs. files="text" reads them here.')

@@ -39,6 +39,15 @@ def used(what: str, quantity: float, unit: str, price: float | None = None) -> N
         run.use(what, amount, plain, cost, f"it has prices for: {known}" if known else "")
 
 
+def cost_known(what: str, quantity: float | None, unit: str) -> float | None:
+    """What something costs, or None if that is not known."""
+    if quantity is None:
+        return None
+    one, plain = _plain(unit)
+    costs = (_cost(p, quantity * one, plain) for p in (settings().prices.get(what, {}), list_prices(what)))
+    return next((c for c in costs if c is not None), None)
+
+
 def cost_of(what: str, quantity: float, unit: str) -> float:
     """What something would cost, as far as it is known. 0 if not."""
     one, plain = _plain(unit)

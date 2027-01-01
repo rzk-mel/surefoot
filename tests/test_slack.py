@@ -74,6 +74,33 @@ def test_in_channels_it_answers_in_a_thread(there):
     assert {c["person"] for c in desk.listed({"helper": agent})} == {"slack-group-C1"}
 
 
+def test_it_follows_a_thread(there):
+    agent = app(there)
+    other = {"type": "message", "channel_type": "channel"}
+    there.write("before", channel="C1", thread_ts="900.1", **other)  # nobody has mentioned it here
+    ts = there.write("<@UBOT> one", channel="C1")
+    until(agent, lambda: there.sent and not there.waiting)
+    there.write("two", user="U8", channel="C1", thread_ts=ts, **other)
+    there.write("<@U8> what do you think?", channel="C1", thread_ts=ts, **other)  # not for the app
+    there.write("in the channel", channel="C1", **other)
+    both = there.write("<@UBOT> three", channel="C1", thread_ts=ts)
+    with there.lock:  # Slack sends this one in both forms
+        first = next(w for w in there.waiting.values() if w["envelope"]["payload"]["event"]["ts"] == both)
+        event = first["envelope"]["payload"]["event"] | other
+        there.waiting["x"] = {
+            "again": 0,
+            "envelope": {"type": "events_api", "envelope_id": "x", "payload": {"event": event}},
+        }
+    until(agent, lambda: len(there.sent) == 3 and not there.waiting)
+    until(agent, lambda: True)
+    assert there.texts("C1") == ["1: Ani: one", "2: Budi S: two", "3: Ani: three"]
+    agent.slack(api=there.url, follow=False)
+    there.write("four", channel="C1", thread_ts=ts, **other)
+    there.write("<@UBOT> five", channel="C1", thread_ts=ts)
+    until(agent, lambda: len(there.sent) == 4 and not there.waiting)
+    assert there.texts("C1")[-1] == "4: Ani: five"
+
+
 def test_files(there):
     @tool(effect="read")
     def draw() -> File:

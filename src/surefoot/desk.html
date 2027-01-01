@@ -142,10 +142,12 @@
     seen = text;
     const below = $("said").scrollHeight - $("said").scrollTop - $("said").clientHeight < 80;
     $("said").replaceChildren(...chat.messages.map((m) => make("div", { className: `one ${m.role}` },
-      make("b", { textContent: m.role === "user" ? named(chat) : m.name || "Agent" }), m.text,
+      make("b", { textContent: m.role === "user" ? named(chat) : m.name || "Agent" }),
+      ...(m.spoken ? [make("div", { className: "quiet", textContent: "Voice message" })] : []), m.text,
       ...(m.files || []).filter((f) => !(m.saved || []).some((s) => s.name === f))
         .map((f) => make("div", { className: "quiet", textContent: `File: ${f}` })),
-      ...(m.saved || []).map((f) => /^image\/(png|jpeg|webp|gif)$/.test(f.type) ? picture(chat.id, f) : download(chat.id, f)))));
+      ...(m.saved || []).map((f) => /^image\/(png|jpeg|webp|gif)$/.test(f.type) ? picture(chat.id, f)
+        : /^audio\//.test(f.type) ? sound(chat.id, f) : download(chat.id, f)))));
     if (below) $("said").scrollTop = $("said").scrollHeight;
   }
   const pictures = new Map(); // they need the key, so an address alone is not enough
@@ -161,6 +163,13 @@
       } catch (error) { wrong(error); }
     };
     return make("div", { className: "file" }, made);
+  }
+  function sound(id, f) {
+    const made = make("audio", { controls: true, title: f.name || "A voice message" });
+    const name = `${id}/files/${f.at}`;
+    if (!pictures.has(name)) pictures.set(name, load(name));
+    pictures.get(name).then((address) => { made.src = address; }, () => { pictures.delete(name); });
+    return made;
   }
   function picture(id, f) {
     const made = make("img", { alt: f.name || "A picture in the conversation" });
