@@ -46,6 +46,9 @@ if TYPE_CHECKING:
     from .mcp import MCP as MCP
     from .memory import Memory as Memory
     from .models import OpenAICompatible as OpenAICompatible
+    from .models import Use as Use
+    from .models.clouds import Azure as Azure
+    from .models.clouds import Bedrock as Bedrock
     from .openapi import Look as Look
     from .openapi import from_openapi as from_openapi
     from .persons import aexport as aexport
@@ -129,6 +132,9 @@ _HOME = {
     "Memory": "memory",
     "NoSources": "sources",
     "OpenAICompatible": "models",
+    "Use": "models",
+    "Azure": "models.clouds",
+    "Bedrock": "models.clouds",
     "Passage": "knowledge",
     "from_langchain": "langchain",
     "from_openapi": "openapi",

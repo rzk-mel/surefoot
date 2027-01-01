@@ -26,6 +26,8 @@ yaml = ["pyyaml>=6"]
 documents = ["pypdf>=6", "numpy>=2", "pypdfium2>=5", "pillow>=11"]
 images = ["pillow>=11", "pypdfium2>=5"]
 mask = ["rapidocr>=3.10", "onnxruntime>=1.20", "pillow>=11", "pypdf>=6", "pypdfium2>=5"]
+aws = ["botocore>=1.40"]
+azure = ["azure-identity>=1.23"]
 server = ["uvicorn>=0.38"]
 slack = ["websockets>=14"]
 postgres = ["psycopg[binary]>=3.2"]
@@ -41,7 +43,7 @@ surefoot = "surefoot.cli:main"
 [dependency-groups]
 dev = [
   "aiosqlite>=0.21", "sqlalchemy>=2",
-  "anthropic>=2.20", "cryptography>=42", "keyring>=25", "langchain-core>=1", "mcp>=2.3",
+  "anthropic>=2.20", "botocore>=1.40", "cryptography>=42", "keyring>=25", "langchain-core>=1", "mcp>=2.3",
   "mypy>=1.18", "numpy>=2", "openai>=3.70", "openpyxl>=3.1", "pillow>=11", "pydantic>=2.10", "pyjwt>=2.10", "pypdf>=6",
   "pypdfium2>=5", "pytest>=9", "pytest-cov>=6", "python-docx>=1.1", "python-pptx>=1", "pyyaml>=6", "ruff>=0.13",
   "uvicorn>=0.38", "websockets>=14",
@@ -80,7 +82,7 @@ strict = true
 files = ["src"]
 
 [[tool.mypy.overrides]]
-module = ["sentence_transformers.*", "pillow_heif.*", "pypdfium2.*", "rapidocr.*", "gliner.*"]
+module = ["sentence_transformers.*", "pillow_heif.*", "pypdfium2.*", "rapidocr.*", "gliner.*", "botocore.*", "azure.*"]
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]

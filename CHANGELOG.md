@@ -87,3 +87,5 @@ First version.
 - Voice messages in Telegram, Slack and the widget, and recordings in `files=`, become text before the model gets them. `Agent(hear=...)` says who listens, and the costs count.
 - In Slack, the app goes on in a thread in which somebody has mentioned it, without being mentioned again. `follow=False` turns it off.
 - Pictures and files that the agent makes stay in the conversation: in the widget when the visitor comes back, and at the desk.
+- `Use("claude-...", thinking={...}, headers={...})`: settings and headers for one model of several, also in `Auto`. `options` with tools or a form of the text do not take away those of the agent any more.
+- `"bedrock/..."` and `"azure/..."`: models at Amazon and Microsoft, with a key or with the login there, such as the role of a container.
