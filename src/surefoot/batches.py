@@ -19,7 +19,7 @@ import warnings
 from collections import Counter
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextvars import ContextVar
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import partial
 from pathlib import Path
 from typing import Any, TypeVar
@@ -67,6 +67,8 @@ class _Batch:
 
 async def ask(model: Model, request: Request) -> AsyncIterator[str | Reply]:
     """Like ``model.stream``, also if there are batches at the moment."""
+    if model.options:
+        request = replace(request, options={**request.options, **model.options})
     if (batches := here.get()) and (place := batches.place(model)):
         asked = batches.ask(model, place, request)
         if batches.loop is not asyncio.get_running_loop():  # inside of a tool that is not async

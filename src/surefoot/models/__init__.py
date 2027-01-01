@@ -2,14 +2,18 @@
 
 from __future__ import annotations
 
+import copy
 import os
+from collections.abc import Mapping
 from typing import Any
 
 from ..errors import SurefootError
 from .base import Message, Model, Reply, Request, Usage
 from .prices import bill
 
-__all__ = ["Message", "Model", "OpenAICompatible", "Reply", "Request", "Usage", "bill", "find"]
+__all__ = [
+    "Azure", "Bedrock", "Message", "Model", "OpenAICompatible", "Reply", "Request", "Usage", "Use", "bill", "find",
+]  # fmt: skip
 
 
 # Address, environment variable with the key, and name. All of them speak the format of OpenAI.
@@ -34,7 +38,32 @@ def __getattr__(name: str) -> Any:
         from .openai import OpenAICompatible
 
         return OpenAICompatible
+    if name in ("Azure", "Bedrock"):
+        from . import clouds
+
+        return getattr(clouds, name)
     raise AttributeError(name)
+
+
+def Use(model: str | Model, /, *, headers: Mapping[str, str] | None = None, **options: Any) -> Model:
+    """A model with fields for its API that only this one gets, also as one of several:
+
+    ``Agent(model=[Use("claude-sonnet-5-6", thinking={"type": "adaptive"}), Use("gpt-6-luna", reasoning={...})])``
+
+    They are passed on unchanged, and come before the ``options`` of the agent. ``headers`` are for its requests, such
+    as ``{"anthropic-beta": "..."}``.
+    """
+    from .base import HttpModel
+
+    made = copy.copy(find(model))
+    made.options = {**made.options, **options}
+    if headers:
+        if not isinstance(made, HttpModel):
+            raise SurefootError(f"{made.name} gets no requests, so it has no headers.")
+        if wrong := [k for k, v in headers.items() if not isinstance(v, str)]:
+            raise SurefootError(f"The header {wrong[0]} needs a text.")
+        made.more_headers = {**made.more_headers, **headers}
+    return made
 
 
 def find(model: str | Model) -> Model:
@@ -48,6 +77,10 @@ def find(model: str | Model) -> Model:
         from .anthropic import Anthropic
 
         return Anthropic(rest if prefix == "anthropic" else model)
+    if slash and prefix in ("bedrock", "azure"):
+        from .clouds import Azure, Bedrock
+
+        return Bedrock(rest) if prefix == "bedrock" else Azure(rest)
     from .openai import OpenAI, OpenAICompatible
 
     if slash and prefix == "ollama":
@@ -65,6 +98,6 @@ def find(model: str | Model) -> Model:
         return OpenAI(model)
     raise SurefootError(
         f"Unknown model {model!r}. Use a name such as claude-sonnet-5-6, gpt-..., gemini-... or ollama/<name>, "
-        f"one that starts with {', '.join(f'{p}/' for p in _OTHERS)} "
+        f"one that starts with {', '.join(f'{p}/' for p in [*_OTHERS, 'bedrock', 'azure'])} "
         "or OpenAICompatible(name, base_url) for any other server."
     )

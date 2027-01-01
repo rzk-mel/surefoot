@@ -7,7 +7,7 @@ from collections.abc import AsyncIterator
 from typing import TYPE_CHECKING, Any
 
 from ..errors import ModelError
-from .base import DONE, HttpModel, Message, Reply, Request, Usage, answer_schema, arguments, within
+from .base import DONE, HttpModel, Message, Reply, Request, Usage, answer_schema, arguments, put_together, within
 
 if TYPE_CHECKING:
     from .places import Place
@@ -55,7 +55,7 @@ class OpenAI(HttpModel):
                 "strict": True,
             }
             body["text"] = {"format": form}
-        return within(body | request.options, request.most, "max_output_tokens")
+        return within(put_together(body, request.options), request.most, "max_output_tokens")
 
     def _input(self, messages: list[Message]) -> list[dict[str, Any]]:
         out: list[dict[str, Any]] = []
@@ -244,7 +244,7 @@ class OpenAICompatible(HttpModel):
         elif request.schema and form == "schema":
             answer = {"name": "answer", "schema": answer_schema(request.schema), "strict": True}
             body["response_format"] = {"type": "json_schema", "json_schema": answer}
-        return within(body | request.options, request.most, "max_tokens", "max_completion_tokens")
+        return within(put_together(body, request.options), request.most, "max_tokens", "max_completion_tokens")
 
     def _messages(self, messages: list[Message]) -> list[dict[str, Any]]:
         out: list[dict[str, Any]] = []

@@ -6,7 +6,7 @@ from collections.abc import AsyncIterator, Iterable, Iterator
 from typing import TYPE_CHECKING, Any
 
 from ..errors import ModelError
-from .base import HttpModel, Message, Reply, Request, Usage, answer_schema, arguments, within
+from .base import HttpModel, Message, Reply, Request, Usage, answer_schema, arguments, put_together, within
 
 if TYPE_CHECKING:
     from .places import Place
@@ -46,7 +46,7 @@ class Anthropic(HttpModel):
         if request.schema:
             form = {"format": {"type": "json_schema", "schema": answer_schema(request.schema)}}
             body["output_config"] = form | options.pop("output_config", {})
-        return within(body | options, request.most, "max_tokens")
+        return within(put_together(body, options), request.most, "max_tokens")
 
     def _messages(self, messages: list[Message]) -> list[dict[str, Any]]:
         out: list[dict[str, Any]] = []
@@ -113,9 +113,10 @@ class Anthropic(HttpModel):
             raise ModelError("Anthropic ended the answer early.", retry=True)
         calls = []
         for index, block in blocks.items():
-            if block["type"] == "tool_use":
+            if block["type"].endswith("tool_use"):  # some are for tools that the provider runs itself
                 args = arguments("".join(partial.get(index, [])))
                 block["input"] = {} if "__broken__" in args else args
+            if block["type"] == "tool_use":
                 calls.append({"id": block["id"], "name": block["name"], "args": args})
         yield self._reply(list(blocks.values()), calls, reason, counts)
 

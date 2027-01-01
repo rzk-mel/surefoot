@@ -5,6 +5,7 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
+from copying import copied
 
 from surefoot import Agent, Approval, Keys, Limits, Memory, SurefootError, audit, database, guard, switch, tool
 from surefoot.actions import list_actions
@@ -98,7 +99,7 @@ def test_an_older_copy_of_the_whole_folder_is_noticed(secret, project):
     mine = keys.add("budi")
     memory.add("likes tea", "ani")
     database.let_go()
-    shutil.copytree(".surefoot", "copy")
+    copied(".surefoot", "copy")
     keys.revoke("budi")
     memory.forget_all("ani")
     database.let_go()

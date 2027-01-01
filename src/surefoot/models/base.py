@@ -76,6 +76,7 @@ class Model:
 
     name = "model"
     steady: Mapping[str, Any] = {}  # options with which the same question gets the same answer, if there are any
+    options: Mapping[str, Any] = {}  # of Use(): only for this model, and they come before those of the agent
 
     def stream(self, request: Request) -> AsyncIterator[str | Reply]:
         raise NotImplementedError
@@ -122,11 +123,22 @@ def within(body: dict[str, Any], most: int, *names: str) -> dict[str, Any]:
     return body
 
 
+def put_together(body: dict[str, Any], options: Mapping[str, Any]) -> dict[str, Any]:
+    """Options come first, but they take away neither the tools of the agent nor the form of the answer."""
+    made = {**body, **options}
+    if body.get("tools") and options.get("tools"):
+        made["tools"] = [*body["tools"], *options["tools"]]
+    if isinstance(options.get("text"), dict) and "text" in body:
+        made["text"] = options["text"] | body["text"]
+    return made
+
+
 class HttpModel(Model):
     """A model behind an HTTP API that streams server-sent events."""
 
     provider = "The provider"
     key_name = ""
+    more_headers: Mapping[str, str] = {}  # of Use()
 
     def __init__(self, name: str, base_url: str, key_name: str = "") -> None:
         self.model, self.base_url = name, base_url.rstrip("/")
@@ -134,6 +146,10 @@ class HttpModel(Model):
 
     def key(self) -> str:
         return os.environ.get(self.key_name, "") if self.key_name else ""
+
+    def proof(self) -> str:
+        """What to look at if the provider does not let us in."""
+        return self.key_name or "the key"
 
     def check(self) -> None:
         if self.key_name and not self.key():
@@ -145,12 +161,23 @@ class HttpModel(Model):
     def headers(self) -> dict[str, str]:
         return {"Authorization": f"Bearer {self.key()}"} if self.key() else {}
 
+    async def dress(self, method: str, address: str, raw: bytes, headers: dict[str, str]) -> dict[str, str]:
+        """Prove who asks, where that is more than a key. ``raw`` is exactly what will be sent."""
+        return headers
+
+    async def _post(self, address: str, body: dict[str, Any]) -> dict[str, Any]:
+        """What httpx needs to send this."""
+        raw = json.dumps(body, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode("utf-8", "replace")
+        headers = self.headers() | {"Content-Type": "application/json"}
+        return {"content": raw, "headers": {**await self.dress("POST", address, raw, headers), **self.more_headers}}
+
     async def events(self, path: str, body: dict[str, Any]) -> AsyncIterator[dict[str, Any]]:
         """Send a request and yield the decoded events."""
         import httpx
 
+        made = await self._post(self.base_url + path, body)
         try:
-            async with _client().stream("POST", self.base_url + path, json=body, headers=self.headers()) as response:
+            async with _client().stream("POST", self.base_url + path, **made) as response:
                 if response.status_code != 200:
                     await response.aread()
                     raise self._refused(response)
@@ -168,8 +195,10 @@ class HttpModel(Model):
         """Send a request that has one JSON answer."""
         import httpx
 
+        address = (base or self.base_url) + path
+        made = await self._post(address, body)
         try:
-            response = await _client().post((base or self.base_url) + path, json=body, headers=self.headers())
+            response = await _client().post(address, **made)
         except httpx.TransportError as error:
             raise self._unreachable(error) from error
         if response.status_code != 200:
@@ -197,7 +226,8 @@ class HttpModel(Model):
         """Any other request to a full address, such as the upload of a file. Empty headers are left out."""
         import httpx
 
-        own = {k: v for k, v in (self.headers() | (headers or {})).items() if v}
+        own = {k: v for k, v in (await self.dress(method, address, b"", self.headers())).items() if v}
+        own = {k: v for k, v in {**own, **(headers or {}), **self.more_headers}.items() if v}
         try:
             response = await _client().request(method, address, headers=own, **more)
         except httpx.TransportError as error:
@@ -231,7 +261,8 @@ class HttpModel(Model):
                 delays = [d["retryDelay"] for d in more if isinstance(d, dict) and "retryDelay" in d]
                 asked = str(delays[0]).removesuffix("s") if delays else asked
         hint = {
-            401: f" Check {self.key_name or 'the key'}.",
+            401: f" Check {self.proof()}.",
+            403: f" Check {self.proof()}." if self.key_name.startswith(("AWS", "AZURE")) else "",
             404: f" Check the model name {self.model!r}.",
         }.get(status, "")
         try:

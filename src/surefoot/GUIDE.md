@@ -29,8 +29,43 @@ print(result.trace())
   the cheap one asks for it, gives an answer in the wrong form or calls tools wrongly twice. `choose="ask"` or a function
   that returns `"easy"` or `"hard"` decides before the first word.
 - `output`: a dataclass, TypedDict, pydantic model, or a type like `int` or `list[str]`. `result.output` has that type.
-- `options`: extra fields for the provider's API, unchanged.
+- `options`: extra fields for the provider's API, unchanged. They go to every model of the agent. For one of several, see below.
 - `instructions` may be a function. It is called at the start of each run.
+
+### Settings for one model
+
+```python
+from surefoot import Agent, Use
+
+agent = Agent(
+    model=[
+        Use("claude-sonnet-5-6", thinking={"type": "adaptive"}),
+        Use("gpt-6-luna", reasoning={"effort": "high"}),
+    ]
+)
+```
+
+`Use(model, headers={...}, **fields)` works wherever a model is expected, also in `Auto(...)`, `read_images=` and guards. Its fields come before
+`options`, and are passed on unchanged, so new ones of a provider work on the first day. surefoot does not check them: a wrong one is an error of
+the provider. `headers={"anthropic-beta": "..."}` are for features that are not finished. `tools=[...]` comes on top of the tools of the agent.
+
+### Models at Amazon and Microsoft
+
+| | Name | It needs |
+|---|---|---|
+| Amazon Bedrock | `"bedrock/global.anthropic.claude-sonnet-5"`, or `Bedrock(...)` | `AWS_REGION`, and a login or `AWS_BEARER_TOKEN_BEDROCK` |
+| Microsoft Foundry, Azure OpenAI | `"azure/gpt-6-luna"`, or `Azure("my-name", model="gpt-6-luna")` | `AZURE_OPENAI_ENDPOINT`, and a login or `AZURE_OPENAI_API_KEY` |
+
+- **Without a key:** `pip install botocore` uses your AWS login: profiles, SSO, and the role of the container or machine. `pip install azure-identity`
+  uses `az login`, a managed identity or a service principal. Both are renewed by themselves.
+- **Names:** for Bedrock, the id as AWS writes it, often with `global.` or `us.` in front. For Azure, the name of your deployment. If it does not say
+  what it is, `model=` does.
+- `Bedrock(..., region="eu-west-1", endpoint="mantle")` is for models that are only at the other address of AWS, and `base_url=` for an address inside of your
+  own network. `Azure(..., endpoint="https://...")` is for a second resource.
+- Claude, GPT and all models that AWS offers in the format of OpenAI work. Models that only know AWS' own format, Converse, do not.
+- **Costs** are not known, because they depend on your region and contract. For `max_cost` and `Limits`, write them into `surefoot.toml`:
+  `[prices."bedrock/global.anthropic.claude-sonnet-5"] input = ... output = ...`
+- `bulk(batch=True)` and the embeddings of `Knowledge` do not use these two yet.
 
 ## Tools
 

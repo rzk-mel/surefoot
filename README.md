@@ -47,6 +47,8 @@ surefoot dev
 | An agent with tools | `Agent(tools=[...])` and `@tool` |
 | Claude, GPT, Gemini, or a local model | `model="claude-..."`, `"gpt-..."`, `"gemini-..."`, `"ollama/..."` |
 | Another service | `"mistral/..."`, `"deepseek/..."`, `"xai/..."`, `"moonshot/..."`, `"zai/..."`, `"groq/..."`, `"cerebras/..."`, `"together/..."`, `"fireworks/..."`, `"huggingface/..."`, `"openrouter/..."` |
+| Amazon Bedrock, Microsoft Foundry and Azure OpenAI | `"bedrock/..."`, `"azure/..."`, with a key or your login there |
+| Settings for one model of several | `Agent(model=[Use("claude-...", thinking={...}), Use("gpt-...", reasoning={...})])` |
 | Any other server that speaks the format of OpenAI | `OpenAICompatible("name", "https://...", key="NAME_OF_THE_VARIABLE")` |
 | A second model if the first one fails | `model=["claude-...", "gpt-..."]` |
 | Answers with a fixed form | `Agent(output=MyDataclass)` |
