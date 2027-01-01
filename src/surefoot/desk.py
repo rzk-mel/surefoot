@@ -206,11 +206,16 @@ def give_back(id: str, by: str) -> Desk:
 
 def say(id: str, by: str, text: str, key: str = "", files: Iterable[File] = ()) -> bool:
     """A message of a person into the conversation. False if it was there already."""
-    from .channels import pass_on
+    from .channels import check_open, pass_on
     from .waiting import _closed
 
     now, packed = time.time(), [pack(f) for f in files]
     said = hashlib.sha256(f"{id} {key}".encode()).hexdigest()[:24] if key else new_id()
+    with guarded(chats._file(), chats.TABLES) as db:
+        place = db.execute("select called from chats where id = ?", (id,)).fetchone()
+        whose = _look(db, id)
+    if place and whose:
+        check_open(place[0], whose.agent)
     with guarded(chats._file(), chats.TABLES, ("chats", id), write=True, locks=[("desk", id)]) as db:
         row = db.execute("select messages, lock, owner, seen, run, called from chats where id = ?", (id,)).fetchone()
         if not row:

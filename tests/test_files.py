@@ -12,7 +12,7 @@ from test_recorded import plain, request_types
 
 from surefoot import Agent, File, Knowledge, OpenAICompatible, SurefootError, record, tool
 from surefoot.cli import main
-from surefoot.errors import ModelError
+from surefoot.errors import BadFile, ModelError
 from surefoot.files import attach, open_file, pdf_parts, sniff, unpack
 from surefoot.models import Request
 from surefoot.models.anthropic import Anthropic
@@ -248,3 +248,14 @@ def test_open_file_limits(project, monkeypatch):
     (project / "a.png").write_bytes(picture())
     with pytest.raises(SurefootError, match="larger than"):
         open_file("a.png")
+
+
+def test_documents_with_a_type_are_read():
+    """Telegram, Slack and WhatsApp say the type of each file."""
+    seen = []
+    agent = Agent(model=Scripted(*[lambda r: seen.append(r.messages[-1]["text"]) or "ok"] * 3))
+    for name, kind in (("a.txt", "text/plain"), ("b.csv", "application/vnd.ms-excel"), ("c.md", "application/x")):
+        agent.run("Read", files=[File(b"some words", name, kind)])
+    assert all("some words" in text for text in seen)
+    with pytest.raises(BadFile, match="not supported"):
+        agent.run("Read", files=[File(b"PK", "a.zip", "application/zip")])

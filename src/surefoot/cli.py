@@ -192,6 +192,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     docker.add_argument("--sandbox", action="store_true", help="also containers for Sandbox(), if they are not noticed")
     slack = sub.add_parser("slack", help="make the app in Slack for an agent, and try its tokens")
     slack.add_argument("file", nargs="?", default="app.py")
+    whats = sub.add_parser("whatsapp", help="connect an agent with a number in WhatsApp, and try its token")
+    whats.add_argument("file", nargs="?", default="app.py")
     sub.add_parser("client", help="write surefoot.js, with which a website or a Node program talks to `surefoot serve`")
     clear = sub.add_parser("clear", help="delete recorded runs")
     clear.add_argument("--older-than", type=float, default=0, metavar="DAYS")
@@ -338,9 +340,9 @@ def _work(args: argparse.Namespace) -> int:
     clocks = sum(len(a.schedules) for a in apps)
     if not args.once:
         names = ", ".join(a.name for a in apps)
-        for kind in ("telegram", "slack"):
+        for kind, name in (("telegram", "Telegram"), ("slack", "Slack"), ("whatsapp", "WhatsApp")):
             if there := [a.name for a in apps if any(b.kind == kind for b in getattr(a, "bots", ()))]:
-                print(f"In {kind.title()}: {', '.join(there)}.", flush=True)
+                print(f"In {name}: {', '.join(there)}.", flush=True)
         print(f"Works for {names}, with {clocks} schedules. Ctrl+C stops it in good order.", flush=True)
     _tell_waiting(list(apps))
     done, failed = work(*apps, parallel=args.parallel, once=args.once, tell=lambda text: print(text, flush=True))
@@ -770,6 +772,40 @@ def _slack(args: argparse.Namespace) -> None:
             raise SystemExit(1) from None
         print(f"{agent.name}: {asyncio.run(look(bot))}")
     print(f"\nNext: surefoot work {args.file}")
+
+
+def _whatsapp(args: argparse.Namespace) -> None:
+    import asyncio
+
+    from .whatsapp import WhatsApp, look
+
+    bots = [(a, b) for a in _agents(args.file) for b in a.bots if isinstance(b, WhatsApp)]
+    if not bots:
+        raise SurefootError(f"No agent in {args.file} is in WhatsApp. Add this below it: agent.whatsapp()")
+    for agent, bot in bots:
+        try:
+            bot.check()
+        except SurefootError as error:
+            number = "" if bot.number.isdigit() else f'\n   export {bot.number}=...   the "Phone number ID"'
+            print(f"""{agent.name}: {error}
+
+1. At developers.facebook.com/apps, make an app with WhatsApp. It gives you a number for tests.
+2. Under "WhatsApp", "API Setup":{number}
+   export {bot.token}=...   the access token. The one on that page is good for a day. For one that stays, make a
+   system user in the business settings, with the rights whatsapp_business_messaging and whatsapp_business_management.
+3. Under "App settings", "Basic":
+   export {bot.secret}=...   the "App secret"
+4. Run `surefoot whatsapp {args.file}` again. It tries the token, and says what to do next.
+""")
+            raise SystemExit(1) from None
+        print(f"{agent.name}: it has the number {asyncio.run(look(bot))}, and the token works.")
+        print(f"""
+Next: surefoot serve {args.file} --work, at an address with HTTPS.
+Then, in your app at Meta, "WhatsApp", "Configuration":
+  Callback URL: https://YOUR-ADDRESS/whatsapp
+  Verify token: {bot.proof()}
+  Webhook fields: subscribe to "messages"
+""")
 
 
 def _client(args: argparse.Namespace) -> None:

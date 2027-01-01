@@ -89,3 +89,6 @@ First version.
 - Pictures and files that the agent makes stay in the conversation: in the widget when the visitor comes back, and at the desk.
 - `Use("claude-...", thinking={...}, headers={...})`: settings and headers for one model of several, also in `Auto`. `options` with tools or a form of the text do not take away those of the agent any more.
 - `"bedrock/..."` and `"azure/..."`: models at Amazon and Microsoft, with a key or with the login there, such as the role of a container.
+- Embeddings and rerankers at Amazon and Microsoft for `Knowledge` and `Memory`: Titan, Cohere and Nova, and those of OpenAI.
+- `agent.whatsapp()` answers a number in WhatsApp, through the Cloud API of Meta. `surefoot whatsapp app.py` says how to connect it. Not yet tried with the real WhatsApp.
+- Fixed: documents that came with a type, such as texts and Word files in Telegram, could not be read.

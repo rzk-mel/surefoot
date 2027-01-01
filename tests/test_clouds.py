@@ -1,5 +1,6 @@
 """Models at Amazon and Microsoft, and settings for one model of several."""
 
+import asyncio
 import hashlib
 import hmac
 import json
@@ -7,15 +8,16 @@ import re
 import sys
 import time
 from types import SimpleNamespace
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 import pytest
 from test_models import Fake, stock
 
-from surefoot import Agent, Auto, Azure, Bedrock, OpenAICompatible, SurefootError, Use
+from surefoot import Agent, Auto, Azure, Bedrock, Knowledge, OpenAICompatible, SurefootError, Use
 from surefoot.errors import ModelError
 from surefoot.models import Request, find
-from surefoot.testing import Scripted
+from surefoot.rank import find_embedder, find_reranker
+from surefoot.testing import Scripted, call
 
 CLAUDE = [
     {"type": "message_start", "message": {"usage": {"input_tokens": 5}}},
@@ -120,6 +122,10 @@ def caught(monkeypatch, there):
     class Client:
         def __getattr__(self, name):
             return getattr(before(), name)
+
+        def post(self, address, **more):
+            sent.append((address, more["headers"], more["content"]))
+            return before().post(there.url + urlsplit(address).path, **more)
 
         def stream(self, method, address, **more):
             sent.append((address, more["headers"], more["content"]))
@@ -275,3 +281,135 @@ def test_other_servers_keep_their_way(there):
     assert Agent(model=made).run("Hi \ud800").text == "Hi"  # half a letter is not sent on
     _, headers, body = there.seen[0]
     assert (lower(headers)["x-team"], body["temperature"]) == ("shop", 0)
+
+
+# -- Embeddings and rerankers ------------------------------------------------
+
+
+def embedded(model, question=False):
+    return asyncio.run(find_embedder(model)(["a", "b"], question))
+
+
+def test_embeddings_at_amazon(there, monkeypatch):
+    sent = caught(monkeypatch, there)
+    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "AKID")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "secret")
+    monkeypatch.setenv("AWS_REGION", "us-east-1")
+    one = {"embedding": [3, 4], "inputTextTokenCount": 2}
+    there.replies = [(200, {}, one)] * 2
+    assert [list(map(float, v)) for v in embedded("bedrock/amazon.titan-embed-text-v2:0")] == [
+        pytest.approx([0.6, 0.8])
+    ] * 2
+    there.replies = [(200, {}, {"embeddings": [[3, 4], [0, 1]]})]
+    embedded("bedrock/cohere.embed-v4:0")
+    there.replies = [(200, {}, {"embeddings": {"float": [[3, 4], [0, 1]]}})]
+    embedded("bedrock/cohere.embed-multilingual-v3", question=True)
+    there.replies = [(200, {}, {"embeddings": [{"embeddingType": "TEXT", "embedding": [3, 4]}]})] * 2
+    embedded("bedrock/amazon.nova-2-multimodal-embeddings-v1:0", question=True)
+    there.replies = [(200, {}, one)] * 2
+    embedded("bedrock/amazon.titan-embed-text-v1")
+    runtime = "https://bedrock-runtime.us-east-1.amazonaws.com/model/"
+    names = ["amazon.titan-embed-text-v2%3A0", "cohere.embed-v4%3A0", "cohere.embed-multilingual-v3",
+             "amazon.nova-2-multimodal-embeddings-v1%3A0", "amazon.titan-embed-text-v1"]  # fmt: skip
+    assert list(dict.fromkeys(s[0] for s in sent)) == [f"{runtime}{n}/invoke" for n in names]
+    assert sorted(path for path, _, _ in there.seen) == sorted(urlsplit(s[0]).path for s in sent)
+    for address, headers, raw in sent:
+        # Amazon counts a path that is already encoded once more.
+        where, right = proven(quote(urlsplit(address).path), headers, raw, "secret", address)
+        assert (where, right) == (["us-east-1", "bedrock"], True)
+    bodies = {}
+    for address, _, raw in sent:
+        bodies.setdefault(address.split("/")[-2], json.loads(raw))
+    titan, cohere, old, nova, first = (bodies[n] for n in names)
+    assert titan == {"inputText": titan["inputText"], "dimensions": 1024, "normalize": True}
+    assert cohere == {"texts": ["a", "b"], "embedding_types": ["float"], "input_type": "search_document",
+                      "truncate": "RIGHT", "output_dimension": 1024}  # fmt: skip
+    assert old == {
+        "texts": ["a", "b"], "embedding_types": ["float"], "input_type": "search_query", "truncate": "END"
+    }  # fmt: skip
+    assert nova["singleEmbeddingParams"]["embeddingPurpose"] == "TEXT_RETRIEVAL"
+    assert list(first) == ["inputText"]
+
+
+def test_embeddings_at_azure(there, monkeypatch):
+    monkeypatch.setenv("AZURE_OPENAI_API_KEY", "key")
+    like_openai = {
+        "data": [{"embedding": [0, 2], "index": 1}, {"embedding": [3, 4], "index": 0}],
+        "usage": {"total_tokens": 7},
+    }
+    there.replies = [
+        (200, {}, like_openai),
+        (200, {}, like_openai),
+        (200, {}, {"embeddings": {"float": [[3, 4], [0, 1]]}, "meta": {"billed_units": {"input_tokens": 4}}}),
+    ]
+    mine = Azure("mine", model="text-embedding-3-small", endpoint=there.url)
+    for model in (mine, Azure("embed-v-4-0", endpoint=there.url), Azure("Cohere-embed-v5-pro", endpoint=there.url)):
+        assert [round(float(v[1]), 5) for v in embedded(model)] == [0.8, 1]
+    assert [(path, body) for path, _, body in there.seen] == [
+        ("/openai/v1/embeddings", {"model": "mine", "input": ["a", "b"], "dimensions": 768}),
+        ("/openai/v1/embeddings", {"model": "embed-v-4-0", "input": ["a", "b"]}),
+        ("/providers/cohere/v2/embed", {"model": "Cohere-embed-v5-pro", "texts": ["a", "b"],
+                                        "input_type": "search_document", "embedding_types": ["float"]}),
+    ]  # fmt: skip
+    assert {lower(h)["authorization"] for _, h, _ in there.seen} == {"Bearer key"}
+
+
+def test_vectors_of_other_settings_are_others(there):
+    def name(model):
+        return find_embedder(model).name
+
+    small, large = (Azure("mine", model=f"text-embedding-3-{n}", endpoint=there.url) for n in ("small", "large"))
+    assert name(small) != name(large)
+    titan = Bedrock("amazon.titan-embed-text-v2:0", region="us-east-1")
+    assert name(titan) == "bedrock/amazon.titan-embed-text-v2:0" != name(Use(titan, dimensions=512))
+
+
+def test_knowledge_in_a_cloud(there, monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "a.txt").write_text("tea")
+    (tmp_path / "b.txt").write_text("coffee")
+    (tmp_path / "surefoot.toml").write_text(
+        '[prices."bedrock/amazon.titan-embed-text-v2:0"]\ntoken = 5e-7\n'
+        '[prices."azure/Cohere-rerank-v4.0-fast"]\nsearch = 0.25\n'
+    )
+    monkeypatch.setenv("AWS_BEARER_TOKEN_BEDROCK", "key")
+    monkeypatch.setenv("AZURE_OPENAI_API_KEY", "key")
+    titan = Use(Bedrock("amazon.titan-embed-text-v2:0", region="us-east-1", base_url=there.url), dimensions=256)
+    know = Knowledge("a.txt", "b.txt", embed=titan, rerank=Azure("Cohere-rerank-v4.0-fast", endpoint=there.url))
+    vector = (200, {}, {"embedding": [1, 0], "inputTextTokenCount": 1_000_000})
+    there.replies = [vector] * 3 + [
+        (200, {}, {"results": [{"index": 1, "relevance_score": 0.9}, {"index": 0, "relevance_score": 0.1}]})
+    ]
+    result = Agent(model=Scripted(call("search_documents", question="tea"), "ok"), tools=[know]).run("?")
+    assert result.usage.units == {"token": 3_000_000, "search": 1}
+    assert result.cost == pytest.approx(1.75)
+    assert there.seen[0][2]["dimensions"] == 256
+    path, _, body = there.seen[-1]
+    assert (path, body["model"], body["top_n"]) == ("/providers/cohere/v2/rerank", "Cohere-rerank-v4.0-fast", 2)
+
+
+def test_rerankers_at_amazon(there, monkeypatch):
+    monkeypatch.setenv("AWS_BEARER_TOKEN_BEDROCK", "key")
+    answer = {"results": [{"index": 0, "relevance_score": 0.2}, {"index": 1, "relevance_score": 0.9}]}
+    there.replies = [(200, {}, answer)] * 2
+    for name in ("cohere.rerank-v3-5:0", "amazon.rerank-v1:0"):
+        model = find_reranker(Bedrock(name, region="us-east-1", base_url=there.url))
+        assert asyncio.run(model("q", ["a", "b"])) == [(1, 0.9), (0, 0.2)]
+    body = {"query": "q", "documents": ["a", "b"], "top_n": 2}
+    assert [(path, body) for path, _, body in there.seen] == [
+        ("/model/cohere.rerank-v3-5%3A0/invoke", body | {"api_version": 2}),
+        ("/model/amazon.rerank-v1%3A0/invoke", body),
+    ]
+
+
+def test_no_embedding_model(there, monkeypatch):
+    monkeypatch.setenv("AWS_REGION", "us-east-1")
+    for model, about in (
+        ("bedrock/anthropic.claude-sonnet-5", "Titan, Cohere and Nova"),
+        (Azure("mine", endpoint=there.url), "text-embedding-3-small"),
+        (find("gpt-6-luna"), "writes texts"),
+    ):
+        with pytest.raises(SurefootError, match=about):
+            find_embedder(model)
+    with pytest.raises(SurefootError, match="runtime"):
+        embedded(Bedrock("amazon.titan-embed-text-v2:0", region="us-east-1", endpoint="mantle"))

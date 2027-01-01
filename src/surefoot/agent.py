@@ -46,6 +46,7 @@ if TYPE_CHECKING:
     from .telegram import Telegram
     from .waiting import Job, Schedule
     from .webhooks import Webhook
+    from .whatsapp import WhatsApp
     from .widget import Widget
 
 Approve = Literal["ask", "auto"] | Earned | Callable[[Ask], Answer | Awaitable[Answer]]
@@ -413,7 +414,7 @@ class Agent(Runnable):
 
     @property
     def bots(self) -> list[Bot]:
-        """What ``telegram()`` and ``slack()`` have added."""
+        """What ``telegram()``, ``slack()`` and ``whatsapp()`` have added."""
         found: list[Bot] = self.__dict__.setdefault("_bots", [])
         return found
 
@@ -499,6 +500,29 @@ class Agent(Runnable):
         from .slack import slack
 
         made = slack(self, bot_token, app_token, hello, only, per_minute, follow, api)
+        self.bots[:] = [*(b for b in self.bots if b.kind != made.kind), made]
+        return made
+
+    def whatsapp(self, token: str = "WHATSAPP_TOKEN", secret: str = "WHATSAPP_APP_SECRET",  # noqa: S107
+                 number: str = "WHATSAPP_NUMBER_ID", *, hello: str = "", only: Iterable[int | str] = (),
+                 per_minute: int = 20, api: str = "https://graph.facebook.com/v27.0") -> WhatsApp:  # fmt: skip
+        """Answer a number in WhatsApp. ``surefoot whatsapp app.py`` says how to connect it.
+
+        ``surefoot serve app.py --work`` runs it, at an address with HTTPS, because Meta brings the messages there.
+        It was built from the documents of Meta and has not been tried with a real number yet.
+
+        Args:
+            token: The name of the environment variable with the access token.
+            secret: The name of the one with the app secret.
+            number: The name of the one with the "Phone number ID", or this id itself.
+            hello: The answer to /start.
+            only: Numbers, such as ``"+62 812 3456 7890"``, or names of the people who may use it. Everybody by default.
+            per_minute: Messages of one person.
+            api: Another version of the API of Meta.
+        """
+        from .whatsapp import whatsapp
+
+        made = whatsapp(self, token, secret, number, hello, only, per_minute, api)
         self.bots[:] = [*(b for b in self.bots if b.kind != made.kind), made]
         return made
 

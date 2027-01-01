@@ -85,7 +85,7 @@ def test_pictures_files_and_other_kinds(there):
     bot(there, _agent=agent)
     there.files = {"p2": PNG, "d": b"some words"}
     there.write(photo=[{"file_id": "p1"}, {"file_id": "p2"}], caption="What is it?")
-    there.write(document={"file_id": "d", "file_name": "a.txt"})
+    there.write(document={"file_id": "d", "file_name": "a.txt", "mime_type": "text/plain"})
     there.write(sticker={"file_id": "v"})
     there.write(document={"file_id": "x", "file_name": "a.zip", "file_size": 30_000_000})
     until(agent, lambda: len(there.sent) == 6)
