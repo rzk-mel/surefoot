@@ -67,6 +67,7 @@ surefoot dev
 | A chat on your website | `agent.widget(["https://shop.example"])`, and one line in the page |
 | A bot in Telegram | `agent.telegram("TELEGRAM_TOKEN")` and `surefoot work app.py` |
 | An app in Slack | `agent.slack()`, then `surefoot slack app.py` says how to make it |
+| A number in WhatsApp, not yet tried with the real WhatsApp | `agent.whatsapp()`, then `surefoot whatsapp app.py` says how to connect it |
 | Voice messages and recordings | nothing to do with Gemini, OpenAI, Groq and Mistral, otherwise `Agent(hear="gpt-transcribe")` |
 | People who take over a conversation | `agent.handover(["budi"])`, at `/desk` |
 | Agents behind an address, for an app or website | `surefoot serve app.py` |
@@ -266,6 +267,9 @@ is the common way to describe a web API, and `from_openapi()` turns such a descr
 | Real recorded answers, compared with the official packages | Claude, OpenAI, Mistral, DeepSeek, Z.ai, Groq, OpenRouter, Hugging Face, Cloudflare, Azure, Bedrock, Snowflake, GitHub Copilot, Meta, Crusoe |
 | Requests, checked against the types of the official packages | the formats of Claude and OpenAI, which all others use too |
 | Not tested yet | xAI, Moonshot, Cerebras, Together, Fireworks. They speak the same format. |
+
+The bots in Telegram and Slack were tried for real. **WhatsApp was not**: it is built from the documents of Meta and tested with
+an imitation of their servers. If it works for you, or not, please open an issue.
 
 The recordings come from the tests of [Pydantic AI](https://github.com/pydantic/pydantic-ai). A recording shows that
 answers are read correctly. It cannot show whether a service accepts every request, so run

@@ -22,6 +22,7 @@ from urllib.parse import parse_qs, unquote
 from . import audit, desk, engine
 from .agent import Agent, AsyncStream, Runnable
 from .approvals import Approval, Case
+from .channels import Closed
 from .chats import ChatBusy, Kept, Unsure, changes, shown
 from .chats import clean as clean_chats
 from .engine import Event
@@ -37,6 +38,7 @@ from .tools import seconds_of
 from .waiting import Job, inside
 
 if TYPE_CHECKING:
+    from .whatsapp import WhatsApp
     from .widget import Widget
 
 log = logging.getLogger("surefoot.api")
@@ -124,6 +126,12 @@ class API:
                 _refuse_questions(one, "The API")
             self.apps[name] = app
 
+    def in_whatsapp(self) -> list[WhatsApp]:
+        from .whatsapp import WhatsApp
+
+        agents = {id(a): a for app in self.apps.values() for a in inside(app)}.values()
+        return [b for a in agents for b in getattr(a, "bots", ()) if isinstance(b, WhatsApp)]
+
     def keeps(self, app: Runnable) -> bool:
         """Whether its runs go on after a crash."""
         return app.durable or (self.durable and changes(app))
@@ -158,6 +166,8 @@ class API:
         for app in self.apps.values():
             for hook in app.webhooks:
                 hook.known()  # better to hear now that a secret is missing
+        for bot in self.in_whatsapp():
+            bot.check()
         token = engine.alone.set(True)  # for the tasks that begin here
         if self.work:
             from .waiting import awork
@@ -272,6 +282,8 @@ class _Request:
             return Wrong(400, "file", str(error))
         if isinstance(error, ChatBusy):
             return Wrong(409, "busy", str(error), 2)
+        if isinstance(error, Closed):
+            return Wrong(409, "closed", str(error))
         if isinstance(error, Unsure):
             return Wrong(409, "unsure", str(error))
         if isinstance(error, LimitReached):
@@ -396,6 +408,9 @@ class _Request:
         if self.method == "POST" and len(parts) == 2 and parts[0] == "webhooks":  # they prove themselves in another way
             await self._webhook(parts[1])
             return
+        if parts == ["whatsapp"] and self.method in ("GET", "POST"):
+            await self._whatsapp()
+            return
         if parts[0] in ("widget", "widget.js"):  # for everybody, also without a key
             await self._widget(parts)
             return
@@ -470,6 +485,31 @@ class _Request:
             raise no
         for hook, id in proven:
             await hook.take(Incoming(*opened(hook.kind, self.headers, raw), id, self.headers))
+        await self._json(200, {"ok": True})
+
+    async def _whatsapp(self) -> None:
+        """One address for all agents in WhatsApp. Meta says for which number each message is."""
+        from .waiting import _wake
+        from .whatsapp import LARGEST, incoming, welcome
+
+        bots = self.api.in_whatsapp()
+        if not bots:
+            raise Wrong(404, "unknown", "There is nothing at this address.")
+        if self.method == "GET":
+            answer = welcome(bots, self.query).encode()
+            if not answer:
+                raise Wrong(403, "not_allowed", "That is not the word of this server.")
+            await self._head(200, "text/plain; charset=utf-8", {"Content-Length": str(len(answer))})
+            await self.send({"type": "http.response.body", "body": answer})
+            return
+        signature = self.headers.get("x-hub-signature-256", "")
+        told = await asyncio.to_thread(incoming, bots, signature, await self._raw(LARGEST)) if signature else None
+        if told is None:
+            log.warning("WhatsApp: something came with a wrong signature, or none")
+            raise Wrong(401, "not_allowed", "The signature is wrong.")
+        for about in told:
+            log.warning("WhatsApp: %s", about)
+        _wake.set()
         await self._json(200, {"ok": True})
 
     async def _ready(self) -> None:

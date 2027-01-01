@@ -897,6 +897,7 @@ shop = Agent("You help customers of a shop.", name="shop", tools=[find_order], l
 shop.widget(["https://shop.example"], texts={"title": "Shop", "hello": "Hi! Ask me about your order."})
 shop.telegram("TELEGRAM_TOKEN", hello="Hi! Ask me about your order.")
 shop.slack()
+shop.whatsapp()
 shop.handover(["budi", "sari"])
 ```
 
@@ -960,9 +961,30 @@ runs it, also on your laptop, because it needs no address.
   the wrong moment. If a worker is killed while a message arrives, Slack brings that one again a little later, so it can be
   answered after the next one.
 
+### In WhatsApp
+
+**Not tried with the real WhatsApp yet.** It follows the documents of Meta, and was tested with an imitation of their servers. If you use it,
+please say in an issue whether it works.
+
+`shop.whatsapp()` in your file. Then `surefoot whatsapp app.py` says where to find the three values it needs, tries them, and prints what to
+enter at Meta. They go into `WHATSAPP_TOKEN`, `WHATSAPP_APP_SECRET` and `WHATSAPP_NUMBER_ID`.
+
+- Meta brings each message to an address of yours, `https://agents.example.com/whatsapp`. So it needs `surefoot serve app.py --work` with HTTPS,
+  for example with `surefoot docker app.py --domain agents.example.com`. Only what Meta has signed gets in.
+- It reads texts, photos, voice messages, documents of up to 20 MB, places, and buttons that somebody chooses. It sends pictures, sounds and files.
+- **WhatsApp takes an answer only within 24 hours** after the last message of the customer. The agent answers at once, so this is about people at
+  the desk: it tells them when it is too late. Messages from a template, with which a company may begin, are not possible yet.
+- The user is `whatsapp-6281234567890`, with the number, so a tool can look up who it is. People with a username can hide their number. Then
+  it is an id of Meta, such as `whatsapp-ID.1349120865530274`, and somebody who hides it later begins a new conversation.
+- `only=["+62 812 3456 7890"]` lets only these numbers in. `/new` begins again. It speaks Indonesian to numbers with 62, otherwise English.
+- Several agents with a number each use the same address: `help.whatsapp(number="1065403522429")`, if the numbers are in the same app at Meta.
+- Groups are not read. Meta can charge for messages; surefoot does not count that.
+- No message is lost if a worker dies, and no tool runs twice. If the connection breaks at the wrong moment, the same answer can come twice.
+- If a message does not arrive, Meta says so later. The reason is in the log of the server.
+
 ### Voice messages
 
-They become text before the model gets them, so they work with every model, and in the widget, Telegram and Slack. So do recordings in
+They become text before the model gets them, so they work with every model, and in the widget, Telegram, Slack and WhatsApp. So do recordings in
 `agent.run("What was decided?", files=["meeting.m4a"])`: OGG, MP3, M4A, WAV, WebM, AAC and FLAC.
 
 - Who listens: if the agent runs on Gemini, OpenAI, Groq or Mistral, the same provider does it, without any setting. With another model,
@@ -984,7 +1006,7 @@ that it cannot do. The widget also has a button for it.
 - While a person has it, the agent is silent. "Give back" lets it answer again, and it knows what was said meanwhile. If no person writes
   anything for `back="12h"`, it answers again by itself.
 - `notify=` is a function that is called when somebody is needed, for example to send an e-mail. It gets a dict with `id`, `agent`, `person` and `reason`.
-- It works for the widget, for Telegram and Slack, and for chats over HTTP. There, a message that waits for a person gets `"person": true` and no text.
+- It works for the widget, for Telegram, Slack and WhatsApp, and for chats over HTTP. There, a message that waits for a person gets `"person": true` and no text.
 - For a desk of your own: `GET /desk/chats`, `GET /desk/chats/ID`, and `POST /desk/chats/ID` with `{"do": "take"}`, `{"do": "say", "text": "..."}` or
   `{"do": "back"}`. Files go with it as `"files": [{"name": "a.pdf", "data": "<base64>"}]`, and `GET /desk/chats/ID/files/AT` gets one, with the
   `at` from `saved` in its message.

@@ -1,4 +1,4 @@
-"""What all bots have in common, in Telegram, in Slack and wherever people write to an agent.
+"""What all bots have in common, in Telegram, Slack, WhatsApp and wherever people write to an agent.
 
 A message is written down before the service may forget it, and an answer before it is sent. So nothing is lost if a
 worker dies, and any other worker goes on. In each conversation, one message comes after the other.
@@ -49,7 +49,8 @@ _ROOM = 20  # conversations at the same time
 _TRIES = 8  # to send an answer
 _AGAIN = 5.0  # seconds before a question is put to a busy model again
 _JOINED = 30 * 86_400.0  # seconds for which it follows a conversation in which nobody mentions it
-_SEEN = 2 * 86_400.0  # seconds in which a service may send the same message again
+_WHATSAPP = 86_400.0 - 60  # seconds after the last message of a customer in which WhatsApp takes an answer
+_SEEN = 8 * 86_400.0  # seconds in which a service may send the same message again
 TEXTS = {
     "en": {
         "hello": "Hi! What can I do for you?", "new": "We start again. What can I do for you?",
@@ -167,10 +168,28 @@ def settle(agent: Agent, secrets: Iterable[str], only: Iterable[int | str]) -> s
     return {str(o).lstrip("@").casefold() for o in only}
 
 
+class Closed(SurefootError):
+    """The service lets nobody write into this conversation at the moment."""
+
+
+def check_open(called: str, agent: str) -> None:
+    """WhatsApp takes a message only if the customer has written within a day. Otherwise it gets lost without a word."""
+    kind, _, chat = called.partition(" ")
+    if kind != "whatsapp":
+        return
+    with guarded(_file(), TABLES) as db:
+        row = db.execute("select at from joined where id = ?", (f"{kind} {agent}:{chat}",)).fetchone()
+    if not row or time.time() - row[0] > _WHATSAPP:
+        raise Closed(
+            "WhatsApp only takes an answer within 24 hours after the last message of the customer. It is possible "
+            "again as soon as they write."
+        )
+
+
 def pass_on(called: str, agent: str, person: str, text: str, files: list[dict[str, str]], id: str) -> None:
     """What a person has said at the desk goes to the service of the conversation. A second time does nothing."""
     kind, _, chat = called.partition(" ")
-    if kind not in ("telegram", "slack"):
+    if kind not in ("telegram", "slack", "whatsapp"):
         return
     with guarded(_file(), TABLES, write=True, sure=True) as db:
         if _new(db, f"desk {id}"):

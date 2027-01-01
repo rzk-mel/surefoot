@@ -94,7 +94,7 @@
     }
   }
   const named = (c) => (c.person || "Somebody").replace(/^visitor-(.{4}).*/, "Visitor $1").replace(/^telegram-/, "Telegram ")
-    .replace(/^slack-/, "Slack ");
+    .replace(/^slack-/, "Slack ").replace(/^whatsapp-/, "WhatsApp ");
   const ago = (time) => {
     const minutes = Math.max(0, Math.round((Date.now() / 1000 - time) / 60));
     return minutes < 1 ? "now" : minutes < 60 ? `${minutes} min` : minutes < 2880 ? `${Math.round(minutes / 60)} h`

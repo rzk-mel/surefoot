@@ -170,7 +170,7 @@ def _part(file: File, own: Mapping[str, Reader], raw: bool) -> Part:
             return Part(file.name, file)
         elif file.type == PDF or file.is_image:
             return Part(file.name, file if raw or file.type == PDF else smaller(file))
-        elif file.type or ending in PICTURES:
+        elif file.type.startswith("image/") or ending in PICTURES:
             ready = file if raw else usable(file)
             if isinstance(ready, str):
                 raise BadFile(f"{file.name}: {ready}.")
