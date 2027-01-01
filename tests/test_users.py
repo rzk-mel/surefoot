@@ -10,6 +10,7 @@ from pathlib import Path
 
 import httpx
 import pytest
+from copying import copied
 from PIL import Image
 
 from surefoot import (
@@ -457,7 +458,7 @@ def test_a_backup_does_not_bring_anybody_back(sealed, password, project, monkeyp
         Wallet().put(user, "crm", "x")
     record.flush()
     database.let_go()
-    shutil.copytree(".surefoot", "backup")
+    copied(".surefoot", "backup")
     main(["forget", "zoraya", "--yes"])
     assert "zoraya" not in "".join(p.read_bytes().decode("latin-1") for p in (project / "state").rglob("*.db"))
     record.flush()
@@ -490,7 +491,7 @@ def test_only_what_is_older_is_deleted_again(project):
     fill("ani")
     record.flush()
     database.let_go()
-    shutil.copytree(".surefoot", "backup")
+    copied(".surefoot", "backup")
     forget("ani")
     fill("ani")
     newer = export("ani")
