@@ -12,7 +12,7 @@ from contextlib import closing
 from pathlib import Path
 from typing import Any
 
-from . import actions, approvals, audit, chats, identity, journal, limits, memory, telegram, waiting, wallet
+from . import actions, approvals, audit, channels, chats, identity, journal, limits, memory, waiting, wallet
 from .database import begin, file_of, open_database, rows_of, tables_of
 from .errors import SurefootError
 from .guard import clean_marks, drop_part, guarded, remember_forgotten, when_forgotten
@@ -188,7 +188,7 @@ def _forget(who: str, files: Iterable[str | Path], before: float, marks: list[st
         if chat["made"] < before:
             chats._delete(chat["id"])
             add("chats", 1)
-    add("messages", telegram.forget(who))
+    add("messages", channels.forget(who))
     for row in waiting.of_user(who):
         if row["made"] < before:  # one that is at work stops at its next step, because its run is gone, too
             waiting.delete(row["id"], row["name"], row["kind"])

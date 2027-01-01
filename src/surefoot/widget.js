@@ -238,9 +238,24 @@
       return one;
     }));
   }
+  /** A file that the server has. It needs the token, so an address alone is not enough. */
+  async function fetched(place, f) {
+    try {
+      const answer = await fetch(`${base}/files/${f.at}`, { headers: await headers(), credentials: "omit" });
+      if (!answer.ok) return;
+      const blob = new Blob([await answer.arrayBuffer()], { type: f.type });
+      const inside = document.createDocumentFragment();
+      showFiles(inside, [{ name: f.name, blob, answer: true }]);
+      place.replaceWith(inside);
+    } catch { /* its name stays */ }
+  }
   function showFiles(into, given) {
     for (const f of given) {
-      if (f.blob && /^image\/(png|jpeg|webp|gif)$/.test(f.blob.type)) {
+      if (f.at) {
+        const place = make("span", { className: "file", textContent: f.name });
+        into.append(place);
+        fetched(place, f);
+      } else if (f.blob && /^image\/(png|jpeg|webp|gif)$/.test(f.blob.type)) {
         into.append(make("img", { src: URL.createObjectURL(f.blob), alt: f.name, onload: down }));
       } else if (f.blob && f.answer) {
         into.append(make("a", { className: "file", href: URL.createObjectURL(f.blob), download: f.name, textContent: f.name }));
@@ -255,7 +270,8 @@
     if (message.name) one.append(make("span", { className: "name", textContent: message.name }));
     write(text, message.text);
     if (message.text || !message.files) one.append(text);
-    showFiles(one, message.files || []);
+    const saved = message.saved || [];
+    showFiles(one, [...saved, ...(message.files || []).filter((f) => !saved.some((s) => s.name === f))]);
     said.append(one);
     down();
     return text;

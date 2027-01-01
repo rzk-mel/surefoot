@@ -857,6 +857,7 @@ shop = Agent("You help customers of a shop.", name="shop", tools=[find_order], l
 
 shop.widget(["https://shop.example"], texts={"title": "Shop", "hello": "Hi! Ask me about your order."})
 shop.telegram("TELEGRAM_TOKEN", hello="Hi! Ask me about your order.")
+shop.slack()
 shop.handover(["budi", "sari"])
 ```
 
@@ -898,19 +899,38 @@ bot, also on your laptop, because it needs no address. `surefoot serve app.py --
   because Telegram has no way to prevent that.
 - Start as many workers as you like. One of them asks Telegram, and all of them answer. Each agent needs a bot of its own.
 
+### In Slack
+
+`shop.slack()` in your file, and `pip install websockets`. Then `surefoot slack app.py` prints a link that makes the app in Slack with all its
+settings, says where its two tokens are, and tries them. They go into `SLACK_BOT_TOKEN` and `SLACK_APP_TOKEN`. `surefoot work app.py`
+runs it, also on your laptop, because it needs no address.
+
+- It answers direct messages, one conversation for each person. In a channel, invite it with `/invite @shop`, and mention it: `@shop Where is ...`.
+  It answers in a thread, and each thread is a conversation of its own. It gets nothing that does not mention it, so mention it again
+  for the next question.
+- If somebody mentions it in a thread that is going on, it reads what was said there before, up to 50 messages.
+- A channel is one user, `slack-group-C123`, and a person is `slack-U123`. So it never tells in a channel what it knows about one person.
+- It reads files of up to 20 MB, and sends pictures and files. While it works, there are eyes on the message.
+- `!new` begins again, and `!hello` says `hello`. `only=["ani", "C0123"]` lets only these people and channels in.
+- Each agent needs an app of its own. Start as many workers as you like, up to 10. Slack gives each message to one of them.
+- No message is lost if a worker dies, and no tool runs twice. As in Telegram, the same answer can come twice if the connection breaks at
+  the wrong moment.
+
 ### When a person takes over
 
 With `handover([...])`, the agent gets the tool `ask_a_person`. It hands over if somebody wants a person, is upset, or needs something
 that it cannot do. The widget also has a button for it.
 
-- **The desk** is at `/desk` of `surefoot serve`: who waits, the whole conversation with its pictures, and an answer. Log in with a key, `surefoot key add budi`, and only
+- **The desk** is at `/desk` of `surefoot serve`: who waits, the whole conversation with its files, and an answer, also with
+  up to 3 files of 5 MB. Log in with a key, `surefoot key add budi`, and only
   the people in the list can. They can also take a conversation that nobody has handed over.
 - While a person has it, the agent is silent. "Give back" lets it answer again, and it knows what was said meanwhile. If no person writes
   anything for `back="12h"`, it answers again by itself.
 - `notify=` is a function that is called when somebody is needed, for example to send an e-mail. It gets a dict with `id`, `agent`, `person` and `reason`.
-- It works for the widget, for Telegram, and for chats over HTTP. There, a message that waits for a person gets `"person": true` and no text.
+- It works for the widget, for Telegram and Slack, and for chats over HTTP. There, a message that waits for a person gets `"person": true` and no text.
 - For a desk of your own: `GET /desk/chats`, `GET /desk/chats/ID`, and `POST /desk/chats/ID` with `{"do": "take"}`, `{"do": "say", "text": "..."}` or
-  `{"do": "back"}`.
+  `{"do": "back"}`. Files go with it as `"files": [{"name": "a.pdf", "data": "<base64>"}]`, and `GET /desk/chats/ID/files/AT` gets one, with the
+  `at` from `saved` in its message.
 
 ## In containers
 

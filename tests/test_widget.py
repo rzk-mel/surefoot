@@ -148,17 +148,60 @@ def test_files_of_visitors(project):
     assert (seen[0]["files"][0]["type"], len(seen[1]["files"])) == ("image/png", 1)
     assert "words </file> more" in seen[0]["text"]
     first, _, second, _ = read(api)["messages"]
-    assert first == {"role": "user", "text": "Broken", "files": ["a.png", "b.txt"]}
-    assert second == {"role": "user", "text": "", "files": ["c.PNG"]}
+    saved = {"at": "0/0", "name": "a.png", "type": "image/png"}
+    assert first == {"role": "user", "text": "Broken", "files": ["a.png", "b.txt"], "saved": [saved]}
+    assert (second["text"], second["files"]) == ("", ["c.PNG"])
     # The people see the pictures, and nobody else does.
     (one,) = ask(api, "GET", "/desk/chats", budi).json()["chats"]
     path = f"/desk/chats/{one['id']}"
-    where = ask(api, "GET", path, budi).json()["messages"][0]["pictures"]
-    assert where == ["0/0"]
-    picture = ask(api, "GET", f"{path}/pictures/0/0", budi)
+    where = ask(api, "GET", path, budi).json()["messages"][0]["saved"]
+    assert where == [saved]
+    picture = ask(api, "GET", f"{path}/files/0/0", budi)
     assert (picture.content, picture.headers["content-type"]) == (PNG, "image/png")
-    assert ask(api, "GET", f"{path}/pictures/0/0").status_code == 401
-    assert ask(api, "GET", f"{path}/pictures/0/9", budi).status_code == 404
+    assert ask(api, "GET", f"{path}/files/0/0").status_code == 401
+    assert ask(api, "GET", f"{path}/files/0/9", budi).status_code == 404
+
+
+def test_files_from_the_people(project):
+    @tool(effect="read")
+    def draw() -> File:
+        """Draw."""
+        return File(PNG, "inside.png")
+
+    seen = []
+
+    def look(request):
+        seen.extend(request.messages)
+        return "ok"
+
+    agent = Agent(name="helper", model=Scripted(call("draw"), "Hello", look), tools=[draw])
+    agent.widget([SHOP])
+    agent.handover(["budi"])
+    api, budi = API(agent), Keys().add("budi")
+    write(api)
+    (one,) = ask(api, "GET", "/desk/chats", budi).json()["chats"]
+    path = f"/desk/chats/{one['id']}"
+    sent = {"do": "say", "text": "Look", "key": "x" * 16, "files": [packed("map.png"), packed("a.html", b"<script>")]}
+    for _ in range(2):  # the same key: once
+        assert ask(api, "POST", path, budi, json=sent).status_code == 200
+    (new,) = read(api, "?after=0")["messages"]
+    assert (new["text"], new["name"], new["files"]) == ("Look", "budi", ["map.png", "a.html"])
+    assert read(api)["messages"][-1] == {k: v for k, v in new.items() if k != "n"}
+    at = [f"/widget/helper/files/{s['at']}" for s in new["saved"]]
+    picture, page = (ask(api, "GET", a, headers=ME) for a in at)
+    assert (picture.content, picture.headers["content-type"]) == (PNG, "image/png")
+    assert (page.content, page.headers["content-type"]) == (b"<script>", "application/octet-stream")
+    assert page.headers["content-disposition"] == "attachment"
+    # Nobody else gets them, and what a tool has returned stays inside.
+    assert ask(api, "GET", at[0], headers=ME | {"X-Visitor": "b" * 40}).status_code == 404
+    for n in range(4):
+        found = ask(api, "GET", f"/widget/helper/files/{n}/0", headers=ME)
+        assert (found.status_code == 200) == (at[0].endswith(f"/{n}/0"))
+    ask(api, "POST", path, budi, json={"do": "back"})
+    write(api, "Thanks", "z" * 16)
+    assert seen[-2]["text"] == "Look\n[file map.png]\n[file a.html]"
+    for wrong in ([packed("a")] * 4, [packed("a", b"x" * 5_000_001)], []):
+        assert ask(api, "POST", path, budi, json={"do": "say", "files": wrong}).status_code == 400
 
 
 def test_files_that_are_not_possible():
@@ -375,9 +418,34 @@ def test_a_person_takes_over_in_a_browser(project):
             await desk.until("!document.querySelector('#say').hidden");
             await desk.run("document.querySelector('#text').focus()");
             await desk.type("Hello from <b>Budi</b>");
-            await desk.key("Enter");
+            await desk.run(`(() => {  // files that are added while an answer is on its way stay
+              const real = window.fetch;
+              window.fetch = async (...given) => {
+                const answer = await real(...given);
+                if (given[1].method === "POST") await new Promise((done) => setTimeout(done, 1000));
+                return answer;
+              };
+              say.requestSubmit();
+              const given = new DataTransfer();
+              const raw = Uint8Array.from(atob(${JSON.stringify(PNG)}), (c) => c.charCodeAt(0));
+              given.items.add(new File([raw], "map.png", { type: "image/png" }));
+              given.items.add(new File(["words"], "a.txt"));
+              picker.files = given.files;
+              picker.onchange();
+            })()`);
             await page.front();
             await page.until(`${said}.some((s) => s.includes("Hello from <b>Budi</b>"))`);
+            await desk.front();
+            await desk.until("!text.value && !document.querySelector('#say button.main').disabled");
+            await desk.until("document.querySelectorAll('#files button').length === 2");
+            await desk.run("document.querySelector('#say button.main').click()");
+            await desk.until("document.querySelector('#said img[src]') && !document.querySelector('#files button')");
+            await page.front();
+            const files = `[...${root}.querySelectorAll(".one img, a.file")].map((f) => f.alt || f.innerText).join()`;
+            await page.until(`${files} === "map.png,a.txt"`);
+            await page.go(url + "/widget/helper/try");  // they are still there later
+            await page.until(`${files} === "map.png,a.txt"`);
+            await press(page, ".open");
             await say(page, "Thanks");
             await desk.until("document.querySelector('#said').innerText.includes('Thanks')");
             await desk.run("back.click()");
@@ -386,10 +454,10 @@ def test_a_person_takes_over_in_a_browser(project):
             await say(page, "Agent?");
             await page.until(`${said}.at(-1) === "I am the agent again"`);
             return { waits, list, said: await page.run(said), notes: await page.run(notes), problems };
-        """.replace("KEY", json.dumps(key)))  # fmt: skip
+        """.replace("PNG", json.dumps(base64.b64encode(PNG).decode())).replace("KEY", json.dumps(key)))  # fmt: skip
     assert made["waits"] == ["A person will answer here soon."]
     assert "Waits for a person" in made["list"]
-    assert made["said"][1:] == ["Talk to a person", "Sure", "budi\nHello from <b>Budi</b>", "Thanks", "Agent?",
-                                "I am the agent again"]  # fmt: skip
-    assert made["notes"][1] == "budi is here now."
+    assert made["said"][1:] == ["Talk to a person", "Sure", "budi\nHello from <b>Budi</b>", "budi\na.txt", "Thanks",
+                                "Agent?", "I am the agent again"]  # fmt: skip
+    assert made["notes"][0] == "budi is here now."
     assert made["problems"] == []

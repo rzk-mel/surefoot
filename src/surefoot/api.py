@@ -441,14 +441,9 @@ class _Request:
                 )
             case ("GET", "desk", "chats", id):
                 await self._json(200, await self._at_desk(id))
-            case ("GET", "desk", "chats", id, "pictures", at, n) if at.isdecimal() and n.isdecimal():
+            case ("GET", "desk", "chats", id, "files", at, n) if _number(at) and _number(n):
                 await self._at_desk(id)
-                found = await asyncio.to_thread(desk.picture, id, int(at), int(n))
-                if not found:
-                    raise Wrong(404, "unknown", "There is no such picture.")
-                kind, raw = found
-                await self._head(200, kind, {"Content-Length": str(len(raw)), "Content-Security-Policy": "sandbox"})
-                await self.send({"type": "http.response.body", "body": raw})
+                await self._file(await asyncio.to_thread(desk.file_of, id, int(at), int(n)))
             case ("POST", "desk", "chats", id):
                 await self._from_desk(id)
             case ("GET", "doubts"):
@@ -728,6 +723,17 @@ class _Request:
         await self._head(200, "text/html; charset=utf-8", {"Content-Length": str(len(raw)), **more})
         await self.send({"type": "http.response.body", "body": raw})
 
+    async def _file(self, found: dict[str, str] | None) -> None:
+        """What somebody has sent. Nothing in it may run in a browser."""
+        if not found:
+            raise Wrong(404, "unknown", "There is no such file.")
+        raw, picture = base64.b64decode(found["data"]), found["type"] in desk.PICTURES
+        more = {"Content-Length": str(len(raw)), "Content-Security-Policy": "sandbox"}
+        if not picture:
+            more["Content-Disposition"] = "attachment"
+        await self._head(200, found["type"] if picture else "application/octet-stream", more)
+        await self.send({"type": "http.response.body", "body": raw})
+
     async def _widget(self, parts: list[str]) -> None:
         from .widget import LARGEST, MOST, TRY
 
@@ -766,6 +772,8 @@ class _Request:
         match (self.method, *parts[2:]):
             case ("GET", "messages"):
                 await self._visited(app, kept)
+            case ("GET", "files", at, n) if _number(at) and _number(n):
+                await self._file(desk.file_in(await asyncio.to_thread(kept.read), int(at), int(n)))
             case ("DELETE", "messages"):
                 now = await asyncio.to_thread(desk.state, app, kept.id)
                 if not now or now.status == "agent":  # otherwise a colleague is still busy with it
@@ -840,13 +848,13 @@ class _Request:
         """All of it, or with ``after`` only what people have said since then."""
         after, made = self.query.get("after", ""), dict[str, Any]()
         if after:
-            if not (after.isascii() and after.isdigit() and len(after) < 10):
+            if not _number(after):
                 raise Wrong(400, "wrong", '"after" is a number.')
             made["messages"] = await asyncio.to_thread(desk.heard, kept.id, int(after))
             made["last"] = made["messages"][-1]["n"] if made["messages"] else int(after)
         else:
             made["last"] = await asyncio.to_thread(desk.last, kept.id)  # first, so that nothing falls in between
-            made["messages"] = desk.said_in(await asyncio.to_thread(kept.read))
+            made["messages"] = desk.said_in(await asyncio.to_thread(kept.read), saved=True)
         now = await asyncio.to_thread(desk.state, app, kept.id)
         made |= {"status": now.status if now else "agent", "name": now.who if now else ""}
         await self._json(200, made)
@@ -870,6 +878,8 @@ class _Request:
         return one | {"messages": await asyncio.to_thread(desk.read, id)}
 
     async def _from_desk(self, id: str) -> None:
+        from .widget import LARGEST, MOST
+
         body, who = await self._body(), str(self.person)
         await self._at_desk(id)
         match body.get("do"):
@@ -877,8 +887,13 @@ class _Request:
                 await asyncio.to_thread(desk.take, id, who)
             case "back":
                 await asyncio.to_thread(desk.give_back, id, who)
-            case "say" if isinstance(text := body.get("text"), str) and text.strip() and len(text) <= 20_000:
-                await asyncio.to_thread(desk.say, id, who, text.strip(), self._key(body))
+            case "say" if isinstance(text := body.get("text", ""), str) and len(text) <= 20_000:
+                files = _files(given) if isinstance(given := body.get("files") or [], list) else []
+                if len(files) > MOST or any(len(f.data) > LARGEST for f in files):
+                    raise Wrong(400, "file", f"Up to {MOST} files with {LARGEST // 1_000_000} MB each are possible.")
+                if not (text.strip() or files):
+                    raise Wrong(400, "wrong", 'Send a "text" or "files".')
+                await asyncio.to_thread(desk.say, id, who, text.strip(), self._key(body), files)
             case _:
                 raise Wrong(400, "wrong", 'Send {"do": "take"}, "back", or "say" with a "text".')
         await self._json(200, await self._at_desk(id))
@@ -983,6 +998,10 @@ def _files(given: list[Any]) -> list[File]:
         raise Wrong(400, "wrong", 'A file is {"name": "a.pdf", "data": "<base64>"}.') from None
 
 
+def _number(text: str) -> bool:
+    return text.isascii() and text.isdigit() and len(text) < 10
+
+
 def _static(name: str) -> str:
     return (Path(__file__).parent / name).read_text("utf-8")
 
@@ -1078,7 +1097,8 @@ def describe(api: API) -> dict[str, Any]:
         talk = thing(id=text, agent=text, person=text, status={"enum": ["agent", "waiting", "person"]}, who=text,
                      reason=text, changed=number, unread=number, last=text)  # fmt: skip
         whole = thing(**talk["properties"], messages=many(line))
-        does_it = thing(["do"], do={"enum": ["take", "say", "back"]}, text=text, key=text)
+        does_it = thing(["do"], do={"enum": ["take", "say", "back"]}, text=text, key=text,
+                        files=many(thing(["name", "data"], name=text, data=text)))  # fmt: skip
         paths["/desk/chats"] = {"get": does("desk", "Who waits for a person", content(thing(chats=many(talk))))}
         paths["/desk/chats/{id}"] = {
             "get": does("desk_chat", "One conversation", content(whole), None, "200", ["id"]),

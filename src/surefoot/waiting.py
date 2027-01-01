@@ -23,7 +23,7 @@ from dataclasses import dataclass, field
 from functools import partial
 from typing import TYPE_CHECKING, Any
 
-from . import audit, journal, letters, telegram
+from . import audit, channels, journal, letters
 from .errors import NeedsApproval, SurefootError
 from .guard import forget_old_marks, guarded
 from .journal import (
@@ -500,7 +500,7 @@ class Worker:
         self.others: dict[str, tuple[Any, float]] = {}  # the last sign of life of other workers, and when it was seen
         self.resumed: dict[str, asyncio.Task[None]] = {}  # durable runs that are no jobs
         self.post = letters.Post(self.apps)
-        self.bots = telegram.Post(self.apps.values(), self.owner)
+        self.bots = channels.Post(self.apps.values(), self.owner)
         self.stopping = False
         self.done = self.failed = 0
         self.cleaned = self.searched = float("-inf")

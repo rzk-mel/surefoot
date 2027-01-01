@@ -38,9 +38,11 @@ from .vault import _packages
 
 if TYPE_CHECKING:
     from .bulk import BulkResult
+    from .channels import Bot
     from .desk import Handover
     from .letters import Target
-    from .telegram import Bot
+    from .slack import Slack
+    from .telegram import Telegram
     from .waiting import Job, Schedule
     from .webhooks import Webhook
     from .widget import Widget
@@ -404,7 +406,7 @@ class Agent(Runnable):
 
     @property
     def bots(self) -> list[Bot]:
-        """What ``telegram()`` has added."""
+        """What ``telegram()`` and ``slack()`` have added."""
         found: list[Bot] = self.__dict__.setdefault("_bots", [])
         return found
 
@@ -450,7 +452,7 @@ class Agent(Runnable):
         return self.site
 
     def telegram(self, token: str, *, hello: str = "", only: Iterable[int | str] = (), per_minute: int = 20,
-                 groups: bool = False, api: str = "https://api.telegram.org") -> Bot:  # fmt: skip
+                 groups: bool = False, api: str = "https://api.telegram.org") -> Telegram:  # fmt: skip
         """Be a bot in Telegram. ``surefoot work app.py`` runs it, and it needs no address of its own.
 
         Args:
@@ -464,7 +466,29 @@ class Agent(Runnable):
         from .telegram import bot
 
         made = bot(self, token, hello, only, per_minute, api, groups)
-        self.bots[:] = [made]
+        self.bots[:] = [*(b for b in self.bots if b.kind != made.kind), made]
+        return made
+
+    def slack(self, bot_token: str = "SLACK_BOT_TOKEN", app_token: str = "SLACK_APP_TOKEN", *,  # noqa: S107
+              hello: str = "",
+              only: Iterable[str] = (), per_minute: int = 20,
+              api: str = "https://slack.com/api") -> Slack:  # fmt: skip
+        """Be an app in Slack. ``surefoot slack app.py`` says how to make it, and ``surefoot work app.py`` runs it.
+
+        It answers direct messages, and in channels whoever mentions it, in a thread.
+
+        Args:
+            bot_token: The name of the environment variable with the token that begins with xoxb-.
+            app_token: The name of the one with the token that begins with xapp-.
+            hello: The answer to "!hello".
+            only: Ids or names of the people, or ids of the channels, that may use it. Everybody in Slack by default.
+            per_minute: Messages of one person, or of one channel.
+            api: Another address, for tests.
+        """
+        from .slack import slack
+
+        made = slack(self, bot_token, app_token, hello, only, per_minute, api)
+        self.bots[:] = [*(b for b in self.bots if b.kind != made.kind), made]
         return made
 
     async def load(self) -> None:
