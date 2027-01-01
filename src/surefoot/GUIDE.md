@@ -918,7 +918,8 @@ runs it, also on your laptop, because it needs no address.
 - `!new` begins again, and `!hello` says `hello`. `only=["ani", "C0123"]` lets only these people and channels in.
 - Each agent needs an app of its own. Start as many workers as you like, up to 10. Slack gives each message to one of them.
 - No message is lost if a worker dies, and no tool runs twice. As in Telegram, the same answer can come twice if the connection breaks at
-  the wrong moment.
+  the wrong moment. If a worker is killed while a message arrives, Slack brings that one again a little later, so it can be
+  answered after the next one.
 
 ### Voice messages
 
