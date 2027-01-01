@@ -89,3 +89,4 @@ First version.
 - Pictures and files that the agent makes stay in the conversation: in the widget when the visitor comes back, and at the desk.
 - `Use("claude-...", thinking={...}, headers={...})`: settings and headers for one model of several, also in `Auto`. `options` with tools or a form of the text do not take away those of the agent any more.
 - `"bedrock/..."` and `"azure/..."`: models at Amazon and Microsoft, with a key or with the login there, such as the role of a container.
+- Embeddings and rerankers at Amazon and Microsoft for `Knowledge` and `Memory`: Titan, Cohere and Nova, and those of OpenAI.
