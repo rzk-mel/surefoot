@@ -18,6 +18,7 @@ from .auto import Auto
 from .chats import Kept as Conversation
 from .chats import finish
 from .earned import Earned
+from .ears import find_ears
 from .engine import Answer, Ask, Event, Result, Run, run_agent
 from .errors import SurefootError
 from .eyes import find_eyes
@@ -311,6 +312,10 @@ class Agent(Runnable):
         read_images: Who sees pictures before the model does, also those inside of documents and from tools: functions
             of yours and models that can see, in a list that is asked in its order. A function gets a ``File`` and
             returns a text that takes its place, another picture, or None to leave it as it is.
+        hear: Who writes down voice messages and recordings, before the model gets them: the name of a model, such as
+            ``"gpt-transcribe"`` or ``"groq/whisper-large-v3-turbo"``, or a function of yours that gets a ``File`` and
+            returns the text. By default, the provider of ``model`` does it if it can: Gemini, OpenAI, Groq and
+            Mistral. ``False`` is for nobody.
         durable: Write every step down, so that ``resume_all()`` goes on after the program has died, without doing
             anything twice. The agent needs a name for that.
         readers: Your own functions for files, by ending, as in ``Knowledge``: ``{".vsdx": read_visio}``.
@@ -337,6 +342,7 @@ class Agent(Runnable):
         context_limit: int | None = None,
         options: dict[str, Any] | None = None,
         read_images: Any = None,
+        hear: Any = None,
         readers: Mapping[str, Callable[[Path], Any]] | None = None,
         durable: bool = False,
         on_doubt: Callable[[Doubt], Any] | None = None,
@@ -383,6 +389,7 @@ class Agent(Runnable):
         self.context_limit = context_limit or s.context_limit
         self.options = options or {}
         self.eyes = find_eyes(read_images)
+        self._hear, self.ears = hear, find_ears(hear, self.models)
         self.durable = durable
         if durable and not name:
             raise SurefootError("A durable agent needs a name, so that its runs can be found again: Agent(name=...).")
@@ -431,7 +438,8 @@ class Agent(Runnable):
         return self.people
 
     def widget(self, origins: Iterable[str] = (), *, color: str = "#1f6feb", texts: dict[str, str] | None = None,
-               per_minute: int = 10, longest: int = 4000, files: bool = False) -> Widget:  # fmt: skip
+               per_minute: int = 10, longest: int = 4000, files: bool = False,
+               voice: bool = False) -> Widget:  # fmt: skip
         """A chat for a website. ``surefoot serve`` has it, and shows it at ``/widget/NAME/try``.
 
         Everybody who opens the page can use it, without a key. So the agent should have
@@ -445,10 +453,11 @@ class Agent(Runnable):
             per_minute: Messages from one address.
             longest: Letters of one message.
             files: Visitors can send photos and documents, up to 3 at a time with 5 MB each.
+            voice: Visitors can speak, up to two minutes at a time. ``Agent(hear=...)`` says who listens.
         """
         from .widget import widget
 
-        self.site = widget(self, origins, color, dict(texts or {}), per_minute, longest, files)
+        self.site = widget(self, origins, color, dict(texts or {}), per_minute, longest, files, voice)
         return self.site
 
     def telegram(self, token: str, *, hello: str = "", only: Iterable[int | str] = (), per_minute: int = 20,
@@ -471,7 +480,7 @@ class Agent(Runnable):
 
     def slack(self, bot_token: str = "SLACK_BOT_TOKEN", app_token: str = "SLACK_APP_TOKEN", *,  # noqa: S107
               hello: str = "",
-              only: Iterable[str] = (), per_minute: int = 20,
+              only: Iterable[str] = (), per_minute: int = 20, follow: bool = True,
               api: str = "https://slack.com/api") -> Slack:  # fmt: skip
         """Be an app in Slack. ``surefoot slack app.py`` says how to make it, and ``surefoot work app.py`` runs it.
 
@@ -483,11 +492,13 @@ class Agent(Runnable):
             hello: The answer to "!hello".
             only: Ids or names of the people, or ids of the channels, that may use it. Everybody in Slack by default.
             per_minute: Messages of one person, or of one channel.
+            follow: In a thread in which somebody has mentioned it, it also answers the next messages without that,
+                unless they mention somebody else. ``False`` waits to be mentioned each time.
             api: Another address, for tests.
         """
         from .slack import slack
 
-        made = slack(self, bot_token, app_token, hello, only, per_minute, api)
+        made = slack(self, bot_token, app_token, hello, only, per_minute, follow, api)
         self.bots[:] = [*(b for b in self.bots if b.kind != made.kind), made]
         return made
 
@@ -588,7 +599,8 @@ class Agent(Runnable):
             "name": self.name, "description": self.description,
             "approve": self.approve, "max_steps": self.max_steps,
             "max_cost": self.max_cost, "context_limit": self.context_limit, "options": self.options,
-            "read_images": self.eyes, "readers": self.readers, "durable": self.durable, "on_doubt": self.on_doubt,
+            "read_images": self.eyes, "hear": self._hear,
+            "readers": self.readers, "durable": self.durable, "on_doubt": self.on_doubt,
         }  # fmt: skip
         return Agent(**(now | changes))
 

@@ -22,7 +22,7 @@ from . import audit, chats, engine
 from .chats import _BUSY, _LEASE, ChatBusy, Kept, _messages, opened
 from .database import exists
 from .errors import BadValue, SurefootError
-from .files import File, compose, open_parts, pack
+from .files import SOUNDS, SPOKEN, UNHEARD, File, compose, open_parts, pack
 from .guard import guarded
 from .record import new_id
 from .tools import Tool, seconds_of
@@ -35,6 +35,7 @@ HELD: dict[str, Any] = {  # the answer to a message that waits for a person
     "person": True,
 }  # fmt: skip
 PICTURES = ("image/png", "image/jpeg", "image/webp", "image/gif")
+PLAIN = {*PICTURES, *SOUNDS.values()}  # a browser may show or play these
 _TOLD = 2000  # letters of a reason
 _ORDER = (
     "Hand this conversation over to a colleague, who is a person. Use it if the user asks for a person, is upset, or "
@@ -221,7 +222,7 @@ def say(id: str, by: str, text: str, key: str = "", files: Iterable[File] = ()) 
         n = db.execute("select coalesce(max(n), 0) + 1 from said where chat = ?", (id,)).fetchone()[0]
         message: dict[str, Any] = {"role": "assistant", "text": text, "person": by, "at": now, "said": n}
         if packed:  # a model gets no files of its own side, but has to know that there were some
-            message |= {"files": packed, "text": "\n".join([text, *map(_note, packed)]).strip()}
+            message |= {"shown": packed, "text": "\n".join([text, *map(_note, packed)]).strip()}
         messages = [*_messages(row[1], row[0]), message]
         made = _closed(row[1], json.dumps(messages, ensure_ascii=False))
         db.execute("update chats set messages = ?, changed = ?, key = '', answer = '' where id = ?", (made, now, id))
@@ -247,11 +248,11 @@ def heard(id: str, after: int) -> list[dict[str, Any]]:
         kept = db.execute("select lock, messages from chats where id = ?", (id,)).fetchone()
     made = [{"n": r[0], "role": "assistant", "name": r[1], "text": opened(r[3], r[2])} for r in rows]
     messages = _messages(*kept) if kept else []
-    places = {m["said"]: at for at, m in enumerate(messages) if m.get("said") and m.get("files")}
+    places = {m["said"]: at for at, m in enumerate(messages) if m.get("said") and _files(m)}
     for one in made:
         if one["n"] in places:
             at = places[one["n"]]
-            one["saved"] = _saved(at, enumerate(messages[at]["files"]))
+            one["saved"] = _saved(at, enumerate(_files(messages[at])))
             one["files"] = [f["name"] for f in one["saved"]]
     return made
 
@@ -304,6 +305,11 @@ def read(id: str) -> list[dict[str, Any]]:
 _INSIDE = re.compile(r'<file name="([^"\n]*)">\n.*?\n</file>(?:\n\n|\Z)', re.S)  # what compose() has made of a document
 
 
+def _files(m: dict[str, Any]) -> list[dict[str, Any]]:
+    """All files of a message: for the model, only for people, and sounds to which nobody has listened yet."""
+    return [*(m.get("files") or ()), *(m.get("shown") or ()), *(m.get("unheard") or ())]
+
+
 def _saved(at: int, files: Iterable[tuple[int, dict[str, str]]]) -> list[dict[str, str]]:
     return [{"at": f"{at}/{n}", "name": f["name"], "type": f["type"]} for n, f in files]
 
@@ -316,7 +322,7 @@ def said_in(messages: list[dict[str, Any]], saved: bool = False) -> list[dict[st
     """What was said, without what happened in between. With ``saved``, also where to find the files."""
     found = []
     for at, m in enumerate(messages):
-        files = [(n, f) for n, f in enumerate(m.get("files") or ()) if not f.get("part")]
+        files = [(n, f) for n, f in enumerate(_files(m)) if not f.get("part")]
         names = [f.get("name", "") for _, f in files]
         if m["role"] == "user" and str(m.get("text", "")).startswith('<file name="'):
             m, text = dict(m), m["text"]
@@ -326,10 +332,15 @@ def said_in(messages: list[dict[str, Any]], saved: bool = False) -> list[dict[st
             m["text"] = text
         if m.get("person") and names:
             m = m | {"text": m["text"].removesuffix("\n".join(_note(f) for _, f in files)).rstrip()}
+        spoken = m["role"] == "user" and (UNHEARD in (text := m.get("text", "")) or SPOKEN in text)
+        if spoken:
+            m = m | {"text": text.replace(UNHEARD, "").replace(SPOKEN, "").strip()}
         if m["role"] not in ("user", "assistant") or not (m.get("text") or names):
             continue
         one = {"role": m["role"], "text": m.get("text", "")}
         found.append(one | ({"name": m["person"]} if m.get("person") else {}) | ({"files": names} if names else {}))
+        if spoken:
+            found[-1]["spoken"] = True
         if saved and files:
             found[-1]["saved"] = _saved(at, files)
     return found
@@ -338,7 +349,7 @@ def said_in(messages: list[dict[str, Any]], saved: bool = False) -> list[dict[st
 def file_in(messages: list[dict[str, Any]], at: int, n: int) -> dict[str, str] | None:
     """A file that somebody has sent. Never what a tool has returned, because not everybody may see that."""
     if at < len(messages) and messages[at]["role"] in ("user", "assistant"):
-        files = messages[at].get("files") or ()
+        files = _files(messages[at])
         if n < len(files) and not files[n].get("part"):
             return dict(files[n])
     return None

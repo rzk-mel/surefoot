@@ -223,7 +223,7 @@ _HOMES = {
     "people": "audit", "kept": "journal", "kept_calls": "journal", "kept_messages": "journal", "renewing": "wallet",
     "jobs": "queue", "schedules": "queue", "letters": "queue", "questions": "batches",
     "desk": "chats", "said": "chats", "bots": "channels", "inbox": "channels", "outbox": "channels",
-    "seen": "channels",
+    "seen": "channels", "joined": "channels",
 }  # fmt: skip
 
 

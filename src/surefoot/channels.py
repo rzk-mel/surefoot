@@ -41,12 +41,14 @@ create table if not exists outbox (
 create index if not exists outbox_next on outbox (bot, chat, n);
 create table if not exists seen (id text primary key, at real);
 create index if not exists seen_at on seen (at);
+create table if not exists joined (id text primary key, person text, at real);
 """
 LEASE = 30.0  # seconds after which another worker does what this one has begun
 BEAT = 8.0
 _ROOM = 20  # conversations at the same time
 _TRIES = 8  # to send an answer
 _AGAIN = 5.0  # seconds before a question is put to a busy model again
+_JOINED = 30 * 86_400.0  # seconds for which it follows a conversation in which nobody mentions it
 _SEEN = 2 * 86_400.0  # seconds in which a service may send the same message again
 TEXTS = {
     "en": {
@@ -54,6 +56,7 @@ TEXTS = {
         "limit": "That was a lot at once. Please try again later.",
         "failed": "Sorry, that did not work. Please try again.",
         "kind": "I cannot read that kind of message. Please write it.", "file": "This file cannot be read.",
+        "voice": "I could not understand the voice message. Please try again, or write it.",
         "private": "This bot is not for everybody. Your number is {}.",
     },
     "id": {
@@ -61,6 +64,7 @@ TEXTS = {
         "limit": "Pesannya terlalu banyak sekaligus. Coba lagi nanti, ya.",
         "failed": "Maaf, ada yang salah. Silakan coba lagi.",
         "kind": "Maaf, pesan jenis ini belum bisa dibaca. Tolong ditulis, ya.", "file": "File ini tidak bisa dibaca.",
+        "voice": "Pesan suaranya belum bisa dipahami. Coba lagi atau tulis saja, ya.",
         "private": "Bot ini tidak untuk umum. Nomor Anda {}.",
     },
 }  # fmt: skip
@@ -87,6 +91,8 @@ class Arrived:
     chat: str  # the conversation, in the words of the service
     n: float  # its place in the conversation
     data: dict[str, Any]
+    joins: bool = False  # from now on, the bot follows this conversation
+    follows: bool = False  # it counts only if the bot follows the conversation
 
 
 @dataclass
@@ -178,7 +184,8 @@ def forget(person: str) -> int:
     if not exists(_file()):
         return 0
     with guarded(_file(), TABLES, write=True, wipe=True) as db:
-        return sum(db.execute(f"delete from {t} where person = ?", (person,)).rowcount for t in ("inbox", "outbox"))  # noqa: S608
+        tables = ("inbox", "outbox", "joined")
+        return sum(db.execute(f"delete from {t} where person = ?", (person,)).rowcount for t in tables)  # noqa: S608
 
 
 def _new(db: sqlite3.Connection, id: str) -> bool:
@@ -298,12 +305,17 @@ class Post:
                     return
                 db.execute("update bots set next = ? where name = ?", (max(next, row[1]), one.name))
             for m in messages:
-                id = f"{one.name}:{m.id}"
+                id, place = f"{one.name}:{m.id}", f"{one.name}:{m.chat}"
+                if m.joins:
+                    db.execute("insert or replace into joined values (?,?,?)", (place, m.person, now))
+                if m.follows and not db.execute("select 1 from joined where id = ?", (place,)).fetchone():
+                    continue
                 if _new(db, id):
                     data = _closed(lock, json.dumps(m.data))
                     values = (id, one.name, m.person, m.chat, m.n, data, lock, now, 0)
                     db.execute("insert into inbox values (?,?,?,?,?,?,?,?,?)", values)
             db.execute("delete from seen where at < ?", (now - _SEEN,))
+            db.execute("delete from joined where at < ?", (now - _JOINED,))
         self.fresh = True
 
     def take(self, table: str) -> list[dict[str, Any]]:
@@ -417,6 +429,7 @@ class Post:
                    done: Any) -> None:  # fmt: skip
         from .chats import ChatBusy, Unsure, shown
         from .desk import hold
+        from .ears import NoEars, Unheard
         from .errors import BadFile, LimitReached
         from .journal import InDoubt, NotKept, Paused
         from .switch import Stopped
@@ -448,9 +461,13 @@ class Post:
         except (LimitReached, Stopped):
             await asyncio.to_thread(kept.fail, None)
             await done(texts["limit"])
-        except BadFile:
+        except BadFile as error:
             await asyncio.to_thread(kept.fail, None)
-            await done(texts["file"])
+            if isinstance(error, NoEars):
+                warnings.warn(f"{one.name}: {error}", stacklevel=2)
+            await done(
+                texts["kind" if isinstance(error, NoEars) else "voice" if isinstance(error, Unheard) else "file"]
+            )
         except Exception as error:
             again = isinstance(error, ModelError) and error.retry and row["tries"] < 3
             await asyncio.to_thread(kept.fail, None)

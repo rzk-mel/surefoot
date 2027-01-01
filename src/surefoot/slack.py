@@ -39,6 +39,7 @@ class Slack(Bot):
 
     bot_token: str  # names of environment variables
     app_token: str
+    follow: bool
     api: str
     me: dict[str, Any] = field(default_factory=dict, repr=False)
     people: dict[str, dict[str, Any]] = field(default_factory=dict, repr=False)
@@ -117,15 +118,28 @@ class Slack(Bot):
         alone = event.get("type") == "message" and event.get("channel_type") == "im"
         user, channel, ts = event.get("user"), event.get("channel"), event.get("ts")
         called = event.get("type") == "app_mention" and not str(channel).startswith("D")
-        if not (alone or called) or not (user and channel and ts):
+        # Slack sends a message that mentions the app twice, in both forms. The second one is known by its time.
+        said = (
+            event.get("type") == "message"
+            and event.get("channel_type") in ("channel", "group")
+            and event.get("thread_ts")
+        )
+        others = set(re.findall(r"<@(\w+)", event.get("text") or ""))
+        called = called or bool(said and self.me.get("user_id") in others)
+        follows = bool(self.follow and said and not called and not others)
+        if not (alone or called or follows) or not (user and channel and ts):
             return None
-        if event.get("bot_id") or user == self.me.get("user_id") or event.get("subtype") not in (None, "file_share"):
+        if (
+            event.get("bot_id")
+            or user == self.me.get("user_id")
+            or event.get("subtype") not in (None, "file_share", "thread_broadcast")
+        ):
             return None
         thread = event.get("thread_ts") or ("" if alone else ts)
         chat = f"{channel}/{thread}" if thread else channel
         person = f"slack-{user if alone else f'group-{channel}'}"
         kept = {k: event[k] for k in ("user", "channel", "ts", "thread_ts", "text", "files") if k in event}
-        return Arrived(f"{channel}:{ts}", person, chat, float(ts), kept | {"alone": alone})
+        return Arrived(f"{channel}:{ts}", person, chat, float(ts), kept | {"alone": alone}, called, follows)
 
     # -- understanding them ------------------------------------------------
 
@@ -168,6 +182,8 @@ class Slack(Bot):
                 made.text = await self._before(message) + made.text
         try:
             made.files = [await self._load(f) for f in message.get("files") or ()]
+            if group and not made.text and any(f.spoken for f in made.files):
+                made.text = f"{who.get('name') or user}:"
         except BadFile as error:
             error.read = made  # type: ignore[attr-defined]
             raise
@@ -210,7 +226,10 @@ class Slack(Bot):
             if answer.status_code >= 500:
                 raise Refused(503, "a file cannot be loaded")
             raise BadFile("not allowed")
-        return File(answer.content, str(f.get("name") or "file"))
+        clip = f.get("subtype") == "slack_audio"
+        kind = str(f.get("mimetype") or "")
+        kind = f"audio/{kind.partition('/')[2]}" if clip else kind if kind.startswith("audio/") else ""
+        return File(answer.content, str(f.get("name") or "file"), kind, spoken=clip)
 
     # -- answering ---------------------------------------------------------
 
@@ -273,11 +292,11 @@ def _name(user: dict[str, Any]) -> str:
     return " ".join(str(name).split())[:64]
 
 
-def slack(agent: Agent, bot_token: str, app_token: str, hello: str, only: Iterable[str], per_minute: int,
+def slack(agent: Agent, bot_token: str, app_token: str, hello: str, only: Iterable[str], per_minute: int, follow: bool,
           api: str) -> Slack:  # fmt: skip
     """See Agent.slack()."""
     names = settle(agent, [bot_token, app_token], only)
-    return Slack(agent, hello, names, per_minute, bot_token, app_token, api.rstrip("/"))
+    return Slack(agent, hello, names, per_minute, bot_token, app_token, follow, api.rstrip("/"))
 
 
 async def look(one: Slack) -> str:
@@ -303,7 +322,7 @@ def make_app(name: str, about: str) -> str:
         },
         "oauth_config": {"scopes": {"bot": _SCOPES}},
         "settings": {
-            "event_subscriptions": {"bot_events": ["app_mention", "message.im"]},
+            "event_subscriptions": {"bot_events": ["app_mention", "message.channels", "message.groups", "message.im"]},
             "socket_mode_enabled": True, "org_deploy_enabled": False, "token_rotation_enabled": False,
         },
     }  # fmt: skip

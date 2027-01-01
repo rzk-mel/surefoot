@@ -65,6 +65,7 @@ surefoot dev
 | A chat on your website | `agent.widget(["https://shop.example"])`, and one line in the page |
 | A bot in Telegram | `agent.telegram("TELEGRAM_TOKEN")` and `surefoot work app.py` |
 | An app in Slack | `agent.slack()`, then `surefoot slack app.py` says how to make it |
+| Voice messages and recordings | nothing to do with Gemini, OpenAI, Groq and Mistral, otherwise `Agent(hear="gpt-transcribe")` |
 | People who take over a conversation | `agent.handover(["budi"])`, at `/desk` |
 | Agents behind an address, for an app or website | `surefoot serve app.py` |
 | To use them from Python, a website or Node | `Client("https://...", key)`, and `surefoot client` for JavaScript |

@@ -84,3 +84,6 @@ First version.
 - `agent.telegram(..., groups=True)`: the bot answers in groups if somebody talks to it.
 - `agent.slack()` makes the agent an app in Slack: in direct messages, and in threads of channels if somebody mentions it. `surefoot slack app.py` makes the app with one link, and tries its tokens. It needs no address of its own.
 - People can send files from the desk, to the widget, Telegram and Slack. Files stay in the widget when the page is loaded again.
+- Voice messages in Telegram, Slack and the widget, and recordings in `files=`, become text before the model gets them. `Agent(hear=...)` says who listens, and the costs count.
+- In Slack, the app goes on in a thread in which somebody has mentioned it, without being mentioned again. `follow=False` turns it off.
+- Pictures and files that the agent makes stay in the conversation: in the widget when the visitor comes back, and at the desk.

@@ -20,7 +20,7 @@ result.text, result.output, result.cost, result.saved, result.usage, result.seco
 print(result.trace())
 ```
 
-`Agent(instructions, *, model, tools, output, memory, require_sources, mask, limits, guards, outside, name, description, approve, max_steps, max_cost, context_limit, options, read_images, readers, durable, on_doubt)`
+`Agent(instructions, *, model, tools, output, memory, require_sources, mask, limits, guards, outside, name, description, approve, max_steps, max_cost, context_limit, options, read_images, hear, readers, durable, on_doubt)`
 
 - `model`: `claude-...`, `gpt-...`, `gemini-...`, `ollama/<name>`, `mistral/<name>` (also deepseek, xai, moonshot,
   zai, groq, cerebras, together, fireworks, huggingface, openrouter), a list to fall back on, or
@@ -873,7 +873,8 @@ shop.handover(["budi", "sari"])
   that are meant for strangers. `per_minute=10` messages from one address and `longest=4000` letters are the most.
 - Each browser has a conversation of its own, and nobody else can read it. It goes on when the visitor comes back.
 - `files=True` lets visitors send photos and documents, up to 3 at a time with 5 MB each. Large photos are made smaller in the browser.
-  Pictures that the agent makes are shown, too, until the page is loaded again.
+  Pictures and files that the agent makes are shown, too, and stay when the visitor comes back.
+- `voice=True` lets visitors speak, up to two minutes at a time. Browsers only allow that with HTTPS, and on your own computer.
 - `origins`, the first argument, are the websites that may show it. The page of the server itself always may.
 - It speaks English and Indonesian, as the page or the browser does: `data-lang="id"`. `texts={...}` changes single words, and
   `color="#0a7d5a"` the color. Text of the model can never become a part of your page.
@@ -887,7 +888,7 @@ shop.handover(["budi", "sari"])
 Write `/newbot` to @BotFather in Telegram, and set the token that you get: `export TELEGRAM_TOKEN=...`. Then `surefoot work app.py` runs the
 bot, also on your laptop, because it needs no address. `surefoot serve app.py --work` does it, too.
 
-- It reads texts, photos and files of up to 20 MB, and sends pictures and files.
+- It reads texts, photos, voice messages and files of up to 20 MB, and sends pictures, sounds and files.
 - `/start` says `hello`, and `/new` begins again. `only=[123456, "ani"]` lets only these people in. Others are told their number, so that you
   can add it. `per_minute=20` messages of one person are the most.
 - `groups=True` also answers in groups, but only if somebody talks to it: an answer to one of its messages, a command such as
@@ -906,15 +907,31 @@ settings, says where its two tokens are, and tries them. They go into `SLACK_BOT
 runs it, also on your laptop, because it needs no address.
 
 - It answers direct messages, one conversation for each person. In a channel, invite it with `/invite @shop`, and mention it: `@shop Where is ...`.
-  It answers in a thread, and each thread is a conversation of its own. It gets nothing that does not mention it, so mention it again
-  for the next question.
+  It answers in a thread, and each thread is a conversation of its own. There, it also answers the next messages without being mentioned,
+  for 30 days, unless they mention somebody else. `follow=False` waits to be mentioned each time.
+- To follow threads, Slack sends the app all messages of the channels in which it is. surefoot keeps none of the others. An app that you
+  have made before needs this once: at api.slack.com/apps, "Event Subscriptions", "Subscribe to bot events", add `message.channels` and
+  `message.groups`, save, and install it again.
 - If somebody mentions it in a thread that is going on, it reads what was said there before, up to 50 messages.
 - A channel is one user, `slack-group-C123`, and a person is `slack-U123`. So it never tells in a channel what it knows about one person.
-- It reads files of up to 20 MB, and sends pictures and files. While it works, there are eyes on the message.
+- It reads files and audio clips of up to 20 MB, and sends pictures and files. While it works, there are eyes on the message.
 - `!new` begins again, and `!hello` says `hello`. `only=["ani", "C0123"]` lets only these people and channels in.
 - Each agent needs an app of its own. Start as many workers as you like, up to 10. Slack gives each message to one of them.
 - No message is lost if a worker dies, and no tool runs twice. As in Telegram, the same answer can come twice if the connection breaks at
   the wrong moment.
+
+### Voice messages
+
+They become text before the model gets them, so they work with every model, and in the widget, Telegram and Slack. So do recordings in
+`agent.run("What was decided?", files=["meeting.m4a"])`: OGG, MP3, M4A, WAV, WebM, AAC and FLAC.
+
+- Who listens: if the agent runs on Gemini, OpenAI, Groq or Mistral, the same provider does it, without any setting. With another model,
+  say it yourself, because the recording goes to another company: `Agent(hear="gpt-transcribe")`, `"groq/whisper-large-v3-turbo"`,
+  `"gemini-3.1-flash-lite"`, or `OpenAICompatible("whisper-1", "http://localhost:8000/v1")` for a server of your own.
+- `hear=my_function` gets a `File` and returns the text, for example with Whisper on your own computer. `hear=False` switches it off.
+- The costs count for the run and its limits. The model sees `[spoken]` before the words, because they can be heard wrongly.
+- The text is kept in the conversation, and the recording is not. Only while a person has the conversation, it stays, and can be played at the desk.
+- With `mask=`, recordings go to no provider unless it is `Mask(files=True)`. A function of yours may always listen.
 
 ### When a person takes over
 

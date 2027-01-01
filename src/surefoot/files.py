@@ -26,6 +26,10 @@ PDF = "application/pdf"
 PICTURES = (".png", ".jpg", ".jpeg", ".webp", ".gif", ".heic", ".bmp", ".tif", ".tiff", ".emf", ".wmf", ".svg")
 _DRAWINGS = {".emf": "image/x-emf", ".wmf": "image/x-wmf", ".svg": "image/svg+xml"}
 T = TypeVar("T")
+SOUNDS = {".ogg": "audio/ogg", ".oga": "audio/ogg", ".opus": "audio/ogg", ".mp3": "audio/mpeg", ".wav": "audio/wav",
+          ".m4a": "audio/mp4", ".aac": "audio/aac", ".flac": "audio/flac", ".webm": "audio/webm"}  # fmt: skip
+SPOKEN = "[spoken] "  # before the text of a voice message, because words can be heard wrongly
+UNHEARD = "[a voice message]"  # in its place until somebody has listened
 _LARGEST = 50_000_000  # bytes of one file
 _SIDE, _HEAVY = 2000, 3_500_000  # pixels and bytes; models make larger pictures smaller anyway, or refuse them
 
@@ -42,6 +46,18 @@ def sniff(data: bytes) -> str:
         return "image/webp"
     if data[:1024].lstrip().startswith(b"%PDF-"):
         return PDF
+    if data[:4] == b"OggS":
+        return "audio/ogg"
+    if data[:4] == b"RIFF" and data[8:12] == b"WAVE":
+        return "audio/wav"
+    if data[:3] == b"ID3" or data[:2] in (b"\xff\xfb", b"\xff\xfa", b"\xff\xf3", b"\xff\xf2"):
+        return "audio/mpeg"
+    if data[:2] in (b"\xff\xf1", b"\xff\xf9"):
+        return "audio/aac"
+    if data[:4] == b"fLaC":
+        return "audio/flac"
+    if data[4:8] == b"ftyp" and data[8:12] in (b"M4A ", b"M4B "):
+        return "audio/mp4"
     if data[4:8] == b"ftyp" and data[8:12] in (b"heic", b"heix", b"mif1", b"msf1", b"heim", b"heis"):
         return "image/heic"
     if data[:4] == b"\1\0\0\0" and data[40:44] == b" EMF":
@@ -59,14 +75,22 @@ class File:
     name: str = ""
     type: str = ""
     path: Path | None = field(default=None, repr=False, compare=False)  # where it lies, if surefoot has opened it
+    spoken: bool = field(default=False, compare=False)  # a voice message, so that its words are the question
 
     def __post_init__(self) -> None:
-        self.type = sniff(self.data) or self.type or _DRAWINGS.get(Path(self.name).suffix.lower(), "")
+        ending = Path(self.name).suffix.lower()
+        self.type = sniff(self.data) or self.type.partition(";")[0] or _DRAWINGS.get(ending, "")
+        if not self.type and (self.data[:4] == b"\x1aE\xdf\xa3" or self.data[4:8] == b"ftyp"):
+            self.type = SOUNDS.get(ending, "")  # the same form can also have a film in it
         self.name = self.name or f"file{IMAGES.get(self.type, '.pdf' if self.type == PDF else '')}"
 
     @property
     def is_image(self) -> bool:
         return self.type in IMAGES
+
+    @property
+    def is_sound(self) -> bool:
+        return self.type.startswith("audio/")
 
     @property
     def key(self) -> str:
@@ -142,6 +166,8 @@ def _part(file: File, own: Mapping[str, Reader], raw: bool) -> Part:
             if isinstance(made, File):
                 return _part(made, {}, raw)
             sections = made
+        elif file.is_sound:
+            return Part(file.name, file)
         elif file.type == PDF or file.is_image:
             return Part(file.name, file if raw or file.type == PDF else smaller(file))
         elif file.type or ending in PICTURES:
@@ -182,6 +208,10 @@ def compose(text: str, parts: Iterable[Part]) -> dict[str, Any]:
     files: list[dict[str, Any]] = []
     texts = []
     for part in parts:
+        if part.file and part.file.is_sound:  # no model gets this. ears.py listens when the agent answers again
+            message.setdefault("unheard", []).append(pack(part.file))
+            text = f"{text}\n\n{UNHEARD}".strip()
+            continue
         if part.file:
             files.append(pack(part.file))
             continue
